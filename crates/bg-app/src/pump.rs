@@ -38,6 +38,32 @@ impl Drop for OnceTimer {
     }
 }
 
+    // ── §2.2 HostedState 追加面(总览下发的实例/能力信息,页仓持久化供回绑)──
+    status_tone: i32,
+    pid_text: slint::SharedString,
+    uptime_text: slint::SharedString,
+    installed_error: slint::SharedString,
+    remote_error: slint::SharedString,
+    config_dir: slint::SharedString,
+    repo_url: slint::SharedString,
+    has_main_window: bool,
+    has_stdout_log: bool,
+    actions: Rc<VecModel<ui_lib::ActionItem>>,
+    /// 最近一次安装失败的版本(§2.2 state=3 红行;成功/追平后清账)。
+    /// **hanxi 未实现,百工新增**:失败只有页级 toast(`ManagedVersionPanel`),
+    /// 红点四档里"失败"没有落到行——机主点名要分通道与逐行状态(§1-6)。
+    failed_version: Option<String>,
+            status_tone: 0,
+            pid_text: "".into(),
+            uptime_text: "".into(),
+            installed_error: "".into(),
+            remote_error: "".into(),
+            config_dir: "".into(),
+            repo_url: "".into(),
+            has_main_window: false,
+            has_stdout_log: false,
+            actions: Rc::new(VecModel::default()),
+            failed_version: None,
 /// 泵直写的模型与 UI 线程请求账本;切页不取消后台任务。
 #[derive(Clone)]
 pub struct UiModels {
@@ -48,6 +74,31 @@ pub struct UiModels {
     tx: tokio::sync::mpsc::Sender<Command>,
 }
 
+#[derive(Default)]
+struct Requests {
+    next_id: u64,
+    pending: HashMap<String, PendingRequest>,
+    confirmation: Option<(String, String)>,
+}
+
+struct PendingRequest {
+    id: u64,
+    call: HostedCommand,
+    completion: Option<String>,
+    progress: Option<(u64, u64, String)>,
+}
+
+    // §2.2 追加面(字段名逐字照契约)
+    h.set_status_tone(page.status_tone);
+    h.set_pid_text(page.pid_text.clone());
+    h.set_uptime_text(page.uptime_text.clone());
+    h.set_installed_error(page.installed_error.clone());
+    h.set_remote_error(page.remote_error.clone());
+    h.set_config_dir(page.config_dir.clone());
+    h.set_repo_url(page.repo_url.clone());
+    h.set_has_main_window(page.has_main_window);
+    h.set_has_stdout_log(page.has_stdout_log);
+    h.set_actions(ModelRc::from(page.actions.clone()));
 #[derive(Default)]
 struct Requests {
     next_id: u64,
@@ -457,6 +508,28 @@ fn set_update_flag(win: &AppWindow, module: &str, to: &str, pre: bool) {
     }
 }
 
+/// 红点与卡片"最新版"落位(导航条目 + 首页卡片同一判据,不分两套)。
+/// `to` 为空 = 灭灯(已追平/未装/远端故障都不该亮)。
+fn set_update_flag(win: &AppWindow, module: &str, to: &str, pre: bool) {
+    let navs = win.get_nav_items();
+    for i in 0..navs.row_count() {
+        if let Some(mut item) = navs.row_data(i).filter(|n| n.id == module) {
+            item.has_update = !to.is_empty();
+            navs.set_row_data(i, item);
+            break;
+        }
+    }
+    let cards = win.get_cards();
+    for i in 0..cards.row_count() {
+        if let Some(mut item) = cards.row_data(i).filter(|c| c.id == module) {
+            item.latest = to.into();
+            item.pre = pre;
+            cards.set_row_data(i, item);
+            break;
+        }
+    }
+}
+
 fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
     match ev {
         Event::HostedReply {
@@ -487,6 +560,7 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                     let prefix = pending.completion.as_deref().unwrap_or(action_name(&call));
                     message(win, models, &format!("{prefix}：{error}"), true);
                 }
+                paint_install_rows(win, models, &module);
                 return;
             }
             if call == HostedCommand::Overview {
@@ -510,6 +584,10 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                 }
             } else {
                 // 动作结果不能写版本模型；明确发新请求获取动作后的事实。
+                // 安装成功 = 该模块红行清账(旧失败不许挂在新事实上)
+                if matches!(call, HostedCommand::Install { .. }) {
+                    models.page(&module).borrow_mut().failed_version = None;
+                }
                 submit_hosted(
                     win,
                     models,
@@ -683,6 +761,8 @@ fn fill_search_hits(win: &AppWindow, models: &UiModels, json: &str) {
     }
 }
 
+/// §2.1 全部字段在此落到 §2.2 的 UI 面:文本格式化一律走 `bg_artifact::releaseinfo`
+/// (§2.3 锁定,禁自写格式规则);缺数据 → 对应 `—`/空串,由 T-A 按"空不渲染"处理。
 fn apply_overview(
     win: &AppWindow,
     models: &UiModels,
@@ -700,6 +780,13 @@ fn apply_overview(
         .get("status")
         .and_then(|v| v.as_str())
         .ok_or("总览缺少实例状态")?;
+    let text = |key: &str| -> slint::SharedString {
+        value
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .into()
+    };
     let versions: Vec<ui_lib::VersionRow> = rows
         .iter()
         .filter(|r| {
@@ -710,27 +797,138 @@ fn apply_overview(
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false)
         })
-        .map(|r| ui_lib::VersionRow {
-            version: r
+        .map(|r| {
+            let version: slint::SharedString = r
                 .get("version")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
-                .into(),
-            installed: r
+                .into();
+            let installed = r
                 .get("installed")
                 .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            is_pre: r.get("is_pre").and_then(|v| v.as_bool()).unwrap_or(false),
-            origin: "".into(),
+                .unwrap_or(false);
+            // tag 原值 fetch 层拿不到(见 host_view 注释)→ JSON null → 回落 version 直显。
+            // hanxi 口径本就是"版本号直显原 tag"(ManagedVersionPanel.vue:268-270);
+            // 缺原值时显归一化版本,不造 "v" 前缀假账。
+            let tag: slint::SharedString = r
+                .get("tag")
+                .and_then(|v| v.as_str())
+                .unwrap_or(version.as_str())
+                .into();
+            // 多架构以顿号成串(T-A 契约注:state.slint:31「Arch::label 顿号串」)
+            let arch_text = match r.get("archs").and_then(|v| v.as_array()) {
+                Some(list) if !list.is_empty() => list
+                    .iter()
+                    .filter_map(|a| a.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、")
+                    .into(),
+                _ => bg_artifact::releaseinfo::NONE_TEXT.into(),
+            };
+            ui_lib::VersionRow {
+                state: 0,
+                state_text: "".into(),
+                progress: -1,
+                version,
+                tag,
+                installed,
+                is_current: r
+                    .get("is_current")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                is_running: r
+                    .get("is_running")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                is_pre: r.get("is_pre").and_then(|v| v.as_bool()).unwrap_or(false),
+                size_text: bg_artifact::releaseinfo::human_size(
+                    r.get("size_bytes").and_then(|v| v.as_u64()),
+                )
+                .into(),
+                date_text: bg_artifact::releaseinfo::human_date(
+                    r.get("published").and_then(|v| v.as_str()),
+                )
+                .into(),
+                arch_text,
+                form_text: r
+                    .get("form")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(bg_artifact::releaseinfo::NONE_TEXT)
+                    .into(),
+                digest_text: bg_artifact::releaseinfo::digest_label(digest_grade_of(
+                    r.get("digest_kind").and_then(|v| v.as_str()),
+                ))
+                .into(),
+                note: r
+                    .get("note")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .into(),
+                release_url: r
+                    .get("release_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .into(),
+            }
         })
         .collect();
     models.versions.clear();
     models.versions.extend(versions);
-    let version = installed.first().and_then(|v| v.as_str()).unwrap_or("");
+    let version = installed
+        .first()
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let h = win.global::<HostedState>();
     h.set_installed(version.into());
     h.set_status(status.into());
     let module = win.get_current_module();
+        // 红行清账判据:失败版本已在账本里(重试成功/旁路导入)= 事实追平,灭红。
+        if p.failed_version
+            .as_deref()
+            .is_some_and(|f| installed.iter().any(|v| v.as_str() == Some(f)))
+        {
+            p.failed_version = None;
+        }
+        p.status_tone = status_tone(status);
+        p.pid_text = match value.get("pid").and_then(|v| v.as_u64()) {
+            Some(pid) => format!("PID {pid}").into(),
+            None => "".into(),
+        };
+        p.uptime_text = match value.get("uptime_secs").and_then(|v| v.as_u64()) {
+            Some(secs) => human_uptime(secs).into(),
+            None => "".into(),
+        };
+        p.installed_error = text("installed_error");
+        p.remote_error = text("remote_error");
+        p.config_dir = text("config_dir");
+        p.repo_url = text("repo_url");
+        p.has_main_window = value
+            .get("has_main_window")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        p.has_stdout_log = value
+            .get("has_stdout_log")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let actions: Vec<ui_lib::ActionItem> = value
+            .get("actions")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|a| {
+                        let id = a.get("id").and_then(|v| v.as_str())?;
+                        let label = a.get("label").and_then(|v| v.as_str())?;
+                        Some(ui_lib::ActionItem {
+                            id: id.into(),
+                            label: label.into(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        p.actions.clear();
+        p.actions.extend(actions);
     let navs = win.get_nav_items();
     for i in 0..navs.row_count() {
         if let Some(mut item) = navs.row_data(i).filter(|n| n.id == module) {
@@ -757,7 +955,107 @@ fn apply_overview(
         }
         _ => set_update_flag(win, module.as_str(), "", false),
     }
+    // 行级 state(下载中/失败)在重建后统一上色,顺带回绑当前页
+    paint_install_rows(win, models, module);
     Ok(())
+}
+
+/// `digest_kind` 线上键(§2.1 `official|weak|none`)→ releaseinfo 档位;缺键/异形
+/// 按 None 档呈现"无摘要"(§0:没数据不许假装有)。
+fn digest_grade_of(kind: Option<&str>) -> bg_artifact::releaseinfo::DigestGrade {
+    use bg_artifact::releaseinfo::DigestGrade;
+    match kind {
+        Some("official") => DigestGrade::Official,
+        Some("weak") => DigestGrade::Weak,
+        _ => DigestGrade::None,
+    }
+}
+
+/// 状态徽标档位(§2.2 status_tone:0 中性/1 绿/2 蓝/3 红/4 琥珀)。
+/// 版本行四档圆点(hanxi `ManagedVersionDot.vue:28-33`)归 T-A 行渲染;
+/// **实例徽标分档 hanxi 未实现,百工新增**——external/unconfirmed 给琥珀
+/// (进程在场但处置权不在百工,禁绿色误导),starting/quitting 蓝=过渡态,
+/// failed 红,其余(stopped/absent)中性。
+fn status_tone(status: &str) -> i32 {
+    match status {
+        "running" => 1,
+        "starting" | "quitting" => 2,
+        "failed" => 3,
+        "external" | "unconfirmed" => 4,
+        _ => 0,
+    }
+}
+
+/// uptime 文案。**hanxi 未实现,百工新增**(§2.1 uptime_secs 为百工新增字段,
+/// 无既有词形可抄):分钟/小时粗粒度;后端当前无数据源恒 null(host_view 注),
+/// 本函数留作数据落地后的唯一呈现口。
+fn human_uptime(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs} 秒")
+    } else if secs < 3600 {
+        format!("{} 分", secs / 60)
+    } else {
+        format!("{} 小时 {} 分", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+/// 版本行 state 2/3 上色 + 当前页回绑(幂等;数据模型是同一个 Rc,行内改即所见)。
+/// 下载中:state=2,进度封顶 99%(照 hanxi `managedProgress.ts:24-29` 锁定规则);
+/// 失败:state=3,红行驻留到该版本重试成功或追平(§1-6 百工新增,hanxi 失败只进 toast)。
+fn paint_install_rows(win: &AppWindow, models: &UiModels, module: &str) {
+    let (installing, pct) = {
+        let requests = models.requests.borrow();
+        match requests.pending.get(module) {
+            Some(p) => match &p.call {
+                HostedCommand::Install { version } => (
+                    version.clone(),
+                    p.progress
+                        .as_ref()
+                        .map_or(0, |(done, total, _)| {
+                            if *total > 0 {
+                                (99.0f32).min(*done as f32 * 100.0 / *total as f32) as i32
+                            } else {
+                                0
+                            }
+                        }),
+                ),
+                _ => (None, 0),
+            },
+            None => (None, 0),
+        }
+    };
+    let page = models.page(module);
+    {
+        let p = page.borrow();
+        for i in 0..p.versions.row_count() {
+            let Some(mut row) = p.versions.row_data(i) else {
+                continue;
+            };
+            let downloading = installing.as_deref() == Some(row.version.as_str());
+            let failed = !downloading
+                && !row.installed
+                && p.failed_version.as_deref() == Some(row.version.as_str());
+            let (state, text) = if downloading {
+                (2, "下载中")
+            } else if failed {
+                (3, "失败")
+            } else if row.installed {
+                (1, "已安装")
+            } else {
+                (0, "可安装")
+            };
+            let progress = if downloading { pct } else { -1 };
+            if row.state != state
+                || row.progress != progress
+                || row.state_text.as_str() != text
+            {
+                row.state = state;
+                row.state_text = text.into();
+                row.progress = progress;
+                p.versions.set_row_data(i, row);
+            }
+        }
+    }
 }
 
 /// 调试冒烟与实际点击共用命令入口，等订阅和事件循环就绪后才投递。

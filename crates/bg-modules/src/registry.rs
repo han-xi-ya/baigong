@@ -98,10 +98,10 @@ mod tests {
     #[test]
     fn inventory_collects_skeleton_modules() {
         let reg = Registry::from_inventory();
-        // 三个骨架样例必须都在
-        for id in ["openidea", "frpc", "airsnip"] {
+        // 四个骨架样例必须都在
+        for id in ["openidea", "frpc", "airsnip", "flclash"] {
             assert!(reg.get(id).is_some(), "module {id} 未注册");
         }
-        assert_eq!(reg.len(), 3);
+        assert_eq!(reg.len(), 4);
     }
 }
