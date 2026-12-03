@@ -8,8 +8,8 @@
 | 模块 | hanxi 描述 | 能力面 | 引擎形态 | 上游 |
 |---|---|---|---|---|
 | **bili23** | B 站视频下载器 | hosted-versions + managed-process + tray | **便携 zip**（现有引擎够用） | GitHub `ScottSloan/Bili23-Downloader` |
-| **piclite** | PicLite 图轻（图片/GIF 压缩） | hosted-versions + managed-process + tray | **MSI 静默安装** + 托管进程 | GitHub `amiaoapp/PicLite`，资产 `piclite_<ver>_x64_en-us.msi` |
-| **recordly** | 开源录屏 | hosted-versions + managed-process + tray | **NSIS 静默安装** + 托管进程 + **双通道版本** | GitHub `webadderallorg/Recordly`，资产名恒定 `recordly-windows-x64.exe` |
+| **piclite** | PicLite 图轻（图片/GIF 压缩） | hosted-versions + managed-process + tray | **MSI 管理映像提取**（`msiexec /a … TARGETDIR=`，**免提权、无 ProductCode、不注册系统**）→ copyTree 平铺成便携目录 | GitHub `amiaoapp/PicLite`，资产 `piclite_<ver>_x64_en-us.msi` |
+| **recordly** | 开源录屏 | hosted-versions + managed-process + tray | **NSIS 静默安装**（`/S /D=<dir>`）+ 托管进程 + **stable/beta 双通道**（同仓库同资产名，tag 后缀区分，用户可切换并持久化） | GitHub `webadderallorg/Recordly`，资产名恒定 `recordly-windows-x64.exe` |
 | **douzy** | Douzy 全能下载器 | **仅 hosted-versions** | **只下载+校验+拉起安装向导**，不接管进程与安装结果 | GitHub `jiji262/douyin-downloader`，资产 `douzy-setup*.exe` |
 
 事实底稿：`docs/refactor/spec-draft-c.md`（bili23:77、piclite:104、recordly:133、douzy:224），需逐条对 hanxi 源码复核。
@@ -22,10 +22,10 @@
 |---|---|---|
 | `install_channel` 枚举（PortableZip / Msix / Msi / Nsis / InstallerLaunch） | piclite / recordly / douzy / nanazip | **已派 SpecCapabilities 扩契约**，一次到位，不许只留 MSIX |
 | 「已装」真相来源显式建模 | 全部非 zip 形态 | 目录锚点 / 包注册 / ProductCode / 注册表 Uninstall 项 / **不可知**。**严禁「缓存目录存在 = 已装」**（台账在册反例） |
-| MSI 静默通道（`msiexec /i /qn`，需提权，ProductCode 为真相） | piclite | bg-win32 新通道 |
-| NSIS 静默通道（`/S`，注册表 Uninstall + `QuietUninstallString`，需提权） | recordly | bg-win32 新通道 |
-| 多版本源（一个模块两个上游渠道） | recordly | `update` 面要能表达多源 |
-| 「已下载未安装、结果不可知」的 UI 诚实态 | douzy | 不得显示成已装 |
+| MSI **管理映像提取**通道（`msiexec /a <msi> /qn TARGETDIR=<stage>` 定形五元组，**免提权**；payload 从"含 piclite.exe 的目录"递归定位后 copyTree 平铺；另有模块账 `msi-extract.json` 六字段） | piclite | bg-win32 新通道。**不是** `/i /qn` 系统安装 |
+| NSIS 静默通道（`/S /D=<dir>`；注册表 `HKCU\…\Uninstall\<子键>` **只读 `DisplayName` + `InstallLocation` 两字段，当外部安装卫兵用**；**刻意不调卸载器**——子键 GUID 派生自 electron-builder appId，多版本后指向哪套不可靠） | recordly | bg-win32 新通道。`UninstallString`/`QuietUninstallString`/`DisplayVersion` 在 hanxi **零消费点** |
+| 多版本源（一个模块两个上游渠道） | recordly | **已建模**：`Source::Channels{Vec<Channel{name,source,radar}>}`。recordly = 同仓库同资产名，`IsPre = Prerelease ∥ tag含'-'`，缓存恒存全量、切通道在 get 层裁剪不重拉，beta 不点亮雷达 |
+| 「已下载未安装、结果不可知」的 UI 诚实态 | douzy | 不得显示成已装。拉起方式 = `exec.Command + Start`（CreateProcess 直启，**非 ShellExecute**），不 Wait、不绑 JobObject、不探测生命周期；落位前三重校验 = 字节数==API size → 官方 sha256 → **MZ 魔数** |
 
 ## 3. 排期（并发 ≤8，按依赖与出活速度）
 
