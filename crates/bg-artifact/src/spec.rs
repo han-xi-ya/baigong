@@ -8,8 +8,11 @@ use serde::{Deserialize, Serialize};
 pub enum Source {
     /// GitHub Releases(owner/name + asset 正则)
     Github { owner: String, name: String },
-    /// 官网 feed(HTML 或 API,配 extract 规则)
-    Site { feed_url: String },
+    /// 官网列表页(HTML 链接扫描;snipaste 型)+ 可选校验清单(sha1.txt 类)
+    Site {
+        feed_url: String,
+        manifest_url: Option<String>,
+    },
     /// 多通道(stable/nightly,如 openidea;双通道形态直接受益)
     Channels { channels: Vec<Channel> },
     /// 服务型无版本面(仅钉版本安装,如 piik/douzy)
@@ -31,10 +34,11 @@ pub enum RadarPolicy {
     StablePlusPre,
 }
 
-/// 资产形态与匹配规则。
+/// 资产形态与匹配规则。pattern = 大小写不敏感 glob(`*` 通配,其余字面;零 regex 依赖)。
+/// 引擎 [`AssetRule::pick`] 是唯一执行面(纪律 2:差异只进数据)。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum AssetRule {
-    /// zip 便携:x64_portable("Snipaste-(.+)-x64.zip"),大小写不敏感正则
+    /// zip 便携(airsnip: "airsnip-*-win-x64.zip")
     PortableZip {
         pattern: String,
     },
@@ -61,6 +65,65 @@ pub enum AssetRule {
     InstallerOnly {
         pattern: String,
     },
+}
+
+impl AssetRule {
+    /// glob 模式(各变体统一取法;InstallerOnly 无资产面时为提示串)。
+    pub fn pattern(&self) -> &str {
+        match self {
+            AssetRule::PortableZip { pattern }
+            | AssetRule::Portable7z { pattern }
+            | AssetRule::PortableRar5 { pattern }
+            | AssetRule::Msi { pattern }
+            | AssetRule::Nsis { pattern }
+            | AssetRule::Msix { pattern }
+            | AssetRule::InstallerOnly { pattern } => pattern,
+        }
+    }
+
+    /// 从 release 资产挑下载目标:glob 匹配 + 版本号必须出现在名字里(防下错通道)。
+    pub fn pick<'a>(
+        &self,
+        assets: &'a [super::fetch::Asset],
+        version: &str,
+    ) -> Option<&'a super::fetch::Asset> {
+        let pat = match self {
+            AssetRule::PortableZip { pattern }
+            | AssetRule::Portable7z { pattern }
+            | AssetRule::PortableRar5 { pattern }
+            | AssetRule::Msi { pattern }
+            | AssetRule::Nsis { pattern }
+            | AssetRule::Msix { pattern }
+            | AssetRule::InstallerOnly { pattern } => pattern,
+        };
+        let ver = version.trim_start_matches('v').to_lowercase();
+        assets.iter().find(|a| {
+            glob_match(pat, &a.name) && (ver.is_empty() || a.name.to_lowercase().contains(&ver))
+        })
+    }
+}
+
+/// 大小写不敏感 glob:`*` 任意串,其余字面。星号切段:首段前缀锚定、
+/// 中段顺序 find、末段后缀锚定(无星号 = 全等)。
+/// 语义限制:中段不回溯——对资产名挑选足够(真选择另有版本闸+摘要校验双保险)。
+pub fn glob_match(pattern: &str, name: &str) -> bool {
+    let p = pattern.to_lowercase();
+    let n = name.to_lowercase();
+    if !p.contains('*') {
+        return p == n;
+    }
+    let segs: Vec<&str> = p.split('*').collect();
+    let mut rest = match n.strip_prefix(segs[0]) {
+        Some(r) => r,
+        None => return false,
+    };
+    for s in &segs[1..segs.len() - 1] {
+        match rest.find(s) {
+            Some(i) => rest = &rest[i + s.len()..],
+            None => return false,
+        }
+    }
+    rest.ends_with(segs[segs.len() - 1])
 }
 
 /// 解包后布局定位:前缀过滤 + 锚点文件。
@@ -166,6 +229,51 @@ pub struct Spec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glob_matches_real_asset_shapes() {
+        assert!(glob_match(
+            "airsnip-*-win-x64.zip",
+            "AirSnip-v1.1.1-win-x64.ZIP"
+        ));
+        assert!(!glob_match(
+            "airsnip-*-win-x64.zip",
+            "airsnip-v1.1.1-win-x64.exe"
+        ));
+        assert!(!glob_match("airsnip-*-win-x64.zip", "latest.json"));
+        assert!(glob_match(
+            "frp_*windows_amd64*.zip",
+            "frp_0.61.1_windows_amd64.zip"
+        ));
+        assert!(glob_match("snipaste*x64*.zip", "Snipaste-210-x64.zip"));
+        assert!(glob_match("latest.zip", "Latest.zip")); // 无星号全等
+        assert!(!glob_match("latest.zip", "latest.zip.bak"));
+    }
+
+    #[test]
+    fn pick_requires_version_in_name() {
+        let mk = |n: &str| super::super::fetch::Asset {
+            name: n.into(),
+            url: String::new(),
+            browser: None,
+            size: None,
+            digest: None,
+        };
+        let assets = vec![
+            mk("airsnip-v1.1.1-win-x64.exe"),
+            mk("airsnip-v1.1.1-win-x64.zip"),
+            mk("latest.json"),
+        ];
+        let rule = AssetRule::PortableZip {
+            pattern: "airsnip-*-win-x64.zip".into(),
+        };
+        let got = rule.pick(&assets, "v1.1.1").unwrap();
+        assert_eq!(got.name, "airsnip-v1.1.1-win-x64.zip");
+        assert!(
+            rule.pick(&assets, "9.9.9").is_none(),
+            "版本号不在名字 = 不选"
+        );
+    }
 
     #[test]
     fn quirks_bitops() {

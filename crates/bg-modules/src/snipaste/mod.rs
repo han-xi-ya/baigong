@@ -4,3 +4,8 @@
 pub mod spec;
 
 pub use spec::Snipaste;
+
+/// Spec 公开访问器(装配根/测试:Tree::open 需要 &'static Spec)。
+pub fn spec() -> &'static bg_artifact::spec::Spec {
+    &spec::SPEC
+}

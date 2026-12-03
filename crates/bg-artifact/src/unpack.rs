@@ -1,29 +1,193 @@
-//! 解包器族:Zip(ZipSlip 闸)· Rar5(S3)· Msi/msixexec · Nsis。
+//! 解包器族:Zip(ZipSlip 闸)· Rar5(S3 结论:rar-rs 0.17,接线待波 3)· Msi/MSIX/NSIS(方言)。
 //! 一切解包必经本模块,tree.rs 只拿结果(纪律 2)。
 
-use std::path::Path;
+use std::io::Read;
+use std::path::{Component, Path};
 
-use crate::Result;
+use crate::{Error, Result};
 
-/// zip → dest_dir,逐条校验路径(绝对路径/`..` 越界即拒)。
-pub fn unpack_zip(_zip: &Path, _dest: &Path) -> Result<Vec<String>> {
-    todo!("波0:zip crate + ZipSlip 闸;fixture 平移")
+/// 解包条数上限(半路炸弹防护;heukms 5 条、openidea 数百条,顶到 2 万即异常)。
+const MAX_ENTRIES: usize = 20_000;
+
+/// zip → dest_dir:逐条路径闸(绝对/盘符/`..` 越界即整包拒),deflate 解压。
+/// 返回解出的相对路径清单(锚点定位用)。fixture 测试平移判据。
+pub fn unpack_zip(zip: &Path, dest: &Path) -> Result<Vec<String>> {
+    let file = std::fs::File::open(zip).map_err(|e| Error::Io {
+        path: zip.to_path_buf(),
+        source: e,
+    })?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| Error::Tx(format!("zip 打开失败: {e}")))?;
+    if archive.len() > MAX_ENTRIES {
+        return Err(Error::Tx(format!("zip 条目异常多: {}", archive.len())));
+    }
+    let dest_canon = std::fs::create_dir_all(dest)
+        .and_then(|()| dest.canonicalize())
+        .map_err(|e| Error::Io {
+            path: dest.to_path_buf(),
+            source: e,
+        })?;
+
+    let mut out = Vec::new();
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| Error::Tx(format!("zip 条目 {i} 损坏: {e}")))?;
+        // ZipSlip 闸:对**规范化前的相对路径**做词法审计,再验证拼接结果
+        let rel = sanitize_rel(entry.name())?;
+        let target = dest_canon.join(&rel);
+        if !target.starts_with(&dest_canon) {
+            return Err(Error::ZipSlip {
+                entry: entry.name().to_string(),
+                target: target.display().to_string(),
+            });
+        }
+        if entry.is_dir() {
+            std::fs::create_dir_all(&target).map_err(|e| Error::Io {
+                path: target.clone(),
+                source: e,
+            })?;
+        } else {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| Error::Io {
+                    path: parent.to_path_buf(),
+                    source: e,
+                })?;
+            }
+            let mut buf = Vec::with_capacity(entry.size() as usize);
+            entry.read_to_end(&mut buf).map_err(|e| Error::Io {
+                path: target.clone(),
+                source: e,
+            })?;
+            std::fs::write(&target, buf).map_err(|e| Error::Io {
+                path: target.clone(),
+                source: e,
+            })?;
+        }
+        out.push(rel.to_string_lossy().replace('\\', "/"));
+    }
+    Ok(out)
 }
 
+/// 路径词法审计:`..`/绝对/盘符一律拒(Windows 反斜杠也按分隔符拆)。
+fn sanitize_rel(name: &str) -> Result<std::path::PathBuf> {
+    if name.is_empty() {
+        return Err(Error::ZipSlip {
+            entry: name.into(),
+            target: "<空名>".into(),
+        });
+    }
+    let p = Path::new(name);
+    if p.is_absolute() || name.contains(':') || name.starts_with('/') || name.starts_with('\\') {
+        return Err(Error::ZipSlip {
+            entry: name.into(),
+            target: "<绝对路径>".into(),
+        });
+    }
+    let mut out = std::path::PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::Normal(seg) => out.push(seg),
+            Component::ParentDir => {
+                return Err(Error::ZipSlip {
+                    entry: name.into(),
+                    target: "<.. 越界>".into(),
+                });
+            }
+            // CurDir/RootlessDrive 等杂态:丢弃(如 "./x" 归一为 "x")
+            Component::CurDir => {}
+            _ => {
+                return Err(Error::ZipSlip {
+                    entry: name.into(),
+                    target: "<异常分量>".into(),
+                });
+            }
+        }
+    }
+    if out.as_os_str().is_empty() {
+        return Err(Error::ZipSlip {
+            entry: name.into(),
+            target: "<归零>".into(),
+        });
+    }
+    Ok(out)
+}
+
+/// RAR5(S3 全绿:rar-rs 0.17 verify+extract)。接线在波 3 批(依赖重,先不进主链路)。
 pub fn unpack_rar5(_rar: &Path, _dest: &Path) -> Result<Vec<String>> {
-    todo!("S3 通过后接线(unrar crate)")
+    Err(Error::Tx(
+        "rar-rs 接线待波3(判据已过:docs/refactor/spike/S3.md)".into(),
+    ))
 }
 
-/// msiexec /a 管理解包 或 /i 静默安装(keyviz/piclite 形态)
+/// msiexec /i 静默(keyviz/piclite 形态;提权参数由 elev 侧拼)。
 pub fn install_msi(_msi: &Path, _args: &[String]) -> Result<u32> {
-    todo!("波0:bg-win32::process 提权参数")
+    Err(Error::Tx("msiexec 链待波3批".into()))
 }
 
 pub fn silent_nsis(_exe: &Path, _args: &[String]) -> Result<u32> {
-    todo!("波0")
+    Err(Error::Tx("NSIS 链待波3批(recordly)".into()))
 }
 
-/// 7z(tar.gz 内嵌等;nanazip 关联工具)
-pub fn unpack_7z(_archive: &Path, _dest: &Path) -> Result<Vec<String>> {
-    todo!("D5 批")
+/// MSIX(nanazip,D5)。
+pub fn install_msix(_msix: &Path) -> Result<u32> {
+    Err(Error::Tx("MSIX 链待波4批".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slips_are_rejected() {
+        assert!(sanitize_rel("../evil").is_err());
+        assert!(sanitize_rel("a/../../evil").is_err());
+        assert!(sanitize_rel("/etc/passwd").is_err());
+        assert!(sanitize_rel("C:/windows/x").is_err());
+        assert!(sanitize_rel("\\share\\x").is_err());
+        assert_eq!(sanitize_rel("./ok.txt").unwrap(), Path::new("ok.txt"));
+        assert_eq!(
+            sanitize_rel("sub\\dir/a.exe").unwrap(),
+            Path::new("sub").join("dir").join("a.exe")
+        );
+    }
+
+    #[test]
+    fn unpacks_and_gates_real_zip() {
+        // 现造一个含好条目+越界条目的 zip:越界包必须整包拒、零落盘
+        fn zip_bytes(names: &[&str]) -> Vec<u8> {
+            let mut buf = std::io::Cursor::new(Vec::new());
+            {
+                let mut w = zip::ZipWriter::new(&mut buf);
+                let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated);
+                for n in names {
+                    w.start_file(*n, opts).unwrap();
+                    use std::io::Write;
+                    w.write_all(b"payload").unwrap();
+                }
+                w.finish().unwrap();
+            }
+            buf.into_inner()
+        }
+        let dir = std::env::temp_dir().join(format!("bgzip_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 好包
+        let good = dir.join("good.zip");
+        std::fs::write(&good, zip_bytes(&["a.txt", "sub/b.exe"])).unwrap();
+        let list = unpack_zip(&good, &dir.join("out")).unwrap();
+        assert!(list.contains(&"a.txt".to_string()));
+        assert!(dir.join("out/sub/b.exe").exists());
+
+        // 毒包:.. 越界 → 拒
+        let evil = dir.join("evil.zip");
+        std::fs::write(&evil, zip_bytes(&["ok.txt", "../escape.txt"])).unwrap();
+        let out2 = dir.join("out2");
+        let e = unpack_zip(&evil, &out2).unwrap_err();
+        assert!(matches!(e, Error::ZipSlip { .. }), "未触发 ZipSlip: {e}");
+        assert!(!dir.join("escape.txt").exists(), "越界条目不得落盘");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

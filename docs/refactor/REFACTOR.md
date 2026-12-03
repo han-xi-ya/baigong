@@ -144,6 +144,7 @@ Slint。三关理由:中文渲染 Rust 系最稳、retained 声明式扛得住�
 | 35 款托管的资产名正则/上游变动 | 低 | spec.toml 单点维护 + fixture 快照测试(hanxi doc_facts 模式移植) |
 | 双仓并行期(hanxi 继续用,baigong 追赶) | 高 | **波 1 结束前 hanxi 是唯一生产工具;百工只在波 1 后"敢日用才迁移"**——不设 deadline,按波冻结 |
 | 便携数据根迁移断裂(换名/换目录) | 中 | 首启迁移向导 + 双根回退,立 ADR-0005 |
+| 波 1 多页扩展时 UI 骨架烂化(AppWindow 巨石/命令总线 stringly) | 中 | 债已逐条记账:ARCHITECTURE §4.1(U1-U3);U1+U2 纳入波 0 收口,U3 随波 1 |
 
 ---
 

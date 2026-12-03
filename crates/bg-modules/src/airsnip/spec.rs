@@ -17,7 +17,7 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     },
     // 同 Release 并挂 zip/裸exe/latest.json:后缀闸只认 zip(裸 exe 会把"待解压包"当产物)
     asset: AssetRule::PortableZip {
-        pattern: "(?i)^airsnip-.*-win-x64[.]zip$".into(),
+        pattern: "airsnip-*-win-x64.zip".into(),
     },
     layout: Layout {
         // 真包(0.14.0)平铺无目录包装;改名史 jietu-→airsnip-(ADR 0014)靠兜底后缀召回

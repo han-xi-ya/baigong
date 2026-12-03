@@ -62,6 +62,17 @@ pub struct Spec {
 - **views(~24)**:自建模块各一(剪贴板浮层、轮盘窗、留言板全屏窗、快传、JSON、环境、WSL 控制台、SSH 台账…);托管模块 0 新 view(全走 HostedConsole,方言页仅 frpc/paseo/rustdesk 类)。
 - 窗口形态:主窗(单窗导航)、独立轮盘分层窗、剪贴板浮层窗、留言板全屏窗、设置多 tab——对应 Slint `Window`/`PopupWindow` + 必要 Win32 属性覆写(bg-win32 出)。
 
+### 4.1 UI 债台账(2026-12-03 盘点现骨架 860 行;波 1 接第一个真模块前必偿)
+
+| # | 债 | 现状证据 | 偿法 | 触发点 |
+|---|---|---|---|---|
+| U1 | **AppWindow 扁平巨石**:页面状态全平铺根组件,home/hosted 靠 `selected_nav >= 0` 手动互斥叠放 | main.slint:installed_versions/log_lines/progress/current_* ~15 个属性挂根上,两个 Rectangle visible 互斥 | 根只留路由枚举(`Page = Home | Hosted(id) | Settings | …`)+ 全局弹层;每页组件自带页面态,页切换 = 路由赋值 | 第 3 个页面(设置页)进来时,再加新页就是 Vue 化 |
+| U2 | **stringly 命令总线**:`callback command(name, module, arg: string)` 一根线传万物 | main.slint 命令面;frpc 的 YAML 片段、备忘文章节只能塞 JSON 进 `arg` | 高频简单动词(start/stop/refresh)保留折叠总线;有载荷的操作按意图分专线 callback(`edit_config(module, key, value)` 等),bg-rpc 侧收敛进 ModuleCall | 第一个需要传结构化载荷的模块(frpc 配置编辑)接线前 |
+| U3 | **文案硬编码 + `\u{…}` 转义散落**:.slint 内所有中文以码点转义写死,无单源 | main.slint/navrail.slint 多处 `"\u{767e}\u{5de5}"` | 先立 `l10n.slint` 单源 global(键→文案),组件改读键;中英双轨等 D 系列决策,不阻塞 | 设置页/多模块文案量 >10 条时 |
+
+> 保留项(勿动):theme.slint token 单源、数据面/命令面分离、HostedConsole 通用面板复用——这三条是砍掉 170→~45 组件的结构杠杆,已验证成立。
+> U1/U2 属"搬家前砌隔断":现在半天,模块装齐后十倍。**波 0 收口清单加入 U1+U2,U3 随波 1 顺手。**
+
 ## 5. 数据与迁移
 
 ```

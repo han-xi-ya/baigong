@@ -32,8 +32,11 @@ pub enum Error {
     AnchorMissing { anchor: String, found: Vec<String> },
     #[error("事务冲突: {0}")]
     Tx(String),
-    #[error("io: {0}")]
-    Io(#[from] std::io::Error),
+    #[error("io {}: {source}", .path.display())]
+    Io {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
@@ -41,3 +44,12 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+impl From<std::io::Error> for Error {
+    fn from(source: std::io::Error) -> Self {
+        Self::Io {
+            path: std::path::PathBuf::new(),
+            source,
+        }
+    }
+}

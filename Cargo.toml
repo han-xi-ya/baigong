@@ -26,6 +26,12 @@ anyhow   = "1"
 tracing  = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 inventory = "0.3"
+# 托管引擎面:HTTP(ureq 2:Windows 走 schannel,无 OpenSSL 负担)/摘要/解包
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+sha2 = "0.10"
+sha1 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
 raw-window-handle = "0.6"
 async-trait = "0.1"
 # 软件渲染器(tiny-skia→softbuffer):零 GL 依赖,内存预算友好;

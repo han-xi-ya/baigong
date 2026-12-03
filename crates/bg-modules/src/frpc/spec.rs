@@ -14,7 +14,7 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         name: "frp".into(),
     },
     asset: AssetRule::PortableZip {
-        pattern: "(?i)frp_.*windows_amd64.*[.]zip".into(),
+        pattern: "frp_*windows_amd64*.zip".into(),
     },
     layout: Layout {
         tree_prefix: "frp_".into(),

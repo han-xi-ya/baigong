@@ -13,9 +13,10 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     name_cn: "Snipaste 截图",
     source: Source::Site {
         feed_url: "https://www.snipaste.com/download.html".into(),
+        manifest_url: Some("https://dl.snipaste.com/sha-1.txt".into()),
     },
     asset: AssetRule::PortableZip {
-        pattern: "(?i)Snipaste[-_].*x64.*[.]zip".into(),
+        pattern: "snipaste*x64*.zip".into(),
     },
     layout: Layout {
         tree_prefix: "Snipaste".into(),

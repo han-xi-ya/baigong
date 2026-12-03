@@ -1,35 +1,17 @@
-//! 百工 · 装配根 —— 启动序列(ARCHITECTURE §1)。
-//!
-//! 序列(纪律:失败绝不静默,面板级报错,坑 #0):
-//! 0. 数据根探测(便携优先)  1. product/dataroot 解析  2. tracing 初始化  3. 单实例锁
-//! 4. journal.recover(清半包)  5. Registry 收集  6. Router + tokio dispatch
-//! 7. Slint 主窗 + 事件泵(OnceTimer,drop 即停)  8. 退出编排(托盘接线在波 0 win32 实装后)
-//!
-//! 骨架期形态:全链跑通到"能看的窗口";引擎调用点是显式回执 not-wired。
+//! 百工 · 装配根入口 —— 启动序列见 lib.rs/bootstrap(ARCHITECTURE §1)。
+// 发布版 = GUI 子系统(无控制台窗;日志进 logs/baigong.log)。
+// 调试版保留控制台(tail 方便)。spike 判据件不关控制台(要读它的断言打印)。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod bootstrap;
-mod pump;
-mod shutdown;
-
-use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
+use bg_app::{bootstrap, pump, shutdown, traylink, Core};
 use bg_rpc::Router;
 use slint::{ComponentHandle, Weak};
 use ui_lib::AppWindow;
 
-/// 全局核心:tokio 运行时(命令 dispatch 协程宿主)+ 路由 + 注册表。
-pub struct Core {
-    pub runtime: tokio::runtime::Runtime,
-    pub router: Arc<Router>,
-    pub registry: Arc<bg_modules::Registry>,
-}
-
 fn main() -> Result<()> {
-    // 0. 便携模式:exe 旁有 baigongdata/ 即用它(否则 %APPDATA%)
-    bootstrap::ensure_portable();
-
     // 1-4. 启动前置:数据根/日志/单实例/journal
     let boot = bootstrap::run()?;
 
@@ -46,29 +28,56 @@ fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    bootstrap::spawn_dispatch(&runtime, router.clone(), registry.clone(), cmd_rx);
-
-    // 7. UI:主窗 + 事件泵
-    let core = Rc::new(Core {
+    let core = Arc::new(Core {
         runtime,
         router: router.clone(),
         registry,
+        versions_root: boot.root.versions(),
+        guards: Arc::new(std::sync::Mutex::new(Default::default())),
     });
+    bootstrap::spawn_dispatch(&core, cmd_rx);
+
+    // 7. UI:主窗 + 事件泵
     let win = AppWindow::new()?;
     let log_model = pump::seed_catalog(&win, &core);
     pump::wire_commands(&win, &core);
+
+    // 7b. 托盘(失败不致命:降级为普通关窗退出,日志记错)
+    let tray = match traylink::attach(&win) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            tracing::error!(%e, "托盘启动失败 —— 降级:无托盘,关窗即退出");
+            None
+        }
+    };
 
     let weak: Weak<AppWindow> = win.as_weak();
     let pump_router = core.router.clone();
     let mut sub = core.router.subscribe();
     let pump_log = log_model.clone();
+    let (mut tray, mut tray_rx) = match tray {
+        Some((t, rx)) => (Some(t), Some(rx)),
+        None => (None, None),
+    };
     let _event_pump = pump::OnceTimer::every(16, move || {
         pump::pump_once(&weak, &pump_router, &mut sub, &pump_log);
+        if let Some(rx) = tray_rx.as_mut() {
+            let weak2 = weak.clone();
+            traylink::pump(&weak2, rx, &|| {
+                let _ = slint::quit_event_loop();
+            });
+        }
     });
 
     win.run()?;
 
-    // 8. 退出编排:kill_tree 全托管 → journal 收尾 → 托盘移除
-    shutdown::orchestrate(&core, &boot.root);
+    // 8. 退出编排:kill_tree 全托管 → journal 收尾 → 托盘收线程(_tray drop)
+    //    runtime 随 core drop 关停;单实例锁随 boot drop 释放
+    shutdown::orchestrate(&core);
+    if let Some(mut t) = tray.take() {
+        bg_win32::tray::stop(&mut t);
+    }
+    drop(core);
+    let _ = boot;
     Ok(())
 }

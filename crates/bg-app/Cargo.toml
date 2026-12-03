@@ -19,6 +19,7 @@ path = "src/bin/spike.rs"
 bg-kernel = { workspace = true }
 bg-win32 = { workspace = true }
 bg-artifact = { workspace = true }
+bg-process = { workspace = true }
 bg-rpc = { workspace = true }
 bg-modules = { workspace = true }
 ui-lib = { workspace = true }

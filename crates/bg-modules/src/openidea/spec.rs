@@ -33,7 +33,7 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         ],
     },
     asset: AssetRule::PortableZip {
-        pattern: "(?i)openidea.*windows.*x64.*[.]zip".into(),
+        pattern: "openidea*windows*x64*.zip".into(),
     },
     layout: Layout {
         tree_prefix: "openidea_".into(),

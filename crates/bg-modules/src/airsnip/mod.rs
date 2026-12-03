@@ -58,6 +58,11 @@ impl Module for AirSnip {
     }
 }
 
+/// Spec 公开访问器(装配根/测试:Tree::open 需要 &'static Spec)。
+pub fn spec() -> &'static bg_artifact::spec::Spec {
+    &spec::SPEC
+}
+
 /// Guard 工厂(装配根用):落位根 → 带消息窗类的守卫。
 pub fn make_guard(key: String, install_dir: std::path::PathBuf) -> Guard {
     Guard::new(key, install_dir, spec::SPEC.process.clone())
