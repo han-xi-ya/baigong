@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 方案 C「百工环列」· 256x256 · 中心枢纽 + 四枚工具模块对角环列,纯几何,零字体 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Baigong option C - tool hub">
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="#0d8284"/>
+  <!-- 工具台枢纽 -->
+  <circle cx="128" cy="128" r="32" fill="#ffffff"/>
+  <!-- 四枚第三方工具模块 -->
+  <rect x="44" y="44" width="44" height="44" rx="12" fill="#ffffff"/>
+  <rect x="168" y="44" width="44" height="44" rx="12" fill="#ffffff"/>
+  <rect x="44" y="168" width="44" height="44" rx="12" fill="#ffffff"/>
+  <rect x="168" y="168" width="44" height="44" rx="12" fill="#ffffff"/>
+</svg>

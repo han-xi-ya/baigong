@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 方案 C「百工环列」16px 版 · 底 + 单路径(中心枢纽块 + 四角模块块,共 5 个子轮廓),共 2 个元素 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Baigong option C 16px">
+  <rect x="0" y="0" width="16" height="16" rx="4" fill="#0d8284"/>
+  <path fill="#ffffff" d="M6,6 H10 V10 H6 Z
+    M1.5,1.5 H5 V5 H1.5 Z M11,1.5 H14.5 V5 H11 Z
+    M1.5,11 H5 V14.5 H1.5 Z M11,11 H14.5 V14.5 H11 Z"/>
+</svg>

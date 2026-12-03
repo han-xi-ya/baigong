@@ -1,32 +1,62 @@
 # 百工 (Baigong)
 
-Rust + Slint 重构 Hanxi 的规划仓。**波 0 骨架已落盘**(workspace + 8 crate 边界 + Slint 三层,引擎为显式 todo 边界),功能实装按 [PLAN.md](docs/refactor/PLAN.md) 波次推进。
+Rust + Slint 重构 Hanxi。**波 0 骨架可运行,尚未完成验收**:workspace、托盘、单实例、命令事件泵、下载校验/解包/事务落位和进程托管已有实现;AirSnip 是首个贯通模块。其余功能按 [PLAN.md](docs/refactor/PLAN.md) 推进。
 
 - 品牌:中文「百工」/ 英文 `Baigong`(《考工记》"百工之事,圣人之积也")
 - 身份草案:`baigong.exe` / `io.baigong.desktop` / 数据根 `baigongdata/`
-- 源项目:`E:\System\桌面\工具\hanxi`(Go 153k 行 + Vue 61k 行,55 个模块)
+- 源项目:`E:\System\桌面\工具\hanxi`；当前源码业务身份全集53项，模块范围见功能表
 
 ## 重构动机(为什么值得再来一遍)
 
-| 痛点 | Hanxi 现状(实测 2026-12-03) | 目标 |
+| 痛点 | 历史记录（本轮未复测） | 候选目标，待D18批准 |
 |---|---|---|
-| 体积 | exe 34.7MB(其中内嵌字体 8.4MB) | 首版 ≤ 15MB |
-| 常驻内存 | Hanxi 自身 WebView2 约 480MB | Slint 原生 ≤ 120MB |
-| 运行时依赖 | WebView2 Runtime(系统组件) | 零外部运行时(字体用系统雅黑+随包子集) |
+| 体积 | exe约34.7MB（含内嵌字体） | release宿主≤15MiB，完整包另记 |
+| 常驻内存 | 旧记录WebView宿主约480MB | 实际主窗空闲WS≤120MiB，采样方法见验收规范 |
+| 运行时依赖 | 宿主依赖WebView2 Runtime | 百工宿主不依赖WebView2；上游依赖单独列明 |
 
 明确不解决的:被托管工具自身的内存(如 OpenIDEA 的 1.6GB)与百工无关。
 
 ## 技术定案
 
-- **后端**:Rust + tokio;进程托管 windows crate(JobObject/CreateProcess/窗口消息);DPAPI/注册表/netsh 等价迁移
-- **UI**:Slint(桌面原生渲染,无 WebView;决策依据见 REFACTOR.md §3)
-- **明确砍掉**:内嵌终端(xterm.js 等价物,原生无解,唤起 WindTerm/Termora 替代)、代码编辑器面(如有)、WebView 系一切便利
-- **待定砍项**:见 REFACTOR.md §5 决策点清单,共 6 项等你勾选
+- **后端**：Rust + tokio，Windows原生进程/窗口/注册表等平台层；沿用汉溪ADR-0004明文便携凭据，不恢复DPAPI机器绑定
+- **UI**：Slint桌面原生渲染；现有骨架继续收口，实际边界见 [BASELINE.md](docs/refactor/BASELINE.md)
+- **已排除**：Snipaste（D12）、内嵌终端；终端出口为获准的WindTerm/Termora
+- **待决定**：软件包形态、网页入口、WSL深操作等，见 [DECISIONS.md](docs/refactor/DECISIONS.md)；推荐不等于批准
 
-## 文档索引(docs/refactor/)
+## 开发与验证
 
-- [REFACTOR.md](docs/refactor/REFACTOR.md) —— 功能盘点、重构排波(含砍除建议)、目标项目结构、风险台账
-- [ARCHITECTURE.md](docs/refactor/ARCHITECTURE.md) —— workspace 布局、概念映射表、Spec 抽象、UI 预算、spike 表
-- [MODULES.md](docs/refactor/MODULES.md) —— 55 模块逐个盘点到子功能粒度,`☐` 勾选清单
-- [PLAN.md](docs/refactor/PLAN.md) —— 周级排期、里程碑过线标准、决策登记
-- [docs/FACTS.md](docs/FACTS.md) —— 数字单源(xtask facts 闸门的文档侧)
+```powershell
+cargo run -p bg-app --bin baigong
+cargo xtask check
+powershell -ExecutionPolicy Bypass -File scripts/preview.ps1
+```
+
+热预览首次安装或换机器时加 `-Install`。脚本固定使用 Slint Viewer 1.19.1、winit 软件渲染、`--auto-reload` 和 [ui/preview.json](ui/preview.json) 中的明确样例数据。保存 `.slint`、被导入的组件或样例 JSON 后自动刷新,无需重新编译 Rust。预览只展示 UI,安装/卸载/启停等按钮不接业务后端;后端联调仍运行实际应用。
+
+窗口截图使用物理像素,避免 125% DPI 下误裁窗口:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/capture-window.ps1 -ProcId <应用PID> -Out <绝对PNG路径>
+```
+
+最近代码验证：托管请求、回执与下载进度通过请求编号关联，回执保留操作类型；只有总览结果更新版本表。动作成功后明确刷新状态，失败保留版本并解除禁用，同模块重复操作在 UI 和后端两处拦截。卸载确认绑定模块与版本，支持取消/Esc，运行中的自有或外部实例会阻止卸载。`cargo xtask check` 已通过；原生 AirSnip 界面验证了启动回执、确认/取消、外部实例卸载拒绝与失败恢复。联网下载测试默认跳过，现场外部实例保持存活，完整验收范围见 [PLAN.md](docs/refactor/PLAN.md)。
+
+阶段 2 已落地：页面状态按页归属（`state.slint` 的 `enum Page` + `HostedState`/`SettingsState` global，根属性 20→8）、设置页可用（浅色/深色/跟随系统即时生效并落盘 `state/app.json`，重启恢复，落盘失败只报错不回滚）、"打开数据目录"与日志行复制都有真实行为与反馈、首页/搜索/侧栏进入同一模块走同一条 `open` 命令。真机冒烟验证了切页、点击命中、深浅两档渲染与重启恢复（`cargo xtask check` 通过；联网下载测试默认跳过）。
+
+**尚未完成的地基**:通用信使实际协议（COPYDATA/命名管道目前明确拒绝，等首个需要它的模块实证后接线；openidea 的信使声明与文档记录互相矛盾，接它之前必须先实证）、U2 结构化命令载荷、U3 文案单源、特殊包形态（MSIX/MSI/NSIS/RAR5，按模块获准再接）。S1 中文输入法仍待人工验收;不能把现有测试通过等同于波 0 完成。
+
+## 详细规划与派工材料
+
+| 文档 | 用途 |
+|---|---|
+| [功能模块表](docs/refactor/MODULES.md) | 53项逐模块子功能、价值、取舍建议、复杂度、前置和验收 |
+| [执行计划表](docs/refactor/PLAN.md) | 近期执行清单、6阶段、27工作包、依赖、估工与并行边界 |
+| [范围决策表](docs/refactor/DECISIONS.md) | 3种范围方案、22项决策、已定事项与批准记录 |
+| [模型任务卡](docs/refactor/TASKS.md) | 可复制实施/验收提示词、文件所有权与任务完成条件 |
+| [独立验收标准](docs/refactor/ACCEPTANCE.md) | 正常/失败/取消场景、实际命令、证据要求与性能口径 |
+| [数据迁移表](docs/refactor/DATA_MIGRATION.md) | 格式兼容、凭据、外部目录、系统副作用与回退 |
+| [现状与风险基线](docs/refactor/BASELINE.md) | 已有/未接线，区分历史验证与本轮静态判断 |
+| [重构总览](docs/refactor/REFACTOR.md) / [架构参考](docs/refactor/ARCHITECTURE.md) | 目标、边界及早期设计订正 |
+| [数字闸门现状](docs/FACTS.md) | 旧代码规划锚点说明，不能当作源模块数或完成率 |
+
+规划与派工材料由文档轮次维护；代码轮次（阶段 1、2、3）已完成命令回执关联、页面边界与设置页、更新雷达与失败清理，未实施新模块。模块开工前仍由机主决定范围；后续模型先读现状基线与对应任务/验收组。

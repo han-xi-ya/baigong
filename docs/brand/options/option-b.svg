@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 方案 B「规·矩」· 256x256 · 圆规(枢轴+两腿)立于矩尺直角之上,纯几何,零字体 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Baigong option B - compass and square">
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="#0d8284"/>
+  <!-- 规:枢轴 -->
+  <circle cx="128" cy="58" r="15" fill="#ffffff"/>
+  <!-- 规:两腿 -->
+  <path d="M128 64 L92 152 M128 64 L164 152" stroke="#ffffff" stroke-width="24" stroke-linecap="round" fill="none"/>
+  <!-- 矩:直角尺,开口朝右上承接两脚尖 -->
+  <path d="M60 112 V192 H196" stroke="#ffffff" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 方案 A「榫卯」· 256x256 · 横梁携榫头插入卯眼(凵形框),纯几何,零字体 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Baigong option A - mortise and tenon">
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="#0d8284"/>
+  <!-- 榫:横梁 + 下垂榫头 -->
+  <rect x="44" y="58" width="168" height="28" rx="8" fill="#ffffff"/>
+  <rect x="112" y="80" width="32" height="74" rx="8" fill="#ffffff"/>
+  <!-- 卯:开口框(左墙/右墙/底板),榫头入眼未到底 -->
+  <rect x="64" y="122" width="28" height="76" rx="8" fill="#ffffff"/>
+  <rect x="164" y="122" width="28" height="76" rx="8" fill="#ffffff"/>
+  <rect x="64" y="170" width="128" height="28" rx="8" fill="#ffffff"/>
+</svg>

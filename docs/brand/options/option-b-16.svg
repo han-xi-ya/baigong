@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 方案 B「规·矩」16px 版 · 底 + 单一填充路径(枢轴圆+两腿+矩尺并集,同向环绕),共 2 个元素 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Baigong option B 16px">
+  <rect x="0" y="0" width="16" height="16" rx="4" fill="#0d8284"/>
+  <path fill="#ffffff" d="M8,1.6 A1.6,1.6 0 0 1 8,4.8 A1.6,1.6 0 0 1 8,1.6 Z
+    M7.22,2.86 L8.78,3.54 L5.78,12.34 L4.22,11.66 Z
+    M8.78,2.86 L11.78,12.34 L10.22,11.66 L7.22,3.54 Z
+    M3.2,6 L4.9,6 L4.9,11.3 L12.8,11.3 L12.8,13 L3.2,13 Z"/>
+</svg>
