@@ -10,6 +10,11 @@ description = "装配根:启动序列、事件泵、退出编排、迁移向导�
 name = "baigong"
 path = "src/main.rs"
 
+[[bin]]
+# SPIKE 载体:S2 轮盘分层窗 / S1 IME 探针(判据件,非产品)
+name = "spike"
+path = "src/bin/spike.rs"
+
 [dependencies]
 bg-kernel = { workspace = true }
 bg-win32 = { workspace = true }
@@ -23,3 +28,4 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
+raw-window-handle = { workspace = true }

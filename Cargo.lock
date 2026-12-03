@@ -313,6 +313,7 @@ dependencies = [
  "bg-modules",
  "bg-rpc",
  "bg-win32",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "slint",
@@ -336,6 +337,7 @@ dependencies = [
 name = "bg-kernel"
 version = "0.0.1"
 dependencies = [
+ "bg-win32",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3689,6 +3691,7 @@ dependencies = [
  "i-slint-renderer-software",
  "once_cell",
  "pin-weak",
+ "raw-window-handle",
  "slint-macros",
  "vtable",
 ]

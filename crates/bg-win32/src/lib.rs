@@ -1,16 +1,15 @@
 //! bg-win32 —— unsafe 只准出现在本 crate(REFACTOR §2 硬性纪律 1)。
 //! 对外一律纯 Rust 类型(isize 句柄/String/PathBuf),`windows` 类型不得泄漏出边界。
 //!
-//! 分两档:
-//! - **已接通**(证明 windows crate 链路与边界设计):single_instance、dpapi;
-//! - **波 0 待接线**(签名即边界,实现返回 [`error::Error::NotWired`]):
-//!   tray/jobobject/process/window/pipes/registry/elevate。
+//! 已接通:S4  primitives(process::spawn/jobobject、single_instance、dpapi、metrics);
+//! 波 0 待接线(tray/window/pipes/registry/elevate 的签名即边界,返回 [`error::Error::NotWired`])。
 
 pub mod dpapi;
 pub mod elevate;
 pub mod error;
 pub mod handle;
 pub mod jobobject;
+pub mod metrics;
 pub mod pipes;
 pub mod process;
 pub mod registry;
@@ -20,6 +19,35 @@ pub mod window;
 
 pub use error::{Error, Result};
 pub use handle::OwnedHandle;
+pub use jobobject::Job;
+pub use process::{SpawnOptions, Spawned};
 
 /// 各模块信使/托盘统一用的自定义消息基址(hanxi WM_APP 系列平移)。
 pub const WM_APP_BASE: u32 = 0x8000;
+
+/// 追加扩展样式(只 OR 不清;轮盘 TOOLWINDOW|TOPMOST 用)。
+#[cfg(windows)]
+pub(crate) fn set_ex_style_force(
+    hwnd: windows::Win32::Foundation::HWND,
+    add: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE,
+) -> crate::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE,
+    };
+    unsafe {
+        let cur = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, cur | add.0 as isize);
+    }
+    Ok(())
+}
+
+/// UTF-16 + NUL(本 crate 内部公用;宽字符转换不出边界)。
+pub(crate) fn utf16(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// 最近 Win32 错误码(SetInformation 系部分函数只设 last error 不返 HRESULT)。
+#[cfg(windows)]
+pub(crate) fn last_error() -> u32 {
+    unsafe { windows::Win32::Foundation::GetLastError().0 }
+}

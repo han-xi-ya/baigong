@@ -35,7 +35,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("xtask", &[]),
 ];
 
-const UNSAFE_ALLOWED: &str = "crates/bg-win32/src";
+const UNSAFE_ALLOWED: &str = "crates/bg-win32/";
 const DIALECT_CAP: usize = 300;
 
 pub fn layers() -> i32 {

@@ -1,7 +1,7 @@
 //! 百工 · 装配根 —— 启动序列(ARCHITECTURE §1)。
 //!
 //! 序列(纪律:失败绝不静默,面板级报错,坑 #0):
-//! 1. product/dataroot 解析  2. tracing 初始化  3. 单实例锁
+//! 0. 数据根探测(便携优先)  1. product/dataroot 解析  2. tracing 初始化  3. 单实例锁
 //! 4. journal.recover(清半包)  5. Registry 收集  6. Router + tokio dispatch
 //! 7. Slint 主窗 + 事件泵(OnceTimer,drop 即停)  8. 退出编排(托盘接线在波 0 win32 实装后)
 //!
@@ -27,6 +27,9 @@ pub struct Core {
 }
 
 fn main() -> Result<()> {
+    // 0. 便携模式:exe 旁有 baigongdata/ 即用它(否则 %APPDATA%)
+    bootstrap::ensure_portable();
+
     // 1-4. 启动前置:数据根/日志/单实例/journal
     let boot = bootstrap::run()?;
 

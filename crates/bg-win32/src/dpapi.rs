@@ -38,7 +38,7 @@ fn crypt(
         CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     };
 
-    let desc_w = crate::single_instance::utf16(desc);
+    let desc_w = crate::utf16(desc);
     let ent_blob = entropy.map(|e| CRYPT_INTEGER_BLOB {
         cbData: e.len() as u32,
         pbData: e.as_ptr() as *mut u8,

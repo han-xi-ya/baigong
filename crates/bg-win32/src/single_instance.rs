@@ -12,7 +12,7 @@ pub fn acquire(name: &str) -> crate::Result<Option<SingleInstance>> {
     use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
 
-    let utf = utf16(name);
+    let utf = crate::utf16(name);
     unsafe {
         let h =
             CreateMutexW(None, false, PCWSTR(utf.as_ptr())).map_err(|e| crate::Error::Win32 {
@@ -34,8 +34,4 @@ pub fn acquire(_name: &str) -> crate::Result<Option<SingleInstance>> {
     Ok(Some(SingleInstance {
         _handle: crate::OwnedHandle::from_raw(0),
     }))
-}
-
-pub(crate) fn utf16(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
 }

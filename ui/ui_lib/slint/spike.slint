@@ -1,0 +1,107 @@
+// SPIKE 件:S2 轮盘分层窗 + S1 IME 探针。判据用,非产品件
+// (产品件在波 1:quickmenu 独立 .slint + bg-win32 样式覆写)。
+import { Theme } from "theme.slint";
+import { LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+
+// ── S2:圆形命中 + 置顶 + 无边框 + 透明底 ──
+export component WheelWindow inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 240px;
+    height: 240px;
+
+    callback item-picked(name: string);
+    in-out property <string> last-pick: "";
+
+    pure function seg_angle(i: int) -> angle {
+        return (i * 60 - 90) * 1deg;
+    }
+
+    disc := Rectangle {
+        x: 0; y: 0;
+        width: 240px;
+        height: 240px;
+        border-radius: 120px;
+        background: Theme.surface;
+        border-width: 3px;
+        border-color: Theme.teal;
+
+        for seg[i] in [
+            { name: "\u{622a}\u{56fe}" }, { name: "\u{4fbf}\u{7b7e}" }, { name: "JSON" },
+            { name: "\u{526a}\u{8d34}" }, { name: "\u{8f6e}\u{76d8}" }, { name: "\u{8bbe}\u{7f6e}" },
+        ]: Rectangle {
+            x: 120px + 78px * Math.cos(seg_angle(i)) - 26px;
+            y: 120px + 78px * Math.sin(seg_angle(i)) - 16px;
+            width: 52px;
+            height: 32px;
+            border-radius: 8px;
+            background: Theme.surface_2;
+            ta := TouchArea {
+                clicked => {
+                    root.last-pick = seg.name;
+                    root.item-picked(seg.name);
+                }
+            }
+            t := Text {
+                text: seg.name;
+                color: Theme.text_1;
+                font-size: Theme.font_sm;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        hub := Rectangle {
+            x: 90px; y: 90px;
+            width: 60px; height: 60px;
+            border-radius: 30px;
+            background: Theme.teal;
+            hubta := TouchArea {
+                clicked => { root.last-pick = "\u{5173}\u{95ed}"; root.item-picked("\u{5173}\u{95ed}"); }
+            }
+            hubtxt := Text {
+                text: root.last-pick == "" ? "\u{767e}\u{5de5}" : root.last-pick;
+                color: white;
+                font-size: Theme.font_sm;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// ── S1:IME 探针窗(交机主上机勾选用) ──
+// 判据四项:候选窗跟随光标/上屏正确/光标位置不拖影/中英切换无残字。
+export component ImeProbe inherits Window {
+    title: "S1 IME \u{63a2}\u{9488}"; // 探针
+    preferred-width: 480px;
+    preferred-height: 320px;
+    background: Theme.surface;
+    default-font-family: Theme.ui_font;
+
+    in-out property <string> single: "";
+    in-out property <string> multi: "";
+
+    VerticalLayout {
+        padding: Theme.gap_md;
+        spacing: Theme.gap_sm;
+        hint := Text {
+            text: "\u{7528}\u{5fae}\u{8f6f}\u{62fc}\u{97f3}\u{8f93}\u{5165}\u{ff0c}\u{9000}\u{51fa}=\u{5b8c}\u{6210}\u{5224}\u{5b9a}"; // 用微软拼音输入,退出=完成判定
+            color: Theme.text_2;
+            font-size: Theme.font_sm;
+        }
+        LineEdit {
+            placeholder-text: "\u{5355}\u{884c}\u{6846}(\u{5019}\u{9009}\u{7a97}\u{8ddf}\u{968f}?\u{4e0a}\u{5c4f}?\u{56de}\u{9000}\u{5220}\u{9664}?"; // 单行框(候选窗跟随?上屏?回退删除?
+            text <=> root.single;
+        }
+        TextEdit {
+            placeholder-text: "\u{591a}\u{884c}\u{6846}(\u{8fde}\u{7eed}\u{8f93}\u{5165}\u{65e0}\u{62d6}\u{5f71}?\u{4e2d}\u{82f1}\u{5207}\u{6362}\u{65e0}\u{6b8b}\u{5b57}?"; // 多行框(连续输入无拖影?中英切换无残字?
+            text <=> root.multi;
+        }
+        tip := Text {
+            text: "\u{9000}\u{51fa}=\u{5b8c}\u{6210}\u{5224}\u{5b9a}"; // 退出=完成判定
+            color: Theme.text_3;
+            font-size: Theme.font_xs;
+        }
+    }
+}

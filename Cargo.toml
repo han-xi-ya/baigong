@@ -26,10 +26,11 @@ anyhow   = "1"
 tracing  = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 inventory = "0.3"
+raw-window-handle = "0.6"
 async-trait = "0.1"
 # 软件渲染器(tiny-skia→softbuffer):零 GL 依赖,内存预算友好;
 # femtovg/skia 渲染器待 SPIKE S1(中文 IME)时再对照。
-slint = { version = "1.19", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software"] }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "raw-window-handle-06"] }
 slint-build = "1.19"
 
 [profile.release]

@@ -12,6 +12,8 @@ import { HostedView } from "views/hosted-view.slint";
 
 // 再导出:global 只有经入口 .slint export 才会生成 Rust 侧类型(tokens.rs 用)
 export { Theme } from "theme.slint";
+// S1/S2 spike 件(判据用;产品件波 1 另立)
+export { WheelWindow, ImeProbe } from "spike.slint";
 
 export component AppWindow inherits Window {
     title: "\u{767e}\u{5de5}"; // 百工

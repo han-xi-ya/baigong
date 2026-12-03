@@ -5,6 +5,7 @@ pub mod dataroot;
 pub mod error;
 pub mod jsonstore;
 pub mod logging;
+pub mod metrics;
 pub mod product;
 
 pub use error::{Error, Result};

@@ -9,3 +9,4 @@ description = "Slint↔core:Command/Event 枚举路由 + 流控(932 方法面收
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+

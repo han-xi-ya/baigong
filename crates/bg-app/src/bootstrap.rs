@@ -4,6 +4,19 @@ use std::sync::Arc;
 
 use bg_rpc::{Command, Event, HostedCommand, Reply, Router};
 
+/// 便携判定:exe 同目录存在 `baigongdata/` 即便携根。
+/// (dataroot::resolve 已优先探测;此处留显式入口给打包脚本/迁移向导自检。)
+pub fn ensure_portable() {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    if let Some(dir) = exe_dir {
+        if dir.join(bg_kernel::PRODUCT.data_dir).is_dir() {
+            tracing::info!(root = %dir.join(bg_kernel::PRODUCT.data_dir).display(), "portable root");
+        }
+    }
+}
+
 pub struct Boot {
     pub root: bg_kernel::dataroot::DataRoot,
     /// 持有即单实例锁生效;进程退出 OS 兜底
