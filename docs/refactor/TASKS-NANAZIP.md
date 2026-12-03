@@ -1,0 +1,107 @@
+# 任务书：nanazip（MSIX 包渠道）集成
+
+> 机主已拍板「做」（D5 定案）。本文件是 nanazip 三条子任务的唯一契约源。
+> 事实全部来自 `NanaZipFacts` 对 hanxi 的只读取证，逐条带 `文件:行`；**不得凭想象改**。
+> 完整取证原文在会话记录 `history://NanaZipFacts`，本文件只收实现需要的硬事实。
+
+## 0. 全局纪律
+
+- 不跑 `cargo build/test/clippy/fmt`（主会话统一验证）。
+- **不得调用 PowerShell / `Add-AppxPackage` / `Get-AppxPackage` / `Remove-AppxPackage` / AUMID 激活**做真实系统安装。通道代码只允许：单元测试（纯解析/纯参数构造）+ 显式 `#[ignore]` 的真机用例（机主点头才跑）。
+- 不碰机主浏览器；不改 hanxi 仓（只读允许）。
+- 新规则注释必须写出处：hanxi `文件:行`，或「hanxi 未实现，百工新增：<理由>」。
+- 严格只改各自被分配的文件。
+
+## 1. 形态结论（决定架构，不可绕过）
+
+hanxi 的 nanazip = **零解包落位、零进程托管**：
+
+```
+GitHub Releases(stable-only) -> 精确名 NanaZip_<tag>.msixbundle
+  -> sha256(GitHub 资产 digest 字段) -> 原包整体缓存 versions/nanazip/packages/<ver>/
+  -> 双层 bundle 离线核验(不解包) -> Add-AppxPackage 当前用户部署(免提权)
+  -> 装后回查版本全等才算成功 -> AUMID 激活(等价点开始菜单磁贴)
+  -> Remove-AppxPackage 卸载(缓存独立保留)
+```
+
+- **绝不把 msixbundle 解到 `versions/` 当便携跑**（`tree.rs` 的 zip 锚点通道对它无对应物；`tree.rs:141` 非 zip 拒绝分支就是给它准备的）。
+- `layout.tree_prefix` / `anchor` / `process.exe` / `args` / `window_class` / `mutex` / `data_relocate` **全部如实留空**，Spec 里把「包渠道」立为与便携落位**平行的独立形态**，不是「锚点缺失」。
+- 卸载 ≠ 删缓存：两个动作、两套文案。「缓存态冒充安装态」已在册为反例（`MODULES.md:60,134`）。
+
+## 2. 包身份常量（钉死，换签名即换身份）
+
+| 项 | 值 | 出处 |
+|---|---|---|
+| 仓库 | GitHub `M2Team/NanaZip` | `nanazip/version/remote.go:26-27,44` |
+| 资产名 | 精确 `NanaZip_<tag>.msixbundle`（同 release 并列还有 `.xml`/`_Binaries.zip`/`_DebugSymbols.zip` 与 `NanaZipPreview_*` 四件，全部不取） | `remote.go:169,172-179` |
+| tag 形状 | 硬闸 `^\d+\.\d+\.\d+\.\d+$`（四段） | `remote.go:33` |
+| 摘要 | GitHub API 资产 `digest` 剥 `sha256:` 前缀后过 `^[0-9a-f]{64}$`；**缺失/非法则该版本整体不入列** | `remote.go:29,34,49-58,183-187` |
+| 剔除预发布 | 三重闸：`Draft ∥ Prerelease ∥ 非四段 tag` | `remote.go:169` |
+| Name | `40174MouriNaruto.NanaZip` | `nanazip/models.go:5-10` |
+| FamilyName | `40174MouriNaruto.NanaZip_gnj4mf6z9tkrc` | 同上 |
+| Publisher | `CN=E310A153-74A9-4D81-800B-857A8D58408A` | 同上 + `version/bundle.go:15-17` |
+| AppID | `NanaZip.Modern` | `bundle.go:135-177` |
+| AUMID | `40174MouriNaruto.NanaZip_gnj4mf6z9tkrc!NanaZip.Modern`，经 `explorer.exe shell:AppsFolder\` 激活 | `apppackage_script.go:169-190` |
+| 下载镜像 | 直连 + ghfast + gh-proxy + mirror.ghproxy（**与 API 侧名单不同**：API 用 `api.github.com → ghfast.top → gh-proxy.com → ghproxy.net`） | `version/downloader.go:15-18`、`remote.go:35-40,129` |
+| 超时谱 | 快照查询 20s / 激活 30s / 安装 15min / 卸载 10min / 下载 15min | `service.go:71,195,281,332`、`manager.go:32` |
+| 许可 | MIT + 7-Zip/LGPL + unRAR + CC BY-ND 图标：**只能原样缓存，不得再分发或修改 bundle** | `docs/THIRD_PARTY_NOTICES.md:32-40` |
+
+## 3. 双层核验（`MsixBundleVerify` 已在实现，口径如下）
+
+外层 bundle（zip）→ `AppxMetadata/AppxBundleManifest.xml`；内层 `*.msix`（又是 zip）→ `AppxManifest.xml`。
+
+- ZipSlip 闸：绝对路径 / `../` 一律拒；单条目 ≤ **128 MiB**；总解压 ≤ **512 MiB**；大小写去重。`bundle.go:18-19,50-86`
+- 外层清单钉三元组 `Name` / `Publisher` / `Version == tag`。`bundle.go:93-95`
+- 遍历 `Packages > Package[Type=application ∧ ResourceID==""]` 收架构；内层文件名由 manifest `FileName` 属性给出，**不可猜名**。`bundle.go:104-125,116`
+- 内层二次核验：必含 `AppxManifest.xml`（重名即拒）、身份三元组全等、`ProcessorArchitecture` 与外层一致（`neutral` 除外）、`Applications` 必含 `NanaZip.Modern`。`bundle.go:135-177`
+- 最后全条目回读一遍强制验 CRC32。`bundle.go:127-131`
+- **架构闸必须前置**：本机无兼容架构直接拒（真机 bundle 含 x64+arm64，`meta.json:10-13`），否则 `Add-AppxPackage` 撞 `0x80073CF3` 报迷惑文案。`bundle.go:121-123`
+- 核验通过后架构写入 `meta.json`；缓存清单复验走同款全链，任一不过**静默跳过该条**（宁缺毋假）。`manager.go:40-52,170-198`
+- verificationMode 字面量：`github-sha256+size+zip-crc+bundle-identity+app-manifest+architecture`。`manager.go:19`
+- **不要自实现 MSIX 签名校验**：Azure 短时效证书（~3 天）+ RFC3161 时间戳会让自建链误杀合法包；信任根 = GitHub digest + 清单身份 + Windows 部署栈裁决。`TROUBLESHOOTING.md:473`
+
+## 4. PowerShell 通道（`AppPackageChannel` 契约）
+
+hanxi 实现：一次性 PowerShell 5.1 子进程，System32 固定路径、`-EncodedCommand`（UTF-16LE Base64 脚本）、JSON over stdin、`ProtocolVersion` + `RequestID` 双匹配。
+`internal/platform/windows/apppackage.go:76-81,170-205,274-276`、`apppackage_script.go:133-158`
+
+必须照做的细节：
+
+1. 安装：`Add-AppxPackage -Path <bundle 绝对路径> -DeferRegistrationWhenPackagesAreInUse`；降级时加 `-ForceUpdateFromAnyVersion`。`apppackage_script.go:139-151`
+2. `-Path` **只认 `.msixbundle`/`.appxbundle` 绝对路径**，Go 侧 + 脚本侧双验。`apppackage.go:218-235`
+3. 成功判定唯一可靠信号：**装后回查 `Get-AppxPackage` 精确匹配**（`Name`/`PackageFamilyName`/`Publisher` 全等且非 framework、非资源包）+ 版本 == 目标。`service.go:304-315`
+4. 卸载：先取快照里的 `PackageFullName` → 脚本按身份精确重查 → **`PackageFullName` 不匹配即抛**（防 TOCTOU 换包）→ `Remove-AppxPackage -Package <fullName>` → 回查仍在册即失败；未装则幂等 `already-uninstalled`。`service.go:167-186,318-348`
+5. 激活：先 Query 确认在册，再 `explorer.exe shell:AppsFolder\<AUMID>`；AppID 含 `!` `\` `\r` `\n` 即拒（注入面）。`apppackage.go:155-164`
+6. 降级双闸：受理时 + 部署前**竞态复查询**（外部可能已抢先升级）。`service.go:144-149,291-297`
+7. 单槽位互斥：同一时刻只允许一个包操作，冲突即报错；后台流程须取租约，租约取消即断下载与部署。`service.go:43-49,223-234,262-275`
+8. **PS 5.1 数值坑**：`[uint32]$exception.HResult` 对负 HResult 直接溢出抛异常，导致错误响应从未送达——必须用 `Int32.ToString('X8')`；十六进制字面量 `-band` 不可靠。`TROUBLESHOOTING.md:474`、`apppackage_script.go:79-84`
+9. 错误按 HResult 分类：`0x80073D02` 占用可重试 / `0x80073CF3` 依赖兼容 / `0x800B01xx` 签名 / `0x80070005` 拒绝访问。`apppackage_script.go:88-96`、`apppackage/errors.go:7-20`
+10. **每次包操作 = 一次 PowerShell 冷启 ~1.4s、完整往返 ~1.8s**：能并进同一脚本分支的校验绝不拆多次调用。`TROUBLESHOOTING.md:475`
+11. 全程当前用户，**不需要提权**（无 `-AllUsers`、无 `RunAs`）。`apppackage.go:83-164`
+12. `Dependencies`（`-DependencyPath`）通道存在但 hanxi 从未填——NanaZip bundle 免外置依赖直装；百工可留字段位不实现。`api.go:31-39`
+
+## 5. 进程与 UI 面（照 hanxi 的「不做」，但比它多一层诚实）
+
+- 无 JobObject、无探活、无唤窗：hanxi 明确裁决「MSIX 安装管理型**无主窗**」，刻意不接托盘/轮盘候选。`TROUBLESHOOTING.md:1413`、`SKILL.md:121`
+- 外部实例（用户自己从开始菜单开）**不可见、不分档**，hanxi 只看包注册快照。`models.go:12-30`、`service.go:351-370`
+- 反面教训：MSIX 经激活通道拉起的进程天生在 JobObject 与句柄体系外，照搬「托管身份=进程句柄」会误判外部实例且无从终结。`TROUBLESHOOTING.md:1403-1404`
+- **hanxi 没接更新雷达**（`UpdateChecker` 零命中，自记为欠账）。百工接 = 新增，不是移植。`PLAN_REMAINING_WORK.md:60,178`
+- 百工新增：状态列要诚实区分 **未安装 / 已缓存 / 已注册 / 运行中不可知**，并在「已缓存未注册」时明确告诉用户「包已下载但没装进系统」——这正是 hanxi 台账点名的反例。
+
+## 6. 文件所有权
+
+| 子任务 | 只许改 | 禁止碰 |
+|---|---|---|
+| `MsixBundleVerify`（在跑） | 新建 `crates/bg-artifact/src/msix.rs` | `lib.rs` 及一切既有文件 |
+| `AppPackageChannel` | 新建 `crates/bg-win32/src/apppackage.rs`、`crates/bg-win32/tests/apppackage.rs`；`bg-win32/src/lib.rs` 只加一行 `pub mod apppackage;` | `shell.rs`、`shortcut.rs`、`tray.rs`、其它 crate |
+| `MsixInstallFlow` | `crates/bg-artifact/src/tree.rs`、`unpack.rs`、`lib.rs`（`msix` 声明 + 导出） | `msix.rs` 内部逻辑、`spec.rs`、`bg-app/**` |
+| `NanaZipModule` | 新建 `crates/bg-modules/src/nanazip/{mod.rs,spec.rs}`、`crates/bg-modules/src/lib.rs` 注册行、`crates/bg-modules/tests/nanazip_spec.rs` | `bg-artifact/**`、`bg-win32/**`、`ui/**` |
+
+## 7. 验收判据（主会话执行）
+
+1. 闸全绿（`cargo check` 全 workspace + clippy `-D` + 全部测试 + `slint-viewer --check`）。
+2. 双层核验：自造假 bundle（含 ZipSlip 条目、超限条目、身份不符、缺 `NanaZip.Modern`、架构不符）全部被拒且原因可读。
+3. 通道参数构造：安装/降级/卸载/激活四条命令串与 hanxi 脚本语义逐字对齐，错误分类表有单测。
+4. Spec 填值全部有出处；`tree_prefix`/`anchor`/`process.*` 留空且有注释说明「包渠道形态，无便携落位」。
+5. UI：nanazip 页显示 未安装/已缓存/已注册 三态分离，卸载与删缓存是两个按钮两种文案。
+6. **真机安装不在本轮验收内**，需机主另行点头。
