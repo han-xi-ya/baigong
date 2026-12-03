@@ -55,6 +55,7 @@ powershell -ExecutionPolicy Bypass -File scripts/capture-window.ps1 -ProcId <应
 |---|---|
 | [功能模块表](docs/refactor/MODULES.md) | 53项逐模块子功能、价值、取舍建议、复杂度、前置和验收 |
 | [执行计划表](docs/refactor/PLAN.md) | 近期执行清单、6阶段、27工作包、依赖、估工与并行边界 |
+| [界面导航分析](docs/refactor/UI-NAV.md) | "要不要标签页"的取证与拆包：hanxi 实际没有全局标签页；百工不友好的三条根因（首页单向门/切页丢状态/状态单例）与 N1-N7 任务 |
 | [范围决策表](docs/refactor/DECISIONS.md) | 3种范围方案、22项决策、已定事项与批准记录 |
 | [模型任务卡](docs/refactor/TASKS.md) | 可复制实施/验收提示词、文件所有权与任务完成条件 |
 | [独立验收标准](docs/refactor/ACCEPTANCE.md) | 正常/失败/取消场景、实际命令、证据要求与性能口径 |
