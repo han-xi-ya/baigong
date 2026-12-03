@@ -15,16 +15,28 @@ export component NavRail inherits Rectangle {
     callback open-settings();
 
     width: Theme.rail_w;
-    background: Theme.surface_1;
+    background: Theme.chrome; // hanxi 外壳层:与内容区分色
 
-    VerticalLayout {
+    // Rectangle 根的直接子布局不自动铺满(实测):显式绑 parent
+    railvl := VerticalLayout {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
         padding: Theme.gap_sm;
         spacing: 2px;
-        Text { text: "\u{767e}\u{5de5}"; color: Theme.teal; font-size: Theme.font_xl; font-weight: 700; } // 百工
+        brand := Text {
+            text: "\u{767e}\u{5de5}"; // 百工
+            color: Theme.teal;
+            font-size: Theme.font_xl;
+            font-weight: 700;
+        }
+        Rectangle { height: Theme.gap_sm; }
         for it[idx] in root.items: Rectangle {
             height: Theme.row_h;
-            border-radius: Theme.radius;
-            background: idx == root.selected ? Theme.teal_soft : transparent;
+            border-radius: Theme.radius_chip;
+            // hanxi 导航选中:selected 底 + 主色字(强染色行内禁 muted 小字纪律)
+            background: idx == root.selected ? Theme.selected : (ta.has-hover ? Theme.chrome_hover : transparent);
+            animate background { duration: 100ms; }
             ta := TouchArea { clicked => { root.picked(idx); } }
             HorizontalLayout {
                 padding-left: Theme.gap_sm;
@@ -41,7 +53,13 @@ export component NavRail inherits Rectangle {
                         y: (parent.height - self.height) / 2;
                     }
                 }
-                Text { text: it.name; color: Theme.text_1; font-size: Theme.font_md; vertical-alignment: center; }
+                nametxt := Text {
+                    text: it.name;
+                    color: idx == root.selected ? Theme.teal : Theme.text_1;
+                    font-size: Theme.font_md;
+                    font-weight: idx == root.selected ? 600 : 400;
+                    vertical-alignment: center;
+                }
             }
         }
         Rectangle { vertical-stretch: 1; }

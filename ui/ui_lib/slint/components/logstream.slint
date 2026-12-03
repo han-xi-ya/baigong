@@ -18,7 +18,11 @@ export component LogStream inherits Rectangle {
     border-width: 1px;
     border-color: Theme.border;
 
-    VerticalLayout {
+    // Rectangle 根的直接子布局不自动铺满(实测):显式绑 parent
+    lvl := VerticalLayout {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
         padding: Theme.gap_sm;
         spacing: Theme.gap_xs;
         Text { text: root.title; color: Theme.text_3; font-size: Theme.font_xs; }

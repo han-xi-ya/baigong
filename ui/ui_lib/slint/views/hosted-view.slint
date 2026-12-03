@@ -1,19 +1,11 @@
-// 托管模块页:全部差异由 HostedConsole props 表达;方言页(frpc/paseo/rustdesk 类)另建。
-import { Theme } from "../theme.slint";
-import { HostedConsole, VersionRow } from "../components/hosted-console.slint";
-import { LogLine } from "../components/logstream.slint";
+// 托管模块页:页面状态取自 HostedState global(U1);差异由 HostedConsole props 表达,
+// 方言页(frpc/paseo/rustdesk 类)另建。
+import { HostedConsole } from "../components/hosted-console.slint";
+import { HostedState } from "../state.slint";
 
 export component HostedView inherits Rectangle {
-    in property <string> module_id;
+    min-width: 0px;
     in property <string> module_name;
-    in property <string> status;
-    in property <[VersionRow]> installed_versions;
-    in property <[VersionRow]> available_versions;
-    in property <string> installed_version;
-    in property <bool> busy;
-    in property <float> progress;
-    in property <string> progress_desc;
-    in property <[LogLine]> log_lines;
 
     callback install(version: string);
     callback uninstall(version: string);
@@ -21,22 +13,29 @@ export component HostedView inherits Rectangle {
     callback stop();
     callback activate();
     callback refresh();
+    callback copy-line(line: string);
 
-    HostedConsole {
+    console := HostedConsole {
+        // 非布局子元素:显式铺满父(坑 #2)
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
         module_name: root.module_name;
-        status: root.status;
-        installed_versions: root.installed_versions;
-        available_versions: root.available_versions;
-        installed_version: root.installed_version;
-        busy: root.busy;
-        progress: root.progress;
-        progress_desc: root.progress_desc;
-        log_lines: root.log_lines;
+        status: HostedState.status;
+        versions: HostedState.versions;
+        installed_version: HostedState.installed;
+        busy: HostedState.busy;
+        progress: HostedState.progress;
+        progress_desc: HostedState.progress_desc;
+        operation_message: HostedState.operation_message;
+        operation_failed: HostedState.operation_failed;
+        log_lines: HostedState.log_lines;
         install(v) => { root.install(v); }
         uninstall(v) => { root.uninstall(v); }
         start() => { root.start(); }
         stop() => { root.stop(); }
         activate() => { root.activate(); }
         refresh() => { root.refresh(); }
+        copy-line(l) => { root.copy-line(l); }
     }
 }

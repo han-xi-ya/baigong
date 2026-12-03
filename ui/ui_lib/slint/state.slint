@@ -1,0 +1,32 @@
+// state.slint —— 路由与页面私有状态的单源定义。
+// 拆出本文件的原因:views/*.slint 需读这些 global,若定义在 main.slint 会形成
+// main ↔ view 循环 import。global 仍由入口 main.slint 再导出才会生成 Rust 类型(坑 #1)。
+import { VersionRow } from "components/hosted-console.slint";
+import { LogLine } from "components/logstream.slint";
+
+// ── 路由:页面枚举单源;Rust 侧 set_page 即切页 ──
+export enum Page { home, hosted, settings }
+
+// 主题档位(与 bg_rpc::ThemeMode 同构,装配根负责映射)
+export enum ThemeChoice { light, dark, system }
+
+// ── 托管页私有状态(35 托管共用;Rust 泵直写) ──
+export global HostedState {
+    in property <[VersionRow]> versions;
+    in property <[LogLine]> log_lines;
+    in property <string> status: "absent";
+    in property <string> installed: "";
+    in property <bool> busy: false;
+    in property <float> progress: 0.0;
+    in property <string> progress_desc: "";
+    in property <string> operation_message: "";
+    in property <bool> operation_failed: false;
+}
+
+// ── 设置页私有状态 ──
+export global SettingsState {
+    in-out property <ThemeChoice> theme: ThemeChoice.system;
+    in property <bool> busy: false;
+    in property <string> message: "";
+    in property <bool> message_failed: false;
+}

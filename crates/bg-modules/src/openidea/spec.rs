@@ -1,9 +1,13 @@
-//! openidea:GitHub stable+nightly 双通道(2026-12-03 形态,D11 受益者)。
+//! openidea:GitHub 单仓库,stable 与 nightly 同仓(nightly = prerelease 标签
+//! `v0.1.57-nightly.20261202.2` 形态)。仓库身份 2026-12-03 实证:
+//! `api.github.com/repos/l0ng-ai/openidea` → HTTP 200;
+//! 曾写的 `openidea-ide/openidea(-nightly)` 双双 404,已纠正。
+//! 通道口径照 hanxi `version/remote.go:233-238`:下载列表 stable 与 nightly 同列,
+//! **更新雷达只认 stable**,nightly 不普遍点亮(D11)。
 
 use async_trait::async_trait;
 use bg_artifact::spec::{
-    AssetRule, Channel, Layout, Messenger, ProcessRule, Quirks, RadarPolicy, Source, Spec,
-    UpdateRule,
+    AssetRule, Layout, Messenger, ProcessRule, Quirks, RadarPolicy, Source, Spec, UpdateRule,
 };
 
 use crate::registry::CatalogEntry;
@@ -12,25 +16,9 @@ use crate::trait_::{Module, ModuleKind};
 pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| Spec {
     id: "openidea",
     name_cn: "OpenIDEA",
-    source: Source::Channels {
-        channels: vec![
-            Channel {
-                name: "stable".into(),
-                source: Source::Github {
-                    owner: "openidea-ide".into(),
-                    name: "openidea".into(),
-                },
-                radar: RadarPolicy::StableOnly,
-            },
-            Channel {
-                name: "nightly".into(),
-                source: Source::Github {
-                    owner: "openidea-ide".into(),
-                    name: "openidea-nightly".into(),
-                },
-                radar: RadarPolicy::StablePlusPre,
-            },
-        ],
+    source: Source::Github {
+        owner: "l0ng-ai".into(),
+        name: "openidea".into(),
     },
     asset: AssetRule::PortableZip {
         pattern: "openidea*windows*x64*.zip".into(),

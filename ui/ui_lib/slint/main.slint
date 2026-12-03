@@ -1,5 +1,9 @@
-// main.slint —— 窗口骨架:单窗导航(主窗)+ 弹层(搜索/确认)。
-// 独立轮盘分层窗、剪贴板浮层窗 = 另立 .slint + Win32 属性覆写(bg-win32 出),S2 后接线。
+// main.slint —— 窗口骨架:路由 + 全局弹层。
+// 结构纪律(U1,偿债 2026-12-03):根只留「路由 + 共享目录数据 + 全局弹层」。
+// 页面私有状态一律进各自 global(HostedState/SettingsState),新增页面 = 新增 global,
+// 不再往根属性表堆字段。global 经入口 export 才会生成 Rust 类型(坑 #1)。
+// 布局格由 Layout 分配;非布局父下的 Layout 显式绑定尺寸(坑 #2/#3)。
+// 窗口截图必须用物理像素,见 scripts/capture-window.ps1(坑 #12)。
 import { Theme } from "theme.slint";
 import { NavRail, NavItem } from "components/navrail.slint";
 import { ModuleCard } from "components/module-card.slint";
@@ -9,46 +13,87 @@ import { SearchHit, SearchPalette } from "components/search-palette.slint";
 import { ConfirmDialog } from "components/dialog.slint";
 import { HomeView } from "views/home-view.slint";
 import { HostedView } from "views/hosted-view.slint";
+import { SettingsView } from "views/settings-view.slint";
 
-// 再导出:global 只有经入口 .slint export 才会生成 Rust 侧类型(tokens.rs 用)
+import { Page, HostedState, SettingsState } from "state.slint";
+
+// 再导出:global/enum 只有经入口 .slint export 才会生成 Rust 侧类型(tokens.rs / pump.rs 用)
 export { Theme } from "theme.slint";
+export { Page, ThemeChoice, HostedState, SettingsState } from "state.slint";
 // S1/S2 spike 件(判据用;产品件波 1 另立)
 export { WheelWindow, ImeProbe } from "spike.slint";
 
 export component AppWindow inherits Window {
     title: "\u{767e}\u{5de5}"; // 百工
-    preferred-width: 1100px;
-    preferred-height: 720px;
+    // 默认逻辑尺寸;窗口支持缩到 640×440,更长的版本列表在页内滚动。
+    preferred-width: 860px;
+    preferred-height: 560px;
+    min-width: 640px;
+    min-height: 440px;
     background: Theme.surface;
     default-font-family: Theme.ui_font;
 
-    // ── 数据面(Rust 侧唯一注入口) ──
+    // ── 共享数据面(Rust 侧唯一注入口):目录 + 搜索命中 ──
     in property <[NavItem]> nav_items;
     in property <[ModuleCard]> cards;
-    in property <[VersionRow]> installed_versions;
-    in property <[VersionRow]> available_versions;
-    in property <[LogLine]> log_lines;
     in property <[SearchHit]> search_hits;
 
+    // ── 路由 ──
+    in property <Page> page: Page.home;
+    in-out property <int> selected_nav: -1;
+    in property <string> current_module: "";
+    in property <string> current_module_name: "";
+
+    // ── 全局弹层(跨页) ──
     in-out property <string> query: "";
     in-out property <bool> palette_open: false;
     in-out property <bool> confirm_open: false;
+    in property <string> confirm_title: "";
+    in property <string> confirm_body: "";
 
-    in-out property <int> selected_nav: -1;
-    in-out property <string> current_module: "";
-    in-out property <string> current_module_name: "";
-    in property <string> current_status: "absent";
-    in property <string> current_installed: "";
-    in property <bool> busy: false;
-    in property <float> progress: 0.0;
-    in property <string> progress_desc: "";
+    changed confirm_open => {
+        if (root.confirm_open) {
+            root.palette_open = false;
+            modalkeys.focus();
+        } else {
+            rootkeys.focus();
+        }
+    }
 
     // ── 命令面:UI 只发语义事件,bg-app 折叠为 Command enum ──
     callback command(name: string, module: string, arg: string);
 
+    NavRail {
+        x: 0; y: 0;
+        width: Theme.rail_w;
+        height: root.height;
+        items: root.nav_items;
+        selected <=> root.selected_nav;
+        picked(i) => {
+            if (i >= 0 && i < root.nav_items.length) {
+                root.command("open", root.nav_items[i].id, "");
+            }
+        }
+        open-settings() => { root.command("settings", "", ""); }
+    }
+    Rectangle {
+        x: Theme.rail_w; y: 0;
+        width: 1px; height: root.height;
+        background: Theme.border;
+    }
+
+    // 快捷键格 + 页容器(三页叠放,page 路由互斥)
     rootkeys := FocusScope {
-        // Ctrl+K 搜索面板(IME 行为在 SPIKE S1 后复验)
+        x: Theme.rail_w + 1px; y: 0;
+        width: Math.max(0px, root.width - Theme.rail_w - 1px);
+        height: root.height;
         key-pressed(event) => {
+            if (root.confirm_open) {
+                if (event.text == "\u{1b}") {
+                    root.command("confirm-cancel", "", "");
+                }
+                return EventResult.accept;
+            }
             if (event.modifiers.control && (event.text == "k" || event.text == "K")) {
                 root.palette_open = !root.palette_open;
                 return EventResult.accept;
@@ -60,55 +105,39 @@ export component AppWindow inherits Window {
             return EventResult.reject;
         }
 
-        HorizontalLayout {
-            NavRail {
-                items: root.nav_items;
-                selected <=> root.selected_nav;
-                picked(i) => {
-                    root.selected_nav = i;
-                    if (i >= 0 && i < root.nav_items.length) {
-                        root.current_module = root.nav_items[i].id;
-                        root.current_module_name = root.nav_items[i].name;
-                    }
-                }
-                open-settings() => { root.command("settings", "", ""); }
-            }
-            Rectangle { width: 1px; background: Theme.border; }
-            // 页容器:home(未选中)与 hosted(选中)互斥叠放
-            Rectangle {
-                HomeView {
-                    visible: root.selected_nav < 0;
-                    x: 0; y: 0;
-                    width: parent.width;
-                    height: parent.height;
-                    cards: root.cards;
-                    query <=> root.query;
-                    open-module(id) => { root.command("open", id, ""); }
-                    search(q) => { root.command("search", "", q); }
-                }
-                HostedView {
-                    visible: root.selected_nav >= 0;
-                    x: 0; y: 0;
-                    width: parent.width;
-                    height: parent.height;
-                    module_id: root.current_module;
-                    module_name: root.current_module_name;
-                    status: root.current_status;
-                    installed_versions: root.installed_versions;
-                    available_versions: root.available_versions;
-                    installed_version: root.current_installed;
-                    busy: root.busy;
-                    progress: root.progress;
-                    progress_desc: root.progress_desc;
-                    log_lines: root.log_lines;
-                    install(v) => { root.command("install", root.current_module, v); }
-                    uninstall(v) => { root.command("uninstall", root.current_module, v); }
-                    start() => { root.command("start", root.current_module, ""); }
-                    stop() => { root.command("stop", root.current_module, ""); }
-                    activate() => { root.command("activate", root.current_module, ""); }
-                    refresh() => { root.command("refresh", root.current_module, ""); }
-                }
-            }
+        home := HomeView {
+            visible: root.page == Page.home;
+            x: 0; y: 0;
+            width: parent.width;
+            height: parent.height;
+            cards: root.cards;
+            query <=> root.query;
+            open-module(id) => { root.command("open", id, ""); }
+            search(q) => { root.command("search", "", q); }
+            check-updates() => { root.command("check-updates", "", ""); }
+        }
+        hosted := HostedView {
+            visible: root.page == Page.hosted;
+            x: 0; y: 0;
+            width: parent.width;
+            height: parent.height;
+            module_name: root.current_module_name;
+            install(v) => { root.command("install", root.current_module, v); }
+            uninstall(v) => { root.command("uninstall", root.current_module, v); }
+            start() => { root.command("start", root.current_module, ""); }
+            stop() => { root.command("stop", root.current_module, ""); }
+            activate() => { root.command("activate", root.current_module, ""); }
+            refresh() => { root.command("refresh", root.current_module, ""); }
+            copy-line(l) => { root.command("copy", "", l); }
+        }
+        settings := SettingsView {
+            visible: root.page == Page.settings;
+            x: 0; y: 0;
+            width: parent.width;
+            height: parent.height;
+            back() => { root.command("close-settings", "", ""); }
+            theme(mode) => { root.command("theme", "", mode); }
+            open-data-dir() => { root.command("open-data-dir", "", ""); }
         }
     }
 
@@ -117,7 +146,7 @@ export component AppWindow inherits Window {
         height: palette.preferred-height;
         x: (root.width - 460px) / 2;
         y: 90px;
-        visible: root.palette_open;
+        visible: root.palette_open && !root.confirm_open;
         palette := SearchPalette {
             width: 460px;
             hits: root.search_hits;
@@ -126,19 +155,36 @@ export component AppWindow inherits Window {
             closed() => { root.palette_open = false; }
         }
     }
-    PopupWindow {
-        width: 380px;
-        height: cdlg.preferred-height;
-        x: (root.width - 380px) / 2;
-        y: 140px;
+    modalkeys := FocusScope {
+        x: 0; y: 0;
+        width: root.width;
+        height: root.height;
         visible: root.confirm_open;
+        forward-focus: cdlg;
+        key-pressed(event) => {
+            if (event.text == "\u{1b}") {
+                root.command("confirm-cancel", "", "");
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: Theme.text_1.with-alpha(0.35);
+            // 全窗拦截指针,确认目标仅由 Rust 保存和变更。
+            TouchArea {}
+        }
         cdlg := ConfirmDialog {
-            width: 380px;
-            title: root.current_module_name;
-            body: "\u{786e}\u{8ba4}\u{5220}\u{9664}\u{8be5}\u{6a21}\u{5757}\u{5b89}\u{88c5}?"; // 确认删除该模块安装?
+            width: Math.min(380px, parent.width - 2 * Theme.gap_lg);
+            height: self.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: Math.max(Theme.gap_lg, (parent.height - self.height) / 2);
+            title: root.confirm_title;
+            body: root.confirm_body;
             danger: true;
-            confirmed() => { root.command("confirm-ok", "", ""); root.confirm_open = false; }
-            cancelled() => { root.confirm_open = false; }
+            confirmed() => { root.command("confirm-ok", "", ""); }
+            cancelled() => { root.command("confirm-cancel", "", ""); }
         }
     }
 }

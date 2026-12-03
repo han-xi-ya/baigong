@@ -1,0 +1,26 @@
+{
+  "nav_items": [
+    { "id": "airsnip", "name": "AirSnip 截图", "status": "stopped", "has_update": false },
+    { "id": "frpc", "name": "frp 联调", "status": "absent", "has_update": false },
+    { "id": "openidea", "name": "OpenIDEA", "status": "absent", "has_update": false }
+  ],
+  "page": "hosted",
+  "selected_nav": 0,
+  "current_module": "airsnip",
+  "current_module_name": "AirSnip 截图 · 预览样例",
+  "HostedState.installed": "1.1.1",
+  "HostedState.status": "stopped",
+  "HostedState.busy": false,
+  "HostedState.operation_message": "刷新成功",
+  "HostedState.operation_failed": false,
+  "HostedState.versions": [
+    { "version": "1.1.1", "installed": true, "is_pre": false, "origin": "preview" },
+    { "version": "1.1.0", "installed": false, "is_pre": false, "origin": "preview" },
+    { "version": "1.0.0", "installed": false, "is_pre": false, "origin": "preview" },
+    { "version": "0.14.0", "installed": false, "is_pre": false, "origin": "preview" },
+    { "version": "0.13.0", "installed": false, "is_pre": false, "origin": "preview" }
+  ],
+  "HostedState.log_lines": [
+    { "line": "UI 预览样例：保存 .slint 或本 JSON 后自动刷新；按钮不接后端。", "level": 0, "ts": "" }
+  ]
+}

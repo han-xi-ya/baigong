@@ -16,17 +16,21 @@ export component ConfirmDialog inherits Rectangle {
     border-color: Theme.border;
 
     preferred-height: hl.preferred-height;
+    forward-focus: cancel_button;
 
     hl := HorizontalLayout {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
         spacing: Theme.gap_md;
         padding: Theme.gap_md;
         VerticalLayout {
             spacing: Theme.gap_xs;
-            Text { text: root.title; color: Theme.text_1; font-size: Theme.font_lg; font-weight: 700; }
-            Text { text: root.body; color: Theme.text_2; font-size: Theme.font_md; wrap: word-wrap; }
+            Text { text: root.title; min-width: 0px; color: Theme.text_1; font-size: Theme.font_lg; font-weight: 700; wrap: word-wrap; }
+            Text { text: root.body; min-width: 0px; color: Theme.text_2; font-size: Theme.font_md; wrap: word-wrap; }
             HorizontalLayout {
                 alignment: end;
-                Button { text: "\u{53d6}\u{6d80}"; clicked => { root.cancelled(); } } // 取消
+                cancel_button := Button { text: "\u{53d6}\u{6d80}"; clicked => { root.cancelled(); } } // 取消
                 Button {
                     text: root.danger ? "\u{5220}\u{9664}" : "\u{786e}\u{5b9a}"; // 删除/确定
                     clicked => { root.confirmed(); }

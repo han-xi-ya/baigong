@@ -112,6 +112,42 @@ fn airsnip_command_channel_real() {
     });
 }
 
+/// 用例 4:外部实例的 stop 绝不动进程 —— 只摘分档。
+/// (自有实例的优雅停/兜底强杀由用例 3 覆盖;这里守"不误杀用户进程"这条红线)
+#[test]
+fn airsnip_external_stop_never_kills() {
+    let hidden = bg_win32::window::windows_by_class(CLASS_HIDDEN, None);
+    let Some(&hwnd) = hidden.first() else {
+        eprintln!("SKIP: 无外部实例在场(外部停止语义留给在场环境)");
+        return;
+    };
+    let pid = bg_win32::window::window_pid(hwnd);
+    assert_ne!(pid, 0);
+    let dir = PathBuf::from(SRC).parent().unwrap().to_path_buf();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mut g = Guard::new("ext-stop".into(), dir, rule());
+        let st = g.probe().await.unwrap();
+        assert_eq!(
+            st.lifecycle,
+            Lifecycle::External,
+            "本用例只在外部实例在场时有意义,得 {:?}",
+            st.lifecycle
+        );
+        // stop 必须短路(own_pid=None):不投 WM_CLOSE、不 kill_tree
+        g.stop().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            bg_win32::process::is_alive(pid),
+            "外部实例被 stop 杀掉了(红线破防)"
+        );
+        println!("EXT-STOP: stop 后外部 pid={pid} 仍存活 ✓(只摘分档)");
+    });
+}
+
 /// 用例 3:自有实例全链 —— 仅当**无任何 airsnip 在场**时才有意义
 /// (有在场者,我方 spawn 必交接自灭,属上游语义而非缺陷)。跳过即如实记录。
 #[test]

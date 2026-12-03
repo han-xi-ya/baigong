@@ -1,11 +1,19 @@
 //! Slint ↔ core 泵:命令发出、事件取回、OnceTimer(RAII 定时器,drop 即停)。
+//!
+//! 状态归属(U1 偿债):路由与共享目录数据在根;托管页状态写 `HostedState` global,
+//! 设置页状态写 `SettingsState` global。新增页面只加自己的 global,不再堆根属性。
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use bg_rpc::{Command, Event, HostedCommand, Router, Subscriber, ThemeMode};
-use slint::{Model, ModelRc, VecModel, Weak};
-use ui_lib::{AppWindow, ModuleCard as UiModuleCard, NavItem};
+use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
+use ui_lib::{
+    AppWindow, HostedState, ModuleCard as UiModuleCard, NavItem, Page, SearchHit, SettingsState,
+    Theme, ThemeChoice,
+};
 
 use crate::Core;
 
@@ -30,8 +38,32 @@ impl Drop for OnceTimer {
     }
 }
 
-/// 注入目录;返回日志模型(泵直写,避免 dyn Model 下转型)。
-pub fn seed_catalog(win: &AppWindow, core: &Core) -> Rc<VecModel<ui_lib::LogLine>> {
+/// 泵直写的模型与 UI 线程请求账本;切页不取消后台任务。
+#[derive(Clone)]
+pub struct UiModels {
+    pub logs: Rc<VecModel<ui_lib::LogLine>>,
+    pub versions: Rc<VecModel<ui_lib::VersionRow>>,
+    pub hits: Rc<VecModel<SearchHit>>,
+    requests: Rc<RefCell<Requests>>,
+    tx: tokio::sync::mpsc::Sender<Command>,
+}
+
+#[derive(Default)]
+struct Requests {
+    next_id: u64,
+    pending: HashMap<String, PendingRequest>,
+    confirmation: Option<(String, String)>,
+}
+
+struct PendingRequest {
+    id: u64,
+    call: HostedCommand,
+    completion: Option<String>,
+    progress: Option<(u64, u64, String)>,
+}
+
+/// 注入目录;返回模型集合(泵直写)。模型挂进各自 global,根只留共享数据。
+pub fn seed_catalog(win: &AppWindow, core: &Core) -> UiModels {
     let entries = core.registry.catalog();
     let cards: Vec<UiModuleCard> = entries
         .iter()
@@ -57,122 +89,560 @@ pub fn seed_catalog(win: &AppWindow, core: &Core) -> Rc<VecModel<ui_lib::LogLine
         })
         .collect();
 
-    let log_model = Rc::new(VecModel::<ui_lib::LogLine>::default());
+    let models = UiModels {
+        logs: Rc::new(VecModel::<ui_lib::LogLine>::default()),
+        versions: Rc::new(VecModel::<ui_lib::VersionRow>::default()),
+        hits: Rc::new(VecModel::<SearchHit>::default()),
+        requests: Rc::new(RefCell::new(Requests::default())),
+        tx: core.router.command_sender(),
+    };
     win.set_cards(ModelRc::from(Rc::new(VecModel::from(cards))));
     win.set_nav_items(ModelRc::from(Rc::new(VecModel::from(navs))));
-    win.set_installed_versions(ModelRc::from(Rc::new(
-        VecModel::<ui_lib::VersionRow>::default(),
-    )));
-    win.set_available_versions(ModelRc::from(Rc::new(
-        VecModel::<ui_lib::VersionRow>::default(),
-    )));
-    win.set_log_lines(ModelRc::from(log_model.clone()));
-    win.set_search_hits(ModelRc::from(Rc::new(
-        VecModel::<ui_lib::SearchHit>::default(),
-    )));
-    log_model
+    win.set_search_hits(ModelRc::from(models.hits.clone()));
+    let hosted = win.global::<HostedState>();
+    hosted.set_versions(ModelRc::from(models.versions.clone()));
+    hosted.set_log_lines(ModelRc::from(models.logs.clone()));
+    models
+}
+
+/// 主题档位 → 立即应用(乐观更新:先刷 UI,落盘失败不回滚)。
+pub fn apply_theme(win: &AppWindow, mode: ThemeMode) {
+    let dark = crate::settings::is_dark(mode);
+    win.global::<Theme>().set_is_dark(dark);
+    win.global::<SettingsState>().set_theme(match mode {
+        ThemeMode::Light => ThemeChoice::Light,
+        ThemeMode::Dark => ThemeChoice::Dark,
+        ThemeMode::System => ThemeChoice::System,
+    });
+}
+
+/// 启动时恢复持久化档位(main 在建窗后调一次)。
+pub fn restore_theme(win: &AppWindow, state_root: &std::path::Path) {
+    apply_theme(win, crate::settings::load(state_root).theme);
 }
 
 /// UI 语义事件 → bg_rpc::Command(枚举折叠,无字符串反射出 UI)。
-pub fn wire_commands(win: &AppWindow, core: &Core) {
-    let tx = core.router.command_sender();
+pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
+    let weak = win.as_weak();
+    let models = models.clone();
     win.on_command(move |name, module, arg| {
-        let cmd = match name.as_str() {
-            "install" => Command::Hosted {
-                module: module.to_string(),
-                call: HostedCommand::Install {
-                    version: (!arg.is_empty()).then(|| arg.to_string()),
-                },
-            },
-            "uninstall" => Command::Hosted {
-                module: module.to_string(),
-                call: HostedCommand::Uninstall {
-                    version: arg.to_string(),
-                },
-            },
-            "start" => Command::Hosted {
-                module: module.to_string(),
-                call: HostedCommand::Start,
-            },
-            "stop" => Command::Hosted {
-                module: module.to_string(),
-                call: HostedCommand::Stop,
-            },
-            "activate" => Command::Hosted {
-                module: module.to_string(),
-                call: HostedCommand::Activate,
-            },
-            "refresh" => Command::Hosted {
-                module: module.to_string(),
-                call: HostedCommand::Overview,
-            },
-            "open" => Command::Catalog,
-            "search" => Command::Search {
-                query: arg.to_string(),
-                limit: 20,
-            },
-            "settings" => Command::SetTheme {
-                mode: ThemeMode::System,
-            },
-            "confirm-ok" => Command::Quit { force: false },
-            other => {
-                tracing::warn!(other, "未识别的 UI 命令");
+        let Some(win) = weak.upgrade() else { return };
+        match name.as_str() {
+            // ── 弹层:确认目标只由 Rust 保存,取消零副作用 ──
+            "confirm-cancel" => {
+                models.requests.borrow_mut().confirmation = None;
+                win.set_confirm_open(false);
                 return;
             }
+            "confirm-ok" => {
+                let target = models.requests.borrow_mut().confirmation.take();
+                win.set_confirm_open(false);
+                if let Some((module, version)) = target {
+                    submit_hosted(
+                        &win,
+                        &models,
+                        &module,
+                        HostedCommand::Uninstall { version },
+                        None,
+                    );
+                }
+                return;
+            }
+            _ if win.get_confirm_open() => return,
+
+            // ── 纯 UI 动作:剪贴板(不经后端,无命令可谎报) ──
+            "copy" => {
+                let text = arg.to_string();
+                match bg_win32::clipboard::set_text(&text) {
+                    Ok(()) => message(&win, &models, "已复制到剪贴板", false),
+                    Err(e) => message(&win, &models, &format!("复制失败：{e}"), true),
+                }
+                return;
+            }
+
+            // ── 路由:页面归属由 Rust 决定,UI 只报意图 ──
+            "settings" => {
+                win.set_selected_nav(-1);
+                win.set_page(Page::Settings);
+                return;
+            }
+            "close-settings" => {
+                goto_module_or_home(&win);
+                return;
+            }
+            "open" => {
+                let navs = win.get_nav_items();
+                let Some(i) = (0..navs.row_count())
+                    .find(|&i| navs.row_data(i).is_some_and(|n| n.id == module))
+                else {
+                    return;
+                };
+                if win.get_current_module() != module {
+                    models.versions.clear();
+                    models.logs.clear();
+                    reset_hosted_page(&win);
+                }
+                win.set_selected_nav(i as i32);
+                win.set_current_module(module.clone());
+                win.set_current_module_name(navs.row_data(i).map(|n| n.name).unwrap_or_default());
+                win.set_page(Page::Hosted);
+                if !show_pending(&win, &models, module.as_str()) {
+                    submit_hosted(
+                        &win,
+                        &models,
+                        module.as_str(),
+                        HostedCommand::Overview,
+                        None,
+                    );
+                }
+                return;
+            }
+
+            // ── 设置页:乐观应用 + 异步落盘 ──
+            "theme" => {
+                let mode = crate::settings::parse_mode(arg.as_str());
+                apply_theme(&win, mode);
+                let settings = win.global::<SettingsState>();
+                settings.set_busy(true);
+                settings.set_message("".into());
+                settings.set_message_failed(false);
+                send_platform(&win, &models, Command::SetTheme { mode }, "主题");
+                return;
+            }
+            "open-data-dir" => {
+                let settings = win.global::<SettingsState>();
+                settings.set_busy(true);
+                settings.set_message("".into());
+                settings.set_message_failed(false);
+                send_platform(&win, &models, Command::OpenDataDir, "打开数据目录");
+                return;
+            }
+            // 手动查更:一轮扫描(启动一轮 + 手动,无常驻 ticker)
+            "check-updates" => {
+                let settings = win.global::<SettingsState>();
+                settings.set_busy(true);
+                settings.set_message("正在检查更新…".into());
+                settings.set_message_failed(false);
+                send_platform(&win, &models, Command::CheckAllUpdates, "检查更新");
+                return;
+            }
+            _ => {}
+        }
+
+        let call = match name.as_str() {
+            "install" => Some(HostedCommand::Install {
+                version: (!arg.is_empty()).then(|| arg.to_string()),
+            }),
+            "uninstall" => {
+                if win.get_current_module() != module || arg.is_empty() {
+                    return;
+                }
+                if show_pending(&win, &models, module.as_str()) {
+                    return;
+                }
+                models.requests.borrow_mut().confirmation =
+                    Some((module.to_string(), arg.to_string()));
+                win.set_confirm_title(format!("卸载 {}", win.get_current_module_name()).into());
+                win.set_confirm_body(
+                    format!("确认卸载版本 {arg}？将删除该版本的安装文件。").into(),
+                );
+                win.set_confirm_open(true);
+                return;
+            }
+            "start" => Some(HostedCommand::Start),
+            "stop" => Some(HostedCommand::Stop),
+            "activate" => Some(HostedCommand::Activate),
+            "refresh" => Some(HostedCommand::Overview),
+            _ => None,
         };
-        // UI 线程不 await:try_send 投递,dispatch 协程处理,结果经 Event::Reply 回流
-        if let Err(e) = tx.try_send(cmd) {
-            tracing::warn!(%e, "命令通道背压:丢弃");
+        if let Some(call) = call {
+            if win.get_current_module() == module {
+                submit_hosted(&win, &models, module.as_str(), call, None);
+            }
+            return;
+        }
+        match name.as_str() {
+            "search" => send_platform(
+                &win,
+                &models,
+                Command::Search {
+                    query: arg.to_string(),
+                    limit: 20,
+                },
+                "搜索",
+            ),
+            other => tracing::warn!(other, "未识别的 UI 命令"),
         }
     });
 }
 
-/// 16ms 泵:flush 批 → 总线 → 订阅端取干写 UI(S5 的 UI 侧)。
-pub fn pump_once(
-    weak: &Weak<AppWindow>,
-    router: &Router,
-    sub: &mut Subscriber,
-    log_model: &Rc<VecModel<ui_lib::LogLine>>,
+fn send_platform(win: &AppWindow, models: &UiModels, cmd: Command, label: &'static str) {
+    if let Err(e) = models.tx.try_send(cmd) {
+        settings_message(win, &format!("{label}：提交失败，{e}"), true);
+    }
+}
+
+/// 回设置页之前的落点:有模块上下文回托管页,否则回首页。
+fn goto_module_or_home(win: &AppWindow) {
+    let module = win.get_current_module();
+    let navs = win.get_nav_items();
+    let found = (!module.as_str().is_empty())
+        .then(|| (0..navs.row_count()).find(|&i| navs.row_data(i).is_some_and(|n| n.id == module)))
+        .flatten();
+    match found {
+        Some(i) => {
+            win.set_selected_nav(i as i32);
+            win.set_page(Page::Hosted);
+        }
+        None => {
+            win.set_selected_nav(-1);
+            win.set_page(Page::Home);
+        }
+    }
+}
+
+fn action_name(call: &HostedCommand) -> &'static str {
+    match call {
+        HostedCommand::Overview => "刷新状态",
+        HostedCommand::ListRemote => "拉取版本",
+        HostedCommand::Install { .. } => "安装",
+        HostedCommand::Uninstall { .. } => "卸载",
+        HostedCommand::Start => "启动",
+        HostedCommand::Stop => "停止",
+        HostedCommand::Activate => "唤窗",
+    }
+}
+
+fn reset_hosted_page(win: &AppWindow) {
+    let h = win.global::<HostedState>();
+    h.set_status("unknown".into());
+    h.set_installed("".into());
+    h.set_operation_message("".into());
+    h.set_operation_failed(false);
+    h.set_busy(false);
+    h.set_progress(0.0);
+    h.set_progress_desc("".into());
+}
+
+fn message(win: &AppWindow, models: &UiModels, text: &str, failed: bool) {
+    let h = win.global::<HostedState>();
+    h.set_operation_message(text.into());
+    h.set_operation_failed(failed);
+    if failed {
+        models.logs.push(ui_lib::LogLine {
+            line: text.into(),
+            level: 2,
+            ts: "".into(),
+        });
+        while models.logs.row_count() > 500 {
+            models.logs.remove(0);
+        }
+    }
+}
+
+fn settings_message(win: &AppWindow, text: &str, failed: bool) {
+    let s = win.global::<SettingsState>();
+    s.set_busy(false);
+    s.set_message(text.into());
+    s.set_message_failed(failed);
+}
+
+fn show_pending(win: &AppWindow, models: &UiModels, module: &str) -> bool {
+    let requests = models.requests.borrow();
+    let Some(pending) = requests.pending.get(module) else {
+        return false;
+    };
+    let h = win.global::<HostedState>();
+    h.set_busy(true);
+    h.set_operation_failed(false);
+    h.set_operation_message(
+        match &pending.completion {
+            Some(done) => format!("{done}，正在刷新状态…"),
+            None => format!("{}中…", action_name(&pending.call)),
+        }
+        .into(),
+    );
+    if let Some((done, total, desc)) = &pending.progress {
+        h.set_progress(if *total > 0 {
+            *done as f32 / *total as f32
+        } else {
+            0.0
+        });
+        h.set_progress_desc(desc.as_str().into());
+    } else {
+        h.set_progress(0.0);
+        h.set_progress_desc(action_name(&pending.call).into());
+    }
+    true
+}
+
+fn submit_hosted(
+    win: &AppWindow,
+    models: &UiModels,
+    module: &str,
+    call: HostedCommand,
+    completion: Option<String>,
 ) {
+    let current = win.get_current_module() == module;
+    let mut requests = models.requests.borrow_mut();
+    if requests.pending.contains_key(module) {
+        drop(requests);
+        if current {
+            show_pending(win, models, module);
+        }
+        return;
+    }
+    requests.next_id = requests.next_id.checked_add(1).expect("请求编号溢出");
+    let request_id = requests.next_id;
+    let cmd = Command::Hosted {
+        request_id,
+        module: module.to_owned(),
+        call: call.clone(),
+    };
+    if let Err(e) = models.tx.try_send(cmd) {
+        drop(requests);
+        if current {
+            win.global::<HostedState>().set_busy(false);
+            let prefix = completion.as_deref().unwrap_or(action_name(&call));
+            message(win, models, &format!("{prefix}：命令提交失败，{e}"), true);
+        }
+        return;
+    }
+    requests.pending.insert(
+        module.to_owned(),
+        PendingRequest {
+            id: request_id,
+            call,
+            completion,
+            progress: None,
+        },
+    );
+    drop(requests);
+    if current {
+        show_pending(win, models, module);
+    }
+}
+
+/// 16ms 泵:flush 批 → 总线 → 订阅端取干写 UI(S5 的 UI 侧)。
+pub fn pump_once(weak: &Weak<AppWindow>, router: &Router, sub: &mut Subscriber, models: &UiModels) {
     let Some(win) = weak.upgrade() else { return };
     let dropped = router.pump();
     while let Some(ev) = sub.try_recv() {
-        apply_event(&win, ev, log_model);
+        apply_event(&win, ev, models);
     }
     if dropped > 0 {
         tracing::debug!(dropped, "backpressure 折叠(LogStream 计数注记在波0接线)");
     }
 }
 
-fn apply_event(win: &AppWindow, ev: Event, log_model: &Rc<VecModel<ui_lib::LogLine>>) {
-    match ev {
-        Event::Reply { channel, json } => {
-            tracing::debug!(%channel, len = json.len(), "reply");
+/// 红点与卡片"最新版"落位(导航条目 + 首页卡片同一判据,不分两套)。
+/// `to` 为空 = 灭灯(已追平/未装/远端故障都不该亮)。
+fn set_update_flag(win: &AppWindow, module: &str, to: &str, pre: bool) {
+    let navs = win.get_nav_items();
+    for i in 0..navs.row_count() {
+        if let Some(mut item) = navs.row_data(i).filter(|n| n.id == module) {
+            item.has_update = !to.is_empty();
+            navs.set_row_data(i, item);
+            break;
         }
+    }
+    let cards = win.get_cards();
+    for i in 0..cards.row_count() {
+        if let Some(mut item) = cards.row_data(i).filter(|c| c.id == module) {
+            item.latest = to.into();
+            item.pre = pre;
+            cards.set_row_data(i, item);
+            break;
+        }
+    }
+}
+
+fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
+    match ev {
+        Event::HostedReply {
+            request_id,
+            module,
+            call,
+            reply,
+        } => {
+            let pending = {
+                let mut requests = models.requests.borrow_mut();
+                if !requests
+                    .pending
+                    .get(&module)
+                    .is_some_and(|p| p.id == request_id && p.call == call)
+                {
+                    return;
+                }
+                requests
+                    .pending
+                    .remove(&module)
+                    .expect("matching pending request")
+            };
+            let current = win.get_current_module() == module;
+            if let Some(error) = reply.0.get("error") {
+                if current {
+                    win.global::<HostedState>().set_busy(false);
+                    let error = error.as_str().unwrap_or("操作失败");
+                    let prefix = pending.completion.as_deref().unwrap_or(action_name(&call));
+                    message(win, models, &format!("{prefix}：{error}"), true);
+                }
+                return;
+            }
+            if call == HostedCommand::Overview {
+                if current {
+                    win.global::<HostedState>().set_busy(false);
+                    if let Err(error) = apply_overview(win, models, &reply.0) {
+                        message(win, models, error, true);
+                        return;
+                    }
+                    let done = pending.completion.as_deref().unwrap_or("刷新成功");
+                    if let Some(error) = reply.0.get("remote_error").and_then(|v| v.as_str()) {
+                        message(
+                            win,
+                            models,
+                            &format!("{done}；远端版本获取失败：{error}"),
+                            true,
+                        );
+                    } else {
+                        message(win, models, done, false);
+                    }
+                }
+            } else {
+                // 动作结果不能写版本模型；明确发新请求获取动作后的事实。
+                submit_hosted(
+                    win,
+                    models,
+                    &module,
+                    HostedCommand::Overview,
+                    Some(format!("{}成功", action_name(&call))),
+                );
+            }
+        }
+        // ── 平台回执:按 channel 分流,绝不落进托管版本模型 ──
+        Event::Reply { channel, json } => match channel.as_str() {
+            "search" => fill_search_hits(win, models, &json),
+            "theme" => {
+                let value = serde_json::from_str::<serde_json::Value>(&json)
+                    .unwrap_or(serde_json::Value::Null);
+                if let Some(error) = value.get("error").and_then(|v| v.as_str()) {
+                    // 乐观更新已生效:落盘失败只报,不回滚(hanxi 同口径)
+                    settings_message(win, &format!("主题已应用，但保存失败：{error}"), true);
+                } else {
+                    settings_message(win, "主题已保存，重启后仍然有效", false);
+                }
+            }
+            "data-dir" => {
+                let value = serde_json::from_str::<serde_json::Value>(&json)
+                    .unwrap_or(serde_json::Value::Null);
+                match value.get("error").and_then(|v| v.as_str()) {
+                    Some(error) => {
+                        settings_message(win, &format!("打开数据目录失败：{error}"), true)
+                    }
+                    None => settings_message(
+                        win,
+                        &format!(
+                            "已在资源管理器打开：{}",
+                            value.get("opened").and_then(|v| v.as_str()).unwrap_or("")
+                        ),
+                        false,
+                    ),
+                }
+            }
+            // 雷达收口:只报"判定几台/几台有新版/几台失败",不推断有无(hanxi 同口径)
+            "radar" => {
+                let value = serde_json::from_str::<serde_json::Value>(&json)
+                    .unwrap_or(serde_json::Value::Null);
+                if let Some(error) = value.get("error").and_then(|v| v.as_str()) {
+                    settings_message(win, &format!("检查更新失败：{error}"), true);
+                    return;
+                }
+                let checked = value["checked"].as_u64().unwrap_or(0);
+                let hits = value["hits"].as_array().cloned().unwrap_or_default();
+                let errors = value["errors"].as_array().map_or(0, |v| v.len());
+                // 扫描结果是红点的唯一权威:命中的亮,没命中的灭(旧账不得残留)
+                // ——判定失败的模块保持原状(hanxi scheduler.go:229 "失败≠无更新")
+                let failed: Vec<&str> = value["errors"]
+                    .as_array()
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|e| e.get("module").and_then(|v| v.as_str()))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let navs = win.get_nav_items();
+                for i in 0..navs.row_count() {
+                    let Some(item) = navs.row_data(i) else {
+                        continue;
+                    };
+                    let id = item.id.to_string();
+                    if failed.iter().any(|f| *f == id) {
+                        continue; // 失败模块不清账,下次成功扫描再定
+                    }
+                    let hit = hits
+                        .iter()
+                        .find(|h| h["module"].as_str() == Some(id.as_str()));
+                    set_update_flag(
+                        win,
+                        &id,
+                        hit.and_then(|h| h["to"].as_str()).unwrap_or(""),
+                        hit.and_then(|h| h["pre"].as_bool()).unwrap_or(false),
+                    );
+                }
+                let mut text = format!("本轮判定 {checked} 个模块，{} 个有可用更新", hits.len());
+                if errors > 0 {
+                    let detail = value["errors"]
+                        .as_array()
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|e| e.get("error").and_then(|v| v.as_str()))
+                                .collect::<Vec<_>>()
+                                .join("；")
+                        })
+                        .unwrap_or_default();
+                    text.push_str(&format!("；{errors} 个判定失败(保持原状态):{detail}"));
+                }
+                settings_message(win, &text, errors > 0);
+            }
+            other => tracing::debug!(other, "平台/方言回执暂无页面消费"),
+        },
         Event::LogLine {
             module,
             level,
             line,
         } => {
-            log_model.push(ui_lib::LogLine {
+            if win.get_current_module() != module {
+                return;
+            }
+            models.logs.push(ui_lib::LogLine {
                 line: format!("[{module}] {line}").into(),
                 level: level as i32,
                 ts: "".into(),
             });
-            while log_model.row_count() > 500 {
-                log_model.remove(0);
+            while models.logs.row_count() > 500 {
+                models.logs.remove(0);
             }
         }
         Event::Progress {
-            done, total, desc, ..
+            request_id,
+            module,
+            done,
+            total,
+            desc,
+            ..
         } => {
-            win.set_busy(true);
-            win.set_progress(if total > 0 {
-                done as f32 / total as f32
-            } else {
-                0.0
-            });
-            win.set_progress_desc(desc.into());
+            let mut requests = models.requests.borrow_mut();
+            let Some(pending) = requests.pending.get_mut(&module) else {
+                return;
+            };
+            if pending.id != request_id || !matches!(pending.call, HostedCommand::Install { .. }) {
+                return;
+            }
+            pending.progress = Some((done, total, desc));
+            drop(requests);
+            if win.get_current_module() == module {
+                show_pending(win, models, &module);
+            }
         }
         Event::Notice { level, text } => {
             tracing::info!(level, %text, "notice");
@@ -180,6 +650,8 @@ fn apply_event(win: &AppWindow, ev: Event, log_model: &Rc<VecModel<ui_lib::LogLi
         Event::UpdateFound {
             module, to, pre, ..
         } => {
+            // 雷达命中:点导航红点 + 卡片"有可用更新 → x.y.z"(hanxi 同口径,无版本不编造)
+            set_update_flag(win, module.as_str(), to.as_str(), pre);
             tracing::info!(%module, %to, pre, "radar hit");
         }
         Event::Instance { module, state } => {
@@ -187,4 +659,115 @@ fn apply_event(win: &AppWindow, ev: Event, log_model: &Rc<VecModel<ui_lib::LogLi
         }
         Event::Module { .. } => {}
     }
+}
+
+/// 搜索命中回填面板模型(原地换行,保持 ListView 稳定)。
+fn fill_search_hits(win: &AppWindow, models: &UiModels, json: &str) {
+    let Ok(serde_json::Value::Array(rows)) = serde_json::from_str::<serde_json::Value>(json) else {
+        return;
+    };
+    let hits: Vec<SearchHit> = rows
+        .iter()
+        .map(|r| SearchHit {
+            id: r.get("id").and_then(|v| v.as_str()).unwrap_or("").into(),
+            name: r.get("name").and_then(|v| v.as_str()).unwrap_or("").into(),
+            desc: r.get("desc").and_then(|v| v.as_str()).unwrap_or("").into(),
+            kind: r.get("kind").and_then(|v| v.as_str()).unwrap_or("").into(),
+        })
+        .collect();
+    let count = hits.len();
+    models.hits.clear();
+    models.hits.extend(hits);
+    if count > 0 {
+        win.set_palette_open(true);
+    }
+}
+
+fn apply_overview(
+    win: &AppWindow,
+    models: &UiModels,
+    value: &serde_json::Value,
+) -> Result<(), &'static str> {
+    let rows = value
+        .get("releases")
+        .and_then(|v| v.as_array())
+        .ok_or("总览缺少版本列表")?;
+    let installed = value
+        .get("installed")
+        .and_then(|v| v.as_array())
+        .ok_or("总览缺少安装状态")?;
+    let status = value
+        .get("status")
+        .and_then(|v| v.as_str())
+        .ok_or("总览缺少实例状态")?;
+    let versions: Vec<ui_lib::VersionRow> = rows
+        .iter()
+        .filter(|r| {
+            r.get("installed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+                || r.get("has_asset")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+        })
+        .map(|r| ui_lib::VersionRow {
+            version: r
+                .get("version")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .into(),
+            installed: r
+                .get("installed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            is_pre: r.get("is_pre").and_then(|v| v.as_bool()).unwrap_or(false),
+            origin: "".into(),
+        })
+        .collect();
+    models.versions.clear();
+    models.versions.extend(versions);
+    let version = installed.first().and_then(|v| v.as_str()).unwrap_or("");
+    let h = win.global::<HostedState>();
+    h.set_installed(version.into());
+    h.set_status(status.into());
+    let module = win.get_current_module();
+    let navs = win.get_nav_items();
+    for i in 0..navs.row_count() {
+        if let Some(mut item) = navs.row_data(i).filter(|n| n.id == module) {
+            item.status = status.into();
+            navs.set_row_data(i, item);
+            break;
+        }
+    }
+    let cards = win.get_cards();
+    for i in 0..cards.row_count() {
+        if let Some(mut item) = cards.row_data(i).filter(|c| c.id == module) {
+            item.status = status.into();
+            item.installed = version.into();
+            cards.set_row_data(i, item);
+            break;
+        }
+    }
+    // 红点随总览重算:有新版亮、追平灭(装完红点残留 = hanxi #149 的根因之一)
+    match value.get("update") {
+        Some(u) if u.is_object() => {
+            let to = u.get("to").and_then(|v| v.as_str()).unwrap_or("");
+            let pre = u.get("pre").and_then(|v| v.as_bool()).unwrap_or(false);
+            set_update_flag(win, module.as_str(), to, pre);
+        }
+        _ => set_update_flag(win, module.as_str(), "", false),
+    }
+    Ok(())
+}
+
+/// 调试冒烟与实际点击共用命令入口，等订阅和事件循环就绪后才投递。
+#[cfg(debug_assertions)]
+pub fn smoke_open(win: &AppWindow, _core: &Core, module: &str) {
+    let weak = win.as_weak();
+    let module: slint::SharedString = module.into();
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        if let Some(win) = weak.upgrade() {
+            win.invoke_command("open".into(), module, "".into());
+        }
+    });
 }

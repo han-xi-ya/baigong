@@ -4,8 +4,8 @@
 //! 现状统计:35 托管里约 12 个需要非空方言(ARCHITECTURE §3)。
 //! 方言预算 ≤300 行由 `cargo xtask check` 的 dialect 闸门机械保证。
 //!
-//! 骨架样例(三类形态各一):
-//! - **[`snipaste`]** —— 纯托管零方言;
+//! 样例形态(三类各一;snipaste 已砍 D12,零方言样例看 airsnip 的 spec):
+//! - **[`airsnip`]** —— 托管 + WM_COMMAND 信使方言;
 //! - **[`openidea`]** —— 双通道 + COPYDATA 信使;
 //! - **[`frpc`]** —— Hosted 版本面 + 方言 rpc。
 
@@ -15,7 +15,6 @@ pub mod trait_;
 pub mod airsnip;
 pub mod frpc;
 pub mod openidea;
-pub mod snipaste;
 
 // 其余 52 模块目录随波次批次在此追加 MODULES.md 对应清单。
 

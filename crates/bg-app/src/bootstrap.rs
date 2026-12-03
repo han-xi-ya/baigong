@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use bg_artifact::fetch;
 use bg_artifact::tree::Tree;
-use bg_rpc::{Command, Event, HostedCommand, Reply};
+use bg_rpc::{Command, Event, HostedCommand, Reply, ThemeMode};
 
 use crate::Core;
 
@@ -66,6 +66,27 @@ pub fn spawn_dispatch(core: &Arc<Core>, mut rx: tokio::sync::mpsc::Receiver<Comm
 
 /// 命令派发:bg-rpc 不认识模块,路由表在这里(装配根特权)。
 pub async fn dispatch(core: &Arc<Core>, cmd: Command) {
+    let cmd = match cmd {
+        Command::Hosted {
+            request_id,
+            module,
+            call,
+        } => {
+            let reply = match HostedPermit::acquire(core, &module) {
+                Some(_permit) => dispatch_hosted(core, request_id, &module, &call).await,
+                None => Reply::err(format!("{module} 正在处理其他操作，请稍后重试")),
+            };
+            // permit 已在 match 结束时释放；UI 收到回执即可立即刷新 Overview。
+            core.router.emit(Event::HostedReply {
+                request_id,
+                module,
+                call,
+                reply,
+            });
+            return;
+        }
+        cmd => cmd,
+    };
     let channel = channel_of(&cmd);
     let reply: Reply = match cmd {
         Command::Catalog => match serde_json::to_value(core.registry.catalog()) {
@@ -73,13 +94,18 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) {
             Err(e) => Reply::err(e),
         },
         Command::Search { query, limit } => Reply::ok(&search(&core.registry, &query, limit)),
-        Command::CheckAllUpdates => {
-            tracing::info!(queued = core.registry.len(), "update radar tick");
-            Reply::ok(&serde_json::json!({ "queued": core.registry.len() }))
-        }
+        // 更新雷达:真查每个有版本面的托管模块;单项失败如实进 errors,不混报"无新版"
+        Command::CheckAllUpdates => Reply::ok(&crate::radar::check_all(core).await),
+        // 主题:先落盘再回执解析结果;UI 侧已乐观应用,落盘失败只如实报错不回滚(hanxi 同口径)
         Command::SetTheme { mode } => {
-            tracing::info!(?mode, "theme persisted(波1:进 state/app.json)");
-            Reply::ok(&true)
+            let settings = crate::settings::AppSettings { theme: mode };
+            match crate::settings::save(&core.state_root, &settings) {
+                Ok(()) => Reply::ok(&serde_json::json!({
+                    "theme": theme_key(mode),
+                    "is_dark": crate::settings::is_dark(mode),
+                })),
+                Err(e) => Reply::err(format!("主题保存失败: {e}")),
+            }
         }
         Command::Quit { force } => {
             core.router.emit(Event::Notice {
@@ -88,8 +114,19 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) {
             });
             Reply::ok(&true)
         }
-        Command::OpenDataDir => Reply::err("bg-win32::shell-open 未接线(波0)"),
-        Command::Hosted { module, call } => dispatch_hosted(core, &module, call).await,
+        // 打开数据目录:只传目录、先确保存在(hanxi open_service.go 范式;
+        // explorer/ShellExecute 对"文件"是执行语义,绝不能传文件路径)
+        Command::OpenDataDir => {
+            let dir = core.data_root.clone();
+            match std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("建目录失败 {e}"))
+                .and_then(|()| bg_win32::shell::open_path(&dir).map_err(|e| e.to_string()))
+            {
+                Ok(()) => Reply::ok(&serde_json::json!({ "opened": dir.to_string_lossy() })),
+                Err(e) => Reply::err(format!("打开数据目录失败: {e}")),
+            }
+        }
+        Command::Hosted { .. } => unreachable!("hosted requests handled above"),
         Command::Module {
             module,
             method,
@@ -103,13 +140,49 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) {
         },
     };
     core.router.emit(Event::Reply {
-        channel: channel.into(),
+        channel,
         json: reply.0.to_string(),
     });
 }
 
+/// 只持有互斥资格，不持 MutexGuard；取消或错误返回也会释放。
+struct HostedPermit<'a> {
+    core: &'a Core,
+    module: &'a str,
+}
+
+impl<'a> HostedPermit<'a> {
+    fn acquire(core: &'a Core, module: &'a str) -> Option<Self> {
+        if core
+            .hosted_inflight
+            .lock()
+            .unwrap()
+            .insert(module.to_owned())
+        {
+            Some(Self { core, module })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for HostedPermit<'_> {
+    fn drop(&mut self) {
+        self.core
+            .hosted_inflight
+            .lock()
+            .unwrap()
+            .remove(self.module);
+    }
+}
+
 /// 托管三件套:真引擎(bg-artifact Tree + fetch;进程走 Guard)。
-async fn dispatch_hosted(core: &Arc<Core>, module: &str, call: HostedCommand) -> Reply {
+async fn dispatch_hosted(
+    core: &Arc<Core>,
+    request_id: u64,
+    module: &str,
+    call: &HostedCommand,
+) -> Reply {
     let Some(m) = core.registry.get(module) else {
         return Reply::err(format!("unknown module: {module}"));
     };
@@ -119,8 +192,8 @@ async fn dispatch_hosted(core: &Arc<Core>, module: &str, call: HostedCommand) ->
     let tree = Tree::open(core.versions_root.clone(), spec);
 
     match call {
-        // 总览:已装(meta)+ 远端(尽力;断网只回已装)
-        HostedCommand::Overview => hosted_overview(&tree, spec).await,
+        // 总览:已装(meta)+ 远端(尽力;断网只回已装)+ 实例状态(页一次拉齐)
+        HostedCommand::Overview => hosted_overview(core, &tree, spec).await,
         HostedCommand::ListRemote => match fetch::releases(&spec.source).await {
             Ok(list) => Reply::ok(&serde_json::json!({
                 "releases": list.iter().map(|r| serde_json::json!({
@@ -130,50 +203,164 @@ async fn dispatch_hosted(core: &Arc<Core>, module: &str, call: HostedCommand) ->
             })),
             Err(e) => Reply::err(e),
         },
-        HostedCommand::Install { version } => hosted_install(core, &tree, spec, version).await,
-        HostedCommand::Uninstall { version } => match tree.uninstall(&version) {
-            Ok(()) => Reply::ok(&serde_json::json!({ "uninstalled": version })),
-            Err(e) => Reply::err(e),
-        },
+        HostedCommand::Install { version } => {
+            hosted_install(core, request_id, &tree, spec, version.clone()).await
+        }
+        HostedCommand::Uninstall { version } => hosted_uninstall(core, &tree, spec, version).await,
         HostedCommand::Start => with_guard(core, &tree, spec, GuardOp::Start).await,
         HostedCommand::Stop => with_guard(core, &tree, spec, GuardOp::Stop).await,
         HostedCommand::Activate => with_guard(core, &tree, spec, GuardOp::Activate).await,
     }
 }
 
-async fn hosted_overview(tree: &Tree<'_>, spec: &bg_artifact::spec::Spec) -> Reply {
+async fn hosted_overview(
+    core: &Arc<Core>,
+    tree: &Tree<'_>,
+    spec: &'static bg_artifact::spec::Spec,
+) -> Reply {
     let installed = match tree.list() {
         Ok(v) => v,
         Err(e) => return Reply::err(e),
     };
-    let remote: Vec<serde_json::Value> = match fetch::releases(&spec.source).await {
-        Ok(list) => list
-            .iter()
-            .take(15)
-            .map(|r| {
-                let chosen = spec.asset.pick(&r.assets, &r.version);
-                serde_json::json!({
-                    "version": r.version,
-                    "installed": installed.iter().any(|i| i.version == r.version),
-                    "is_pre": r.pre_release,
-                    "has_asset": chosen.is_some(),
-                })
-            })
-            .collect(),
-        // 断网不是错:Overview 仍给已装面(UI 显示"远端不可达")
-        Err(e) => {
-            tracing::warn!(%e, "remote list unreachable");
-            Vec::new()
+    // 实例状态:有落位才探(零副作用)。先看共享 Guard 表——百工自起的实例
+    // 必须报 running(临时新造 Guard 会把自有进程误判 external);表里没有才现造探测外部实例。
+    let mut status = "absent".to_string();
+    let mut pid: Option<u32> = None;
+    if let Ok(Some(dir)) = tree.current_exe_dir() {
+        let existing = core
+            .guards
+            .lock()
+            .unwrap()
+            .get(spec.id)
+            .and_then(|g| g.pid())
+            .filter(|p| bg_win32::process::is_alive(*p));
+        match existing {
+            Some(p) => {
+                status = "running".into();
+                pid = Some(p);
+            }
+            _ => {
+                let mut g = bg_process::Guard::new(spec.id.into(), dir, spec.process.clone());
+                if let Ok(st) = g.probe().await {
+                    status = format!("{:?}", st.lifecycle).to_lowercase();
+                    pid = st.pid;
+                }
+            }
+        }
+    }
+    let (mut remote, remote_error, update): (
+        Vec<serde_json::Value>,
+        Option<String>,
+        Option<serde_json::Value>,
+    ) = if matches!(spec.source, bg_artifact::spec::Source::None) {
+        // 无版本面模块(piik/douzy 型):远端本来就无从可取,不报"不可达"假错
+        (Vec::new(), None, None)
+    } else {
+        match fetch::releases(&spec.source).await {
+            Ok(list) => {
+                // 红点判据随总览一起出:每次刷新都重算,装完不会残留(hanxi #149 同类坑)
+                let installed_raw: Vec<String> =
+                    installed.iter().map(|m| m.version.clone()).collect();
+                let verdict = crate::radar::pick_update(
+                    spec,
+                    crate::radar::best_installed(spec, &installed_raw).as_deref(),
+                    &list,
+                )
+                .map(|h| serde_json::json!({ "from": h.from, "to": h.to, "pre": h.pre }));
+                (
+                    list.iter()
+                        .take(15)
+                        .map(|r| {
+                            let chosen = spec.asset.pick(&r.assets, &r.version);
+                            serde_json::json!({
+                                "version": r.version,
+                                "installed": installed.iter().any(|i| i.version == r.version),
+                                "is_pre": r.pre_release,
+                                "has_asset": chosen.is_some(),
+                            })
+                        })
+                        .collect(),
+                    None,
+                    verdict,
+                )
+            }
+            // 远端故障单独报告，本地已装列表仍然可用。
+            Err(e) => {
+                tracing::warn!(%e, "remote list unreachable");
+                (Vec::new(), Some(e.to_string()), None)
+            }
         }
     };
+    for local in &installed {
+        if !remote
+            .iter()
+            .any(|r| r["version"].as_str() == Some(local.version.as_str()))
+        {
+            remote.push(serde_json::json!({
+                "version": local.version,
+                "installed": true,
+                "is_pre": false,
+                "has_asset": false,
+            }));
+        }
+    }
     Reply::ok(&serde_json::json!({
+        "module": spec.id,
         "installed": installed.iter().map(|i| &i.version).collect::<Vec<_>>(),
         "releases": remote,
+        "remote_error": remote_error,
+        // 有新版则 {"from","to","pre"};无新版/未装/远端故障 = null(不谎报)
+        "update": update,
+        "status": status,
+        "pid": pid,
     }))
+}
+
+async fn hosted_uninstall(
+    core: &Arc<Core>,
+    tree: &Tree<'_>,
+    spec: &'static bg_artifact::spec::Spec,
+    version: &str,
+) -> Reply {
+    let own_running = core
+        .guards
+        .lock()
+        .unwrap()
+        .get(spec.id)
+        .and_then(|guard| guard.pid())
+        .is_some_and(bg_win32::process::is_alive);
+    if own_running {
+        return Reply::err("实例正在运行，请先停止后再卸载");
+    }
+    let dir = match tree.current_exe_dir() {
+        Ok(dir) => dir,
+        Err(e) => return Reply::err(e),
+    };
+    if let Some(dir) = dir {
+        // 新建探测器避开 Guard 的 TTL 缓存，同名/消息窗外部实例也必须先停。
+        let mut probe = bg_process::Guard::new(spec.id.into(), dir, spec.process.clone());
+        match probe.probe().await {
+            Ok(state)
+                if matches!(
+                    state.lifecycle,
+                    bg_process::Lifecycle::Running | bg_process::Lifecycle::External
+                ) =>
+            {
+                return Reply::err("检测到运行中的外部实例，请先手动停止后再卸载");
+            }
+            Ok(_) => {}
+            Err(e) => return Reply::err(format!("无法确认实例已停止，取消卸载：{e}")),
+        }
+    }
+    match tree.uninstall(version) {
+        Ok(()) => Reply::ok(&serde_json::json!({ "uninstalled": version })),
+        Err(e) => Reply::err(e),
+    }
 }
 
 async fn hosted_install(
     core: &Arc<Core>,
+    request_id: u64,
     tree: &Tree<'_>,
     spec: &bg_artifact::spec::Spec,
     version: Option<String>,
@@ -216,6 +403,7 @@ async fn hosted_install(
     let dl = tokio::task::spawn_blocking(move || {
         fetch::download_blocking(&url, sha.as_deref(), &tmp2, |done, total| {
             router.emit_buffered(Event::Progress {
+                request_id,
                 task: format!("{module}:install"),
                 module: module.clone(),
                 done,
@@ -289,10 +477,15 @@ async fn with_guard(
             .stop()
             .await
             .map(|()| serde_json::json!({ "stopped": true })),
-        GuardOp::Activate => guard
-            .activate()
-            .await
-            .map(|ok| serde_json::json!({ "activated": ok })),
+        GuardOp::Activate => guard.activate().await.and_then(|activated| {
+            if activated {
+                Ok(serde_json::json!({ "activated": true }))
+            } else {
+                Err(bg_process::Error::Refused(
+                    "唤起失败：实例未运行或没有可唤起的窗口".into(),
+                ))
+            }
+        }),
     };
     core.guards.lock().unwrap().insert(spec.id.into(), guard);
     match out {
@@ -312,16 +505,16 @@ pub fn kill_all_guards(guards: &Mutex<std::collections::HashMap<String, bg_proce
     map.clear();
 }
 
-fn channel_of(cmd: &Command) -> &'static str {
+fn channel_of(cmd: &Command) -> String {
     match cmd {
-        Command::Catalog => "catalog",
-        Command::Search { .. } => "search",
-        Command::CheckAllUpdates => "radar",
-        Command::SetTheme { .. } => "theme",
-        Command::Quit { .. } => "quit",
-        Command::OpenDataDir => "open",
-        Command::Hosted { .. } => "hosted",
-        Command::Module { .. } => "module",
+        Command::Catalog => "catalog".into(),
+        Command::Search { .. } => "search".into(),
+        Command::CheckAllUpdates => "radar".into(),
+        Command::SetTheme { .. } => "theme".into(),
+        Command::Quit { .. } => "quit".into(),
+        Command::OpenDataDir => "data-dir".into(),
+        Command::Hosted { .. } => unreachable!("hosted requests have typed replies"),
+        Command::Module { module, .. } => format!("module:{module}"),
     }
 }
 
@@ -338,6 +531,23 @@ fn search(registry: &bg_modules::Registry, query: &str, limit: u32) -> Vec<serde
                 || e.aliases.iter().any(|a| a.to_lowercase().contains(&q))
         })
         .take(limit.max(1) as usize)
-        .map(|e| serde_json::json!({ "id": e.id, "name": e.name_cn, "kind": format!("{:?}", e.kind) }))
+        .map(|e| {
+            serde_json::json!({
+                "id": e.id,
+                "name": e.name_cn,
+                "kind": format!("{:?}", e.kind),
+                // 搜索面板第二列:分类直给(前端不再猜 kind)
+                "desc": e.category,
+            })
+        })
         .collect()
+}
+
+/// 档位 → UI/线上键(与 settings::parse_mode 互逆)。
+fn theme_key(mode: ThemeMode) -> &'static str {
+    match mode {
+        ThemeMode::Light => "light",
+        ThemeMode::Dark => "dark",
+        ThemeMode::System => "system",
+    }
 }

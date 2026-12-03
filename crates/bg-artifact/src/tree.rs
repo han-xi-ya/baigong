@@ -102,6 +102,10 @@ impl<'a> Tree<'a> {
     /// 事务安装:archive(zip 文件路径)→ versions/<id>/<entry>_<ver>/。
     /// 返回落位根目录(内含 exe 的路径 = install_root.join(spec.process.exe))。
     pub fn install(&self, archive: &Path, version: &str, digest: Option<&str>) -> Result<PathBuf> {
+        // 摘要闸先于一切落盘动作:坏包不配进事务(下载链已查过,这里兜住本地导入等旁路)
+        if let Some(want) = digest {
+            crate::fetch::verify_file_digest(archive, want)?;
+        }
         let dest = self
             .module_dir()
             .join(installed_dir_name(self.spec, version));
@@ -385,12 +389,11 @@ mod tests {
         let flat = root.join("flat.zip");
         zip_of(&["Snip.exe", "README"], &flat);
         let t = Tree::open(root.join("v1"), flat_spec());
-        let dest = t.install(&flat, "0.1.0", Some("deadbeef")).unwrap();
+        let dest = t.install(&flat, "0.1.0", None).unwrap();
         assert!(dest.join("Snip.exe").exists());
         assert!(dest.join("meta.json").exists());
         let metas = t.list().unwrap();
         assert_eq!(metas[0].version, "0.1.0");
-        assert_eq!(metas[0].digest.as_deref(), Some("deadbeef"));
 
         // 包装一层(Snipaste 形,目录前缀与 tree_prefix 匹配):Snipaste_1.2/Snip.exe
         let wrapped = root.join("wrapped.zip");
@@ -430,6 +433,94 @@ mod tests {
         // 事务闭环:journal 应为空(文件可无,若有则 ops 必须清账)
         let j = Journal::open(&root.join("v")).unwrap();
         assert!(j.ops.is_empty(), "未消账: {:?}", j.ops);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn sha256_hex(path: &Path) -> String {
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut std::fs::File::open(path).unwrap(), &mut buf).unwrap();
+        let mut h = <sha2::Sha256 as sha2::Digest>::new();
+        sha2::Digest::update(&mut h, &buf);
+        format!("{:x}", sha2::Digest::finalize(h))
+    }
+
+    /// 摘要闸:坏包(或被篡改的包)必须在动手前拒掉 —— 零落位、零残留、旧版不动。
+    #[test]
+    fn digest_gate_rejects_tampered_package_without_residue() {
+        let root = std::env::temp_dir().join(format!("bgtree_d_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let good = root.join("good.zip");
+        zip_of(&["Snip.exe"], &good);
+        let t = Tree::open(root.join("v"), flat_spec());
+        let want = sha256_hex(&good);
+        let dest = t.install(&good, "1.0.0", Some(&want)).unwrap();
+        assert_eq!(
+            t.list().unwrap()[0].digest.as_deref(),
+            Some(want.as_str()),
+            "meta 必须记真查过的那个摘要"
+        );
+
+        // 同名不同物(篡改包):摘要不符 → 拒装
+        let bad = root.join("bad.zip");
+        zip_of(&["Snip.exe", "malware.dll"], &bad);
+        let out = t.install(&bad, "2.0.0", Some(&want));
+        assert!(
+            matches!(out, Err(Error::DigestMismatch { .. })),
+            "摘要闸失守: {out:?}"
+        );
+        assert!(dest.exists(), "旧版落位目录必须原封不动");
+        assert_eq!(t.installed_dirs().unwrap().len(), 1, "拒装不得留目录");
+        assert_eq!(t.list().unwrap()[0].version, "1.0.0");
+        // 摘要闸在 begin 之前,故 journal 不该留账、staging 不该存在
+        assert!(Journal::open(&root.join("v")).unwrap().ops.is_empty());
+        assert!(!root
+            .join("v")
+            .join("treetest")
+            .join(".staging_2.0.0")
+            .exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 半包恢复:强杀留下的未消账 = 清 staging + 销账,已装版本不受影响。
+    #[test]
+    fn interrupted_transaction_is_recovered_at_boot() {
+        let root = std::env::temp_dir().join(format!("bgtree_r_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let vroot = root.join("v");
+        std::fs::create_dir_all(&vroot).unwrap();
+
+        let good = root.join("g.zip");
+        zip_of(&["Snip.exe"], &good);
+        let t = Tree::open(vroot.clone(), flat_spec());
+        t.install(&good, "1.0.0", None).unwrap();
+
+        // 伪造"解包到一半被强杀":staging 有残体 + journal 挂着未消账
+        let staging = vroot.join("treetest").join(".staging_9.9.9");
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("half.dll"), b"partial").unwrap();
+        let mut j = Journal::open(&vroot).unwrap();
+        j.begin(
+            &vroot,
+            Op::Unpacking {
+                module: "treetest".into(),
+                version: "9.9.9".into(),
+                staging: staging.clone(),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(Journal::recover(&vroot).unwrap(), 1, "应清掉一条半包");
+        assert!(!staging.exists(), "半包残体必须删除");
+        assert!(
+            !vroot.join("journal.json").exists(),
+            "recover 必须销账(账本文件清掉)"
+        );
+        assert_eq!(t.installed_dirs().unwrap().len(), 1, "恢复不得碰已装版本");
+        assert_eq!(t.list().unwrap()[0].version, "1.0.0");
+
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -99,9 +99,9 @@ mod tests {
     fn inventory_collects_skeleton_modules() {
         let reg = Registry::from_inventory();
         // 三个骨架样例必须都在
-        for id in ["snipaste", "openidea", "frpc", "airsnip"] {
+        for id in ["openidea", "frpc", "airsnip"] {
             assert!(reg.get(id).is_some(), "module {id} 未注册");
         }
-        assert_eq!(reg.len(), 4);
+        assert_eq!(reg.len(), 3);
     }
 }

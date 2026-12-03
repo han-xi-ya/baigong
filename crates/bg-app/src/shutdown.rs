@@ -6,6 +6,9 @@ use crate::bootstrap;
 use crate::Core;
 
 pub fn orchestrate(core: &Arc<Core>) {
+    // 雷达先收手:避免退出途中还在打上游/发事件
+    core.radar_stop
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     // Guard 全数终结:JobObject kill-on-close(S4:孤儿=0)
     bootstrap::kill_all_guards(&core.guards);
     // journal 收尾:无未提交事务则应无账本;有 = 半包,下次启动 recover 清理

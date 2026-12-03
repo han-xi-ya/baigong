@@ -1,0 +1,98 @@
+// 设置页:深浅色三档 + 打开数据目录。状态取自 SettingsState global(U1);
+// 本页只发语义命令(theme / open-data-dir / back),落盘与生效全在 Rust 侧。
+import { Theme } from "../theme.slint";
+import { BaigongButton, BtnTone } from "../components/button.slint";
+import { SettingsState, ThemeChoice } from "../state.slint";
+
+export component SettingsView inherits Rectangle {
+    min-width: 0px;
+    callback back();
+    callback theme(mode: string);
+    callback open-data-dir();
+
+    // Rectangle 根的直接子布局不自动铺满(坑 #2):显式绑 parent
+    sv := VerticalLayout {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        spacing: Theme.gap_lg;
+        padding: Theme.gap_lg;
+
+        title := Text {
+            text: "设置";
+            color: Theme.text_1;
+            font-size: Theme.font_xl;
+            font-weight: 700;
+            horizontal-stretch: 0;
+        }
+
+        // ── 外观 ──
+        appearance := HorizontalLayout {
+            spacing: Theme.gap_sm;
+            label := Text {
+                text: "配色";
+                color: Theme.text_2;
+                font-size: Theme.font_md;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+            }
+            BaigongButton {
+                text: "浅色";
+                tone: SettingsState.theme == ThemeChoice.light ? BtnTone.primary : BtnTone.secondary;
+                enabled-state: !SettingsState.busy;
+                clicked => { root.theme("light"); }
+            }
+            BaigongButton {
+                text: "深色";
+                tone: SettingsState.theme == ThemeChoice.dark ? BtnTone.primary : BtnTone.secondary;
+                enabled-state: !SettingsState.busy;
+                clicked => { root.theme("dark"); }
+            }
+            BaigongButton {
+                text: "跟随系统";
+                tone: SettingsState.theme == ThemeChoice.system ? BtnTone.primary : BtnTone.secondary;
+                enabled-state: !SettingsState.busy;
+                clicked => { root.theme("system"); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        // ── 数据 ──
+        data := HorizontalLayout {
+            spacing: Theme.gap_sm;
+            dlabel := Text {
+                text: "数据目录";
+                color: Theme.text_2;
+                font-size: Theme.font_md;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+            }
+            BaigongButton {
+                text: "打开";
+                tone: BtnTone.secondary;
+                enabled-state: !SettingsState.busy;
+                clicked => { root.open-data-dir(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        // ── 结果反馈(成功普通色,失败 danger;长文案可换行不撑爆) ──
+        status := Text {
+            visible: SettingsState.message != "";
+            text: SettingsState.message;
+            color: SettingsState.message_failed ? Theme.danger : Theme.text_2;
+            font-size: Theme.font_sm;
+            min-width: 0px;
+            wrap: word-wrap;
+            horizontal-stretch: 0;
+        }
+
+        Rectangle { vertical-stretch: 1; }
+        close := BaigongButton {
+            text: "返回";
+            tone: BtnTone.secondary;
+            horizontal-stretch: 0;
+            clicked => { root.back(); }
+        }
+    }
+}

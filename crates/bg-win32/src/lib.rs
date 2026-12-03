@@ -2,8 +2,10 @@
 //! 对外一律纯 Rust 类型(isize 句柄/String/PathBuf),`windows` 类型不得泄漏出边界。
 //!
 //! 已接通:S4  primitives(process::spawn/jobobject、single_instance、dpapi、metrics);
-//! 波 0 待接线(tray/window/pipes/registry/elevate 的签名即边界,返回 [`error::Error::NotWired`])。
+//! registry::system_uses_light_theme(主题探测)、shell::open_path(ShellExecuteW 打开通道)与 clipboard::set_text 已实装;
+//! 波 0 待接线(tray/window/pipes/elevate 及 registry 其余读写函数的签名即边界,返回 [`error::Error::NotWired`])。
 
+pub mod clipboard;
 pub mod dpapi;
 pub mod elevate;
 pub mod error;
@@ -13,6 +15,7 @@ pub mod metrics;
 pub mod pipes;
 pub mod process;
 pub mod registry;
+pub mod shell;
 pub mod single_instance;
 pub mod tray;
 pub mod window;

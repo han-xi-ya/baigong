@@ -10,25 +10,19 @@ pub enum Command {
     /// 模块目录(首页/导航/搜索数据源)
     Catalog,
     /// 全局搜索(navigator + 历史合并,§2)
-    Search {
-        query: String,
-        limit: u32,
-    },
+    Search { query: String, limit: u32 },
     /// 更新雷达手动刷新
     CheckAllUpdates,
     /// 深浅色/跟随系统持久化
-    SetTheme {
-        mode: ThemeMode,
-    },
+    SetTheme { mode: ThemeMode },
     /// 退出编排(托盘退出/关窗行为分流)
-    Quit {
-        force: bool,
-    },
+    Quit { force: bool },
     /// 打开数据目录(坑#0:迁移失败面板的一键出口)
     OpenDataDir,
 
     // ── 托管三件套:35 模块共用(module 为路由键) ──
     Hosted {
+        request_id: u64,
         module: String,
         call: HostedCommand,
     },
@@ -49,7 +43,7 @@ pub enum ThemeMode {
 }
 
 /// 托管模块通用操作面(对应 hanxi 每模块重复的 20+ 方法,收敛为 7)。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostedCommand {
     /// 已装版本 + 可用版本合并视图(HostedConsole 数据)
     Overview,
@@ -68,8 +62,15 @@ pub enum HostedCommand {
 /// core → UI 事件(载荷 struct;mpsc broadcast,§2)。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Event {
-    /// 命令回执(channel = 命令类别,UI 按订阅面分发)
+    /// 平台/方言命令回执(channel = 命令类别)。
     Reply { channel: String, json: String },
+    /// 托管回执保留请求标识与操作类型，失败也走同一关联。
+    HostedReply {
+        request_id: u64,
+        module: String,
+        call: HostedCommand,
+        reply: Reply,
+    },
     /// 实例状态变化(徽标/按钮态)
     Instance {
         module: String,
@@ -77,6 +78,7 @@ pub enum Event {
     },
     /// 下载/解包进度(LogStream/ProgressButton 数据)
     Progress {
+        request_id: u64,
         task: String,
         module: String,
         done: u64,

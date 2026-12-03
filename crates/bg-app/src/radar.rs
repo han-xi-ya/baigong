@@ -1,0 +1,472 @@
+//! 更新雷达 —— 35 托管共用一份实现(差异只读 spec,不写 35 遍)。
+//!
+//! 分层(可测性优先):
+//! - [`pick_update`] 纯判据:已装版本 + 远端列表 + spec 策略 → 该不该点亮;
+//! - [`check_one`] 取数:落位账本(tree.list) + 远端(fetch::releases);
+//! - [`check_all`] 并发扫描 + 逐项结果(网络失败与"无新版"分开报,不混为一谈);
+//! - [`spawn_periodic`] 调度:启动后一轮 + 周期一轮,退出用 `radar_stop` 收手。
+//!
+//! 策略口径(D11 机主已定):默认 `StableOnly` —— 预发布/dev/nightly 不点亮红点。
+//! 未安装的模块不点亮(雷达只回答"有更新",安装入口在版本表)。
+//!
+//! 调度形态照 hanxi 实测语义(2026-12-03 取证,`internal/updatewatch/scheduler.go`):
+//! - **无常驻周期轮询**(hanxi 刻意裁撤,非欠账):只有「启动一轮 + 手动 + 落位后重判」;
+//!   落位重判在百工由「动作成功 → 显式 Overview」承担(见 pump.rs),不另设钩子;
+//! - 并发上限 3(撞限流)、单模块 60s 预算(慢镜像不拖整轮);
+//! - **失败 ≠ 无更新**:判定失败保持原状态不清账(hanxi #93 幽灵态同口径);
+//! - 结果落 `state/updates.json`,启动时回灌首帧红点(回灌前对账剔账,防幽灵红点)。
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bg_artifact::fetch::{self, Release};
+use bg_artifact::spec::{RadarPolicy, Source, Spec};
+use bg_artifact::tree::Tree;
+use bg_artifact::versioncmp::Version;
+use bg_rpc::Event;
+use serde::{Deserialize, Serialize};
+
+use crate::Core;
+
+/// 并发上限(hanxi `maxConcurrency=3`:齐打上游会撞限流)。
+const MAX_CONCURRENCY: usize = 3;
+/// 单模块判定预算(hanxi `defaultCheckBudget`=60s:4 镜像 × 12s HTTP 余量)。
+const CHECK_BUDGET_SEC: u64 = 60;
+const CHECK_BUDGET: Duration = Duration::from_secs(CHECK_BUDGET_SEC);
+
+/// 一轮扫描的结论(点亮判据)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub from: String,
+    pub to: String,
+    pub pre: bool,
+}
+
+/// 版本串噪声剔除(spec.update.strip_suffixes 单源,如 "-win64")。
+fn clean(spec: &Spec, raw: &str) -> String {
+    let mut s = raw.to_string();
+    for noise in &spec.update.strip_suffixes {
+        s = s.replace(noise.as_str(), "");
+    }
+    s
+}
+
+/// 纯判据:该模块是否有"比已装更新的可装版本"。
+///
+/// 返回 None 的三种情况语义不同,调用方不得混报:
+/// 1. `Source::None`(服务型无版本面,如 piik/douzy)—— 不查也不算错;
+/// 2. 未安装 —— 雷达只管"有更新",安装走版本表;
+/// 3. 无更高可版本 —— 真的没新版。
+pub fn pick_update(spec: &Spec, installed: Option<&str>, releases: &[Release]) -> Option<Hit> {
+    if matches!(spec.source, Source::None) {
+        return None;
+    }
+    let cur = Version::parse(&clean(spec, installed?))?;
+    let allow_pre = matches!(spec.update.radar, RadarPolicy::StablePlusPre);
+
+    let mut best: Option<(Version, &Release)> = None;
+    for r in releases {
+        if r.pre_release && !allow_pre {
+            continue; // D11:stable-only 不点亮预发布
+        }
+        let Some(v) = Version::parse(&clean(spec, &r.version)) else {
+            continue; // 解析不了的版本串不参与比较(上游噪声,如实跳过)
+        };
+        if v <= cur {
+            continue;
+        }
+        let better = match &best {
+            Some((bv, _)) => v > *bv,
+            None => true,
+        };
+        if better {
+            best = Some((v, r));
+        }
+    }
+    let (_, r) = best?;
+    Some(Hit {
+        from: installed.unwrap_or_default().to_string(),
+        to: r.version.clone(),
+        pre: r.pre_release,
+    })
+}
+
+/// 已装版本取"版本树最新"(降序首个),与 hanxi `ListInstalled()[0]` 同口径
+/// (不是 active 指针;切 active 不重判是上游设计,#149 有记)。
+pub fn best_installed(spec: &Spec, versions: &[String]) -> Option<String> {
+    let mut ordered: Vec<(Version, String)> = Vec::new();
+    let mut unparsable: Vec<String> = Vec::new();
+    for raw in versions {
+        match Version::parse(&clean(spec, raw)) {
+            Some(v) => ordered.push((v, raw.clone())),
+            None => unparsable.push(raw.clone()),
+        }
+    }
+    ordered.sort_by(|a, b| a.0.cmp(&b.0));
+    // 账本全是解析不了的版本串时,取其一参与"已装"判定(不做数字比较)
+    ordered
+        .pop()
+        .map(|(_, raw)| raw)
+        .or_else(|| unparsable.pop())
+}
+
+/// 单模块查更:落位账本 + 远端列表 → 命中则广播 `Event::UpdateFound`。
+pub async fn check_one(core: &Arc<Core>, id: &str) -> Result<Option<Hit>, String> {
+    let Some(module) = core.registry.get(id) else {
+        return Err(format!("unknown module: {id}"));
+    };
+    let Some(spec) = module.spec() else {
+        return Ok(None); // 自建模块无版本面
+    };
+    if matches!(spec.source, Source::None) {
+        return Ok(None);
+    }
+
+    let tree = Tree::open(core.versions_root.clone(), spec);
+    let metas = tree.list().map_err(|e| format!("读落位账本: {e}"))?;
+    let installed = best_installed(
+        spec,
+        &metas.into_iter().map(|m| m.version).collect::<Vec<_>>(),
+    );
+
+    let releases = fetch::releases(&spec.source)
+        .await
+        .map_err(|e| format!("远端不可达: {e}"))?;
+    let hit = pick_update(spec, installed.as_deref(), &releases);
+    if let Some(hit) = &hit {
+        core.router.emit(Event::UpdateFound {
+            module: id.to_string(),
+            from: hit.from.clone(),
+            to: hit.to.clone(),
+            pre: hit.pre,
+        });
+    }
+    Ok(hit)
+}
+
+/// 全量扫描。并发上限 4(35 个模块齐打上游会撞限流,hanxi updatewatch 同口径);
+/// 单项失败只记进 errors,不拖垮整轮。
+pub async fn check_all(core: &Arc<Core>) -> serde_json::Value {
+    // hidden 条目(D6 heukms)不参与扫描:UI 不可见时点亮红点无处可看
+    let ids: Vec<String> = core
+        .registry
+        .catalog()
+        .into_iter()
+        .filter(|e| !e.hidden)
+        .map(|e| e.id.to_string())
+        .collect();
+
+    let mut hits = Vec::new();
+    let mut errors = Vec::new();
+    let mut skipped = 0usize;
+
+    for chunk in ids.chunks(MAX_CONCURRENCY) {
+        let mut set = tokio::task::JoinSet::new();
+        for id in chunk {
+            let core = core.clone();
+            let id = id.clone();
+            set.spawn(async move {
+                let outcome = tokio::time::timeout(CHECK_BUDGET, check_one(&core, &id)).await;
+                (
+                    id.clone(),
+                    match outcome {
+                        Ok(result) => result,
+                        Err(_) => Err(format!("判定超时(>{CHECK_BUDGET_SEC}s),保持原状态",)),
+                    },
+                )
+            });
+        }
+        while let Some(out) = set.join_next().await {
+            let Ok((id, result)) = out else { continue };
+            match result {
+                Ok(Some(hit)) => hits.push(serde_json::json!({
+                    "module": id, "from": hit.from, "to": hit.to, "pre": hit.pre,
+                })),
+                Ok(None) => skipped += 1,
+                Err(error) => errors.push(serde_json::json!({ "module": id, "error": error })),
+            }
+        }
+    }
+
+    let summary = serde_json::json!({
+        "checked": ids.len(),
+        "hits": hits,
+        "errors": errors,
+        "skipped": skipped,
+    });
+    // 每轮收口都落账(手动与启动同路):下次首帧红点靠它回灌
+    persist(core, &summary);
+    summary
+}
+
+/// 账本(`state/updates.json`):上一轮的"有新版"判定,供下次启动首帧点亮。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Available {
+    pub from: String,
+    pub to: String,
+    pub pre: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Ledger {
+    /// 本轮收口时间(unix 秒)
+    pub checked_at: u64,
+    pub available: BTreeMap<String, Available>,
+}
+
+fn ledger_path(state_root: &Path) -> std::path::PathBuf {
+    state_root.join("updates.json")
+}
+
+/// 落盘本轮判定;失败只告警(红点丢一次不影响功能,下次扫描覆盖)。
+pub fn persist(core: &Arc<Core>, summary: &serde_json::Value) {
+    let mut ledger = Ledger {
+        checked_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        available: BTreeMap::new(),
+    };
+    if let Some(hits) = summary["hits"].as_array() {
+        for hit in hits {
+            let (Some(id), Some(to)) = (
+                hit.get("module").and_then(|v| v.as_str()),
+                hit.get("to").and_then(|v| v.as_str()),
+            ) else {
+                continue;
+            };
+            ledger.available.insert(
+                id.to_string(),
+                Available {
+                    from: hit
+                        .get("from")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    to: to.to_string(),
+                    pre: hit.get("pre").and_then(|v| v.as_bool()).unwrap_or(false),
+                },
+            );
+        }
+    }
+    if let Err(e) = bg_kernel::jsonstore::save_json(&ledger_path(&core.state_root), &ledger) {
+        tracing::warn!(%e, "更新账本落盘失败(红点下次扫描恢复)");
+    }
+}
+
+/// 启动回灌:上一轮判定 → 首帧红点。**回灌前逐条对账剔账**(hanxi #93 幽灵态三道闸之一):
+/// 已卸载、或已装版本已追平账目的,直接剔掉不点亮。
+/// 返回回灌条数;账本缺失/坏档 = 0(不致命)。
+pub fn restore(core: &Arc<Core>) -> usize {
+    let Ok(ledger) = bg_kernel::jsonstore::load_json::<Ledger>(&ledger_path(&core.state_root))
+    else {
+        return 0;
+    };
+    let mut kept = BTreeMap::new();
+    let total = ledger.available.len();
+    for (id, avail) in ledger.available {
+        let Some(module) = core.registry.get(&id) else {
+            continue;
+        };
+        let Some(spec) = module.spec() else {
+            continue;
+        };
+        let tree = Tree::open(core.versions_root.clone(), spec);
+        let installed: Vec<String> = tree
+            .list()
+            .map(|metas| metas.into_iter().map(|m| m.version).collect())
+            .unwrap_or_default();
+        // 账目里的"更新目标"已被装上 = 追平 → 剔账;彻底没装 = 无红点可回灌
+        if installed.is_empty() || installed.iter().any(|v| v == &avail.to) {
+            continue;
+        }
+        core.router.emit(Event::UpdateFound {
+            module: id.clone(),
+            from: avail.from.clone(),
+            to: avail.to.clone(),
+            pre: avail.pre,
+        });
+        kept.insert(id, avail);
+    }
+    let lit = kept.len();
+    if lit != total {
+        let pruned = Ledger {
+            checked_at: ledger.checked_at,
+            available: kept,
+        };
+        if let Err(e) = bg_kernel::jsonstore::save_json(&ledger_path(&core.state_root), &pruned) {
+            tracing::warn!(%e, "剔账回写失败");
+        }
+    }
+    lit
+}
+
+/// 启动一轮(一次性,不循环):延迟 `delay` 让首屏取数先跑完。
+/// hanxi 口径:无常驻 ticker,后续靠手动 + 落位重判。
+pub fn spawn_startup(core: &Arc<Core>, delay: Duration) {
+    let sweep = core.clone();
+    let handle = core.runtime.handle().clone();
+    handle.spawn(async move {
+        tokio::time::sleep(delay).await;
+        if sweep.radar_stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let summary = check_all(&sweep).await;
+        tracing::info!(
+            checked = summary["checked"].as_u64().unwrap_or(0),
+            hits = summary["hits"].as_array().map_or(0, |v| v.len()),
+            errors = summary["errors"].as_array().map_or(0, |v| v.len()),
+            "radar startup sweep done"
+        );
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bg_artifact::spec::{AssetRule, Layout, ProcessRule, Quirks, UpdateRule};
+
+    fn spec(source: Source, radar: RadarPolicy, strip: &[&str]) -> Spec {
+        Spec {
+            id: "radar-test",
+            name_cn: "r",
+            source,
+            asset: AssetRule::PortableZip {
+                pattern: "x".into(),
+            },
+            layout: Layout {
+                tree_prefix: String::new(),
+                anchor: "a.exe".into(),
+                fallback: None,
+            },
+            process: ProcessRule {
+                exe: "a.exe".into(),
+                ..Default::default()
+            },
+            update: UpdateRule {
+                radar,
+                strip_suffixes: strip.iter().map(|s| s.to_string()).collect(),
+            },
+            quirks: Quirks::default(),
+        }
+    }
+
+    fn github() -> Source {
+        Source::Github {
+            owner: "o".into(),
+            name: "n".into(),
+        }
+    }
+
+    fn rel(version: &str, pre: bool) -> Release {
+        Release {
+            version: version.into(),
+            pre_release: pre,
+            published_at: None,
+            assets: vec![],
+            notes: None,
+        }
+    }
+
+    #[test]
+    fn versionless_source_is_skipped_not_failed() {
+        let spec = spec(Source::None, RadarPolicy::StableOnly, &[]);
+        assert_eq!(
+            pick_update(&spec, Some("1.0.0"), &[rel("9.0.0", false)]),
+            None
+        );
+    }
+
+    #[test]
+    fn stable_only_policy_ignores_prerelease_even_when_newer() {
+        let spec = spec(github(), RadarPolicy::StableOnly, &[]);
+        assert_eq!(
+            pick_update(
+                &spec,
+                Some("1.0.0"),
+                &[rel("2.0.0", true), rel("1.5.0", false)]
+            ),
+            Some(Hit {
+                from: "1.0.0".into(),
+                to: "1.5.0".into(),
+                pre: false
+            })
+        );
+        // 只有预发布时:stable-only 什么都不点亮
+        assert_eq!(
+            pick_update(&spec, Some("1.0.0"), &[rel("2.0.0", true)]),
+            None
+        );
+    }
+
+    #[test]
+    fn plus_pre_policy_lights_prerelease_and_picks_highest() {
+        let spec = spec(github(), RadarPolicy::StablePlusPre, &[]);
+        assert_eq!(
+            pick_update(
+                &spec,
+                Some("1.0.0"),
+                &[
+                    rel("2.0.0", true),
+                    rel("3.0.0-rc1", true),
+                    rel("1.0.0", false)
+                ]
+            ),
+            Some(Hit {
+                from: "1.0.0".into(),
+                to: "3.0.0-rc1".into(),
+                pre: true
+            })
+        );
+    }
+
+    #[test]
+    fn nothing_installed_and_equal_versions_never_light() {
+        let spec = spec(github(), RadarPolicy::StableOnly, &[]);
+        assert_eq!(pick_update(&spec, None, &[rel("2.0.0", false)]), None);
+        assert_eq!(
+            pick_update(&spec, Some("2.0.0"), &[rel("2.0.0", false)]),
+            None
+        );
+        assert_eq!(
+            pick_update(&spec, Some("2.0.0"), &[rel("1.0.0", false)]),
+            None
+        );
+        assert_eq!(pick_update(&spec, Some("2.0.0"), &[]), None);
+    }
+
+    #[test]
+    fn noise_is_stripped_and_unparsable_versions_skipped() {
+        let spec = spec(github(), RadarPolicy::StableOnly, &["-win64"]);
+        // 已装带噪声后缀,远端不带:相等则不点亮
+        assert_eq!(
+            pick_update(&spec, Some("1.2.3-win64"), &[rel("1.2.3", false)]),
+            None
+        );
+        // 远端带噪声:剔除后比较,报原文版本
+        assert_eq!(
+            pick_update(&spec, Some("1.2.3"), &[rel("1.2.4-win64", false)]),
+            Some(Hit {
+                from: "1.2.3".into(),
+                to: "1.2.4-win64".into(),
+                pre: false
+            })
+        );
+        // 脏版本串不参与,同批干净版本照常点亮
+        assert_eq!(
+            pick_update(
+                &spec,
+                Some("1.0.0"),
+                &[rel("garbage", false), rel("1.1.0", false)]
+            ),
+            Some(Hit {
+                from: "1.0.0".into(),
+                to: "1.1.0".into(),
+                pre: false
+            })
+        );
+    }
+}

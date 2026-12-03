@@ -105,10 +105,20 @@ pub fn releases_blocking(source: &Source, use_cache: bool) -> Result<Vec<Release
             format!("site:{feed_url}"),
             Box::new(fetch_site(feed_url.clone(), manifest_url.clone())),
         ),
-        _ => {
+        Source::Channels { .. } => {
+            // 多通道合并**刻意不提前造**:现无模块使用(openidea 实证为单仓库
+            // prerelease 形态,见 crates/bg-modules/src/openidea/spec.rs 头注)。
+            // 首个真需要通道的模块(guoheview 型 stable/beta 分渠道)开工时,
+            // 按其已实证协议接线,而不是现在猜一套合并语义。
             return Err(Error::Fetch {
                 url: String::new(),
-                reason: "该源类型未接线(Channels/None)".into(),
+                reason: "Source::Channels 未接线(暂无模块使用)".into(),
+            });
+        }
+        Source::None => {
+            return Err(Error::Fetch {
+                url: String::new(),
+                reason: "该模块无版本面(Source::None),不该被取列表".into(),
             })
         }
     };
@@ -400,6 +410,61 @@ fn try_download(
         }
     }
     std::fs::rename(&tmp, dest).map_err(|e| io_err(&tmp, e))?;
+    Ok(())
+}
+
+/// 落位前的摘要闸:对**磁盘上的包**算一遍并与期望值比。
+///
+/// 为什么下载链查过还要再查一次:下载链只覆盖"我们下的包";本地导入兜底
+/// (以及任何绕过下载链的 archive)必须过同一道闸,否则 `meta.digest` 就成了
+/// "声称校验过"的假账。开销 = 一次哈希遍历(几 MB,毫秒级)。
+/// 算法分派与 [`try_download`] 同源:`"algo:hex"` 前缀优先,裸 hex 视为 sha256。
+pub fn verify_file_digest(path: &Path, digest: &str) -> Result<()> {
+    let (algo, hex) = match digest.split_once(':') {
+        Some((a, h)) => (a.to_lowercase(), h.to_string()),
+        None => ("sha256".to_string(), digest.to_string()),
+    };
+    let mut file = std::fs::File::open(path).map_err(|e| Error::Io {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let got = if algo == "sha1" {
+        let mut h = <Sha1 as sha1::Digest>::new();
+        loop {
+            let n = std::io::Read::read(&mut file, &mut buf).map_err(|e| Error::Io {
+                path: path.to_path_buf(),
+                source: e,
+            })?;
+            if n == 0 {
+                break;
+            }
+            sha1::Digest::update(&mut h, &buf[..n]);
+        }
+        format!("{:x}", sha1::Digest::finalize(h))
+    } else if algo == "sha256" {
+        let mut h = <Sha256 as sha2::Digest>::new();
+        loop {
+            let n = std::io::Read::read(&mut file, &mut buf).map_err(|e| Error::Io {
+                path: path.to_path_buf(),
+                source: e,
+            })?;
+            if n == 0 {
+                break;
+            }
+            sha2::Digest::update(&mut h, &buf[..n]);
+        }
+        format!("{:x}", sha2::Digest::finalize(h))
+    } else {
+        // 未知算法 = 无法证明,宁可拒装(hanxi windterm 降级链是显式策略,不是这里)
+        return Err(Error::DigestMismatch {
+            expect: format!("{algo}:<不支持>"),
+            got: String::new(),
+        });
+    };
+    if !got.eq_ignore_ascii_case(&hex) {
+        return Err(Error::DigestMismatch { expect: hex, got });
+    }
     Ok(())
 }
 

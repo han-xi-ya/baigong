@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use bg_app::{bootstrap, pump, shutdown, traylink, Core};
+use bg_app::{bootstrap, pump, radar, shutdown, traylink, Core};
 use bg_rpc::Router;
 use slint::{ComponentHandle, Weak};
 use ui_lib::AppWindow;
@@ -33,14 +33,22 @@ fn main() -> Result<()> {
         router: router.clone(),
         registry,
         versions_root: boot.root.versions(),
+        data_root: boot.root.path.clone(),
+        state_root: boot.root.state(),
         guards: Arc::new(std::sync::Mutex::new(Default::default())),
+        hosted_inflight: std::sync::Mutex::new(Default::default()),
+        radar_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     bootstrap::spawn_dispatch(&core, cmd_rx);
+    // 雷达:启动一次性一轮(hanxi 口径无常驻 ticker),20s 后跑,不与首屏取数抢带宽
+    radar::spawn_startup(&core, std::time::Duration::from_secs(20));
 
     // 7. UI:主窗 + 事件泵
     let win = AppWindow::new()?;
-    let log_model = pump::seed_catalog(&win, &core);
-    pump::wire_commands(&win, &core);
+    let pump_models = pump::seed_catalog(&win, &core);
+    pump::wire_commands(&win, &core, &pump_models);
+    // 主题先恢复再进事件循环:避免深色档启动闪浅色(hanxi 防闪三保险的最低配)
+    pump::restore_theme(&win, &core.state_root);
 
     // 7b. 托盘(失败不致命:降级为普通关窗退出,日志记错)
     let tray = match traylink::attach(&win) {
@@ -51,16 +59,26 @@ fn main() -> Result<()> {
         }
     };
 
+    // 冒烟钩子(仅调试构建 + 显式环境变量):模拟点开某模块页,验证版本回填链
+    #[cfg(debug_assertions)]
+    if let Ok(m) = std::env::var("BG_SMOKE_OPEN") {
+        pump::smoke_open(&win, &core, &m);
+    }
+
     let weak: Weak<AppWindow> = win.as_weak();
     let pump_router = core.router.clone();
     let mut sub = core.router.subscribe();
-    let pump_log = log_model.clone();
+    // 上一轮判定回灌首帧红点(订阅之后发,事件才有人收);回灌前已对账剔账
+    let lit = radar::restore(&core);
+    if lit > 0 {
+        tracing::info!(lit, "radar ledger restored (首帧红点回灌)");
+    }
     let (mut tray, mut tray_rx) = match tray {
         Some((t, rx)) => (Some(t), Some(rx)),
         None => (None, None),
     };
     let _event_pump = pump::OnceTimer::every(16, move || {
-        pump::pump_once(&weak, &pump_router, &mut sub, &pump_log);
+        pump::pump_once(&weak, &pump_router, &mut sub, &pump_models);
         if let Some(rx) = tray_rx.as_mut() {
             let weak2 = weak.clone();
             traylink::pump(&weak2, rx, &|| {

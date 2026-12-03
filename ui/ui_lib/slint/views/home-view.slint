@@ -2,14 +2,21 @@
 import { LineEdit, ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { ModuleCard, ModuleCardRow } from "../components/module-card.slint";
+import { BaigongButton, BtnTone } from "../components/button.slint";
 
 export component HomeView inherits Rectangle {
+    min-width: 0px;
     in property <[ModuleCard]> cards;
     in-out property <string> query: "";
     callback open-module(id: string);
     callback search(query: string);
+    callback check-updates();
 
-    VerticalLayout {
+    // Rectangle 根的直接子布局不自动铺满(实测):显式绑 parent
+    hv := VerticalLayout {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
         spacing: Theme.gap_md;
         padding: Theme.gap_lg;
         LineEdit {
@@ -17,7 +24,17 @@ export component HomeView inherits Rectangle {
             text <=> root.query;
             accepted => { root.search(root.query); }
         }
-        Text { text: "\u{5de5}\u{4f5c}\u{53f0}"; color: Theme.text_2; font-size: Theme.font_lg; font-weight: 700; } // 工作台
+        HorizontalLayout {
+            spacing: Theme.gap_sm;
+            Text { text: "\u{5de5}\u{4f5c}\u{53f0}"; color: Theme.text_2; font-size: Theme.font_lg; font-weight: 700; } // 工作台
+            Rectangle { horizontal-stretch: 1; }
+            // hanxi 首页页头同款:手动查更入口(启动一轮 + 手动,无常驻轮询)
+            BaigongButton {
+                text: "检查更新";
+                tone: BtnTone.secondary;
+                clicked => { root.check-updates(); }
+            }
+        }
         ListView {
             for c in root.cards: ModuleCardRow {
                 card: c;

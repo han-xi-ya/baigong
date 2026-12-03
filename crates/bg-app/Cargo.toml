@@ -15,6 +15,10 @@ path = "src/main.rs"
 name = "spike"
 path = "src/bin/spike.rs"
 
+[[test]]
+name = "ui_navigation"
+harness = false
+
 [dependencies]
 bg-kernel = { workspace = true }
 bg-win32 = { workspace = true }

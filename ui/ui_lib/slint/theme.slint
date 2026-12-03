@@ -1,48 +1,89 @@
-// theme.slint —— 唯一视觉单源(hanxi CSS token 直译,REFACTOR §1)。
-// 深浅双档:bg-app tokens.rs 按 ThemeMode 写 is-dark;组件只读派生色。
+// theme.slint —— 唯一视觉单源。
+// 数值 = hanxi frontend/src/styles/tokens.css「青壳 teal」默认色板逐值搬运(2026-12-03 对照),
+// 深色为独立标定非反色(hanxi 纪律);裸色只许出现在本文件(hanxi 三层模型纪律继承)。
 export global Theme {
     in-out property <bool> is-dark: false;
 
-    // 字体:系统雅黑直落(随包子集 ≤2 件为后续项)
+    // ── 字体(hanxi fonts.css 栈 + 紧凑阶梯,基准 13px) ──
     out property <string> ui_font: "Microsoft YaHei";
     out property <string> mono_font: "Cascadia Mono, Consolas";
-    // 紧凑字号阶梯
+    out property <length> font_micro: 10px;
     out property <length> font_xs: 11px;
     out property <length> font_sm: 12px;
-    out property <length> font_md: 13px;
-    out property <length> font_lg: 15px;
-    out property <length> font_xl: 18px;
+    out property <length> font_md: 13px;   // 正文默认(旧名沿用)
+    out property <length> font_tmd: 14px;  // 分区标题
+    out property <length> font_lg: 16px;   // 区块标题
+    out property <length> font_xl: 18px;   // 页面标题
+    out property <length> font_xxl: 22px;
 
-    // surface 面
-    out property <color> surface: root.is-dark ? #16181d : #ffffff;
-    out property <color> surface_1: root.is-dark ? #1c1f26 : #f7f8fa;
-    out property <color> surface_2: root.is-dark ? #242832 : #eef0f4;
-    out property <color> surface_3: root.is-dark ? #2e3340 : #e2e5ea;
-    out property <color> border: root.is-dark ? #343a48 : #d5d9e0;
+    // ── 表面(浅 #f3f7f8 页 / #fff 板;深 #071318 / #0e1c22) ──
+    out property <color> surface: root.is-dark ? #071318 : #f3f7f8;   // page
+    out property <color> panel: root.is-dark ? #0e1c22 : #ffffff;
+    out property <color> surface_1: root.panel;                        // 兼容别名
+    out property <color> soft: root.is-dark ? #12252c : #f7fafb;
+    out property <color> surface_2: root.soft;
+    out property <color> hover: root.is-dark ? #173039 : #eef5f5;
+    out property <color> surface_3: root.hover;
+    out property <color> selected: root.is-dark ? #1a3d44 : #e2f1f0;
+    out property <color> chrome: root.is-dark ? #0b181d : #e9f5f5;     // 外壳/导航
+    out property <color> chrome_hover: root.is-dark ? #202c30 : #d9e5e6;
 
-    // text
-    out property <color> text_1: root.is-dark ? #e8eaf0 : #1a1d24;
-    out property <color> text_2: root.is-dark ? #9aa1b2 : #5b6270;
-    out property <color> text_3: root.is-dark ? #626a7c : #8b93a3;
+    out property <color> border: root.is-dark ? #213840 : #dce6e8;
+    out property <color> border_strong: root.is-dark ? #31505a : #c7d6d9;
 
-    // 青绿主调(hanxi teal 全套)
-    out property <color> teal: #0f9d8f;
-    out property <color> teal_strong: #0b7d72;
-    out property <color> teal_soft: root.is-dark ? #12383366 : #0f9d8f22;
+    // ── 文字 ──
+    out property <color> text_1: root.is-dark ? #e8f2f3 : #14252c;
+    out property <color> text_2: root.is-dark ? #9aadb2 : #667980;
+    out property <color> text_3: root.is-dark ? #748a90 : #8a9aa0;
 
-    // state
-    out property <color> ok: #2eab6f;
-    out property <color> warn: #d9962a;
-    out property <color> warn_soft: root.is-dark ? #d9962a44 : #d9962a22;
-    out property <color> danger: #d5504a;
-    out property <color> info: #3f87c9;
+    // ── 主色 teal(浅 #0d8284 压暗档保白字 AA;深 #42b7b4) ──
+    out property <color> teal: root.is-dark ? #42b7b4 : #0d8284;
+    out property <color> teal_strong: root.is-dark ? #59c8c5 : #0b7577;
+    out property <color> teal_soft: root.is-dark ? #42b7b421 : #0d82841a; // 13%/10% alpha
+    out property <color> on_accent: root.is-dark ? #052326 : #ffffff;     // 彩底前景唯一档
 
-    // 度量
-    out property <length> radius: 6px;
+    // ── 主操作钮「蓝洗」(hanxi 成文决定:蓝钮 × 青强调并存;color-mix 预合成) ──
+    // 浅: #0f6fd8 14/20/30% over #fff;深: #5ec2ff 18/24/38% over #0e1c22
+    out property <color> btn_primary_bg: root.is-dark ? #1c3a4a : #ddeaf9;
+    out property <color> btn_primary_bg_hover: root.is-dark ? #214457 : #cfe2f7;
+    out property <color> btn_primary_fg: root.is-dark ? #7fd1ff : #0c5fc0;
+    out property <color> btn_primary_edge: root.is-dark ? #2c5c76 : #c6d4f3;
+    // 描边钮边框:text 38%/55% over panel
+    out property <color> btn_outline_edge: root.is-dark ? #616e72 : #a6acae;
+    out property <color> btn_outline_edge_strong: root.is-dark ? #869295 : #7d878a;
+
+    // ── 状态(含软底;浅侧三枚过 AA 档:绿4.54 黄4.83 红5.37) ──
+    out property <color> ok: root.is-dark ? #47c792 : #067d4d;
+    out property <color> ok_soft: root.is-dark ? #0f2e24 : #e2f4ec;
+    out property <color> warn: root.is-dark ? #f0ac45 : #955e00;
+    out property <color> warn_soft: root.is-dark ? #33260f : #fbf1de;
+    out property <color> danger: root.is-dark ? #ff7974 : #b33736;
+    out property <color> danger_soft: root.is-dark ? #3a1a1a : #fdf0ee;
+    out property <color> info: root.is-dark ? #72a5ff : #2563eb;
+    out property <color> info_soft: root.is-dark ? #16233c : #e7effd;
+
+    // ── 日志终端区:固定深底,永不随主题反相(hanxi design-system 决策) ──
+    out property <color> term_bg: #0b1a1e;
+    out property <color> term_head_bg: #1c2b2e;   // fg 8% over bg
+    out property <color> term_fg: #dfe9ea;
+    out property <color> term_meta: #8a9698;      // fg 60% over bg
+    out property <color> term_warn: #f0c674;      // ansi-3
+    out property <color> term_error: #ff7b72;     // ansi-1
+
+    // ── 度量(hanxi 半径五档/控件高三档/间距) ──
+    out property <length> radius_micro: 4px;
+    out property <length> radius_chip: 6px;
+    out property <length> radius: 8px;            // control(旧名沿用)
+    out property <length> radius_element: 12px;
+    out property <length> radius_panel: 16px;
+    out property <length> radius_pill: 999px;
+    out property <length> control_h_lg: 36px;
+    out property <length> control_h_md: 30px;
+    out property <length> control_h_sm: 24px;
     out property <length> gap_xs: 4px;
     out property <length> gap_sm: 8px;
     out property <length> gap_md: 12px;
     out property <length> gap_lg: 20px;
-    out property <length> rail_w: 190px;
+    out property <length> rail_w: 200px;
     out property <length> row_h: 40px;
 }

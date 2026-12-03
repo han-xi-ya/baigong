@@ -1,10 +1,10 @@
-// HostedConsole —— 35 托管共用的控制台(版本面板 + 控制条 + 进度)。
-// "模式塌缩"的 UI 侧:模块差异全由 Rust 侧 props 喂,不派生组件(ARCHITECTURE §4)。
-// 本地/可用两份列表由 Rust 侧按 installed 过滤(.slint 无 where 语法)。
-import { Button } from "std-widgets.slint";
+// HostedConsole —— 35 托管共用的控制台。版式对齐 hanxi:
+// 页标题 font_xl + 状态 chip(软底)+ ver-pill + 单张版本表
+// (hanxi 原型就是一张表:每行 = 版本 + 动作钮;双栏在窄窗必挤掉按钮,已废)。
 import { Theme } from "../theme.slint";
-import { VersionBadge, PreBadge, FormChip } from "badges.slint";
+import { BaigongButton, BtnTone } from "button.slint";
 import { LogStream, LogLine } from "logstream.slint";
+import { ScrollView } from "std-widgets.slint";
 
 export struct VersionRow {
     version: string,
@@ -13,15 +13,181 @@ export struct VersionRow {
     origin: string,
 }
 
+// hanxi .ver-pill:mono 小胶囊(页头当前版本位)
+component VersionBadgeLite inherits Rectangle {
+    in property <string> version;
+    visible: version != "";
+    horizontal-stretch: 0;
+    height: 20px;
+    width: vlab.preferred-width + 16px;
+    border-radius: Theme.radius_pill;
+    background: Theme.hover;
+    border-width: 1px;
+    border-color: Theme.border;
+    vlab := Text {
+        x: 8px;
+        vertical-alignment: center;
+        text: version;
+        color: Theme.text_1;
+        font-size: Theme.font_sm;
+        font-family: Theme.mono_font;
+    }
+}
+
+// 版本胶囊单元(直接量 Text 子元素;内层 Rectangle 只铺底)
+component PillCell inherits Rectangle {
+    in property <string> text;
+    in property <color> fg: Theme.text_1;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    width: lab.preferred-width + 16px;
+    height: 100%;
+    bg := Rectangle {
+        height: 20px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        border-radius: Theme.radius_pill;
+        background: Theme.hover;
+        border-width: 1px;
+        border-color: Theme.border;
+    }
+    lab := Text {
+        x: 8px;
+        vertical-alignment: center;
+        text: root.text;
+        color: root.fg;
+        font-size: Theme.font_sm;
+        font-family: Theme.mono_font;
+    }
+}
+
+// table-container + 行(hanxi:panel 底、1px 边、radius_element;行 hover、ver-pill、右钮)
+export component VersionTable inherits Rectangle {
+    in property <string> title;
+    in property <[VersionRow]> rows;
+    in property <bool> busy: false;
+    callback install(version: string);
+    callback uninstall(version: string);
+
+    preferred-height: 30px + Math.max(1, root.rows.length) * 34px + 16px;
+    min-width: 0px;
+
+    container := Rectangle {
+        width: parent.width;
+        border-radius: Theme.radius_element;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.border;
+        tbl := VerticalLayout {
+            x: 0; y: 0;
+            width: parent.width;
+            height: parent.height;
+            spacing: 0px;
+            head := Rectangle {
+                height: 30px;
+                border-radius: Theme.radius_element;
+                background: Theme.soft;
+                htxt := Text {
+                    x: 14px;
+                    vertical-alignment: center;
+                    text: root.title;
+                    color: Theme.text_2;
+                    font-size: Theme.font_xs;
+                }
+            }
+            for r[idx] in root.rows: Rectangle {
+                height: 34px;
+                background: ta2.has-hover ? Theme.hover : transparent;
+                animate background { duration: 100ms; }
+                ta2 := TouchArea {}
+                rowlay := HorizontalLayout {
+                    // 坑 #2 再现:Rectangle 直接子布局不自动铺满,显式绑
+                    x: 0; y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    spacing: Theme.gap_sm;
+                    padding-left: 14px;
+                    padding-right: 10px;
+                    PillCell {
+                        text: r.version;
+                        fg: r.is_pre ? Theme.warn : Theme.text_1;
+                    }
+                    precell := Rectangle {
+                        visible: r.is_pre;
+                        horizontal-stretch: 0;
+                        vertical-stretch: 0;
+                        width: pclab.preferred-width + 14px;
+                        height: 100%;
+                        pcinner := Rectangle {
+                            height: 18px;
+                            y: (parent.height - self.height) / 2;
+                            width: parent.width;
+                            border-radius: Theme.radius_pill;
+                            background: Theme.warn_soft;
+                        }
+                        pclab := Text {
+                            x: 7px;
+                            vertical-alignment: center;
+                            text: "预发布";
+                            color: Theme.warn;
+                            font-size: Theme.font_micro;
+                        }
+                    }
+                    tag := Text {
+                        visible: r.installed;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                        text: "已装";
+                        color: Theme.ok;
+                        font-size: Theme.font_xs;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    BaigongButton {
+                        text: r.installed ? "卸载" : "安装";
+                        tone: r.installed ? BtnTone.danger : BtnTone.primary;
+                        enabled-state: !root.busy;
+                        btn-min-w: 56px;
+                        pad-x: 10px;
+                        height: Theme.control_h_sm;
+                        vertical-stretch: 0;
+                        clicked => {
+                            if (r.installed) { root.uninstall(r.version); }
+                            else { root.install(r.version); }
+                        }
+                    }
+                }
+                sep := Rectangle {
+                    visible: idx < root.rows.length - 1;
+                    height: 1px;
+                    y: parent.height - 1px;
+                    background: Theme.border;
+                }
+            }
+            emptycell := Rectangle {
+                visible: root.rows.length == 0;
+                height: 44px;
+                etxt := Text {
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    text: "暂无版本(点刷新拉取远端)";
+                    color: Theme.text_3;
+                    font-size: Theme.font_sm;
+                }
+            }
+        }
+    }
+}
+
 export component HostedConsole inherits Rectangle {
     in property <string> module_name;
-    in property <string> status; // Lifecycle
-    in property <[VersionRow]> installed_versions;
-    in property <[VersionRow]> available_versions;
+    in property <string> status; // absent|stopped|running|external|unknown
+    in property <[VersionRow]> versions;
     in property <string> installed_version;
     in property <bool> busy: false;
     in property <float> progress: 0.0;
     in property <string> progress_desc: "";
+    in property <string> operation_message: "";
+    in property <bool> operation_failed: false;
     in property <[LogLine]> log_lines;
 
     callback install(version: string);
@@ -30,84 +196,151 @@ export component HostedConsole inherits Rectangle {
     callback stop();
     callback activate();
     callback refresh();
+    callback copy-line(line: string);
 
-    VerticalLayout {
+    // Rectangle 根的直接子布局不自动铺满(实测):显式绑 parent
+    rootvl := VerticalLayout {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
         spacing: Theme.gap_md;
         padding: Theme.gap_lg;
 
-        HorizontalLayout {
+        // ── 页头:标题行(标题 + chip + 版本徽标) ──
+        header := HorizontalLayout {
             spacing: Theme.gap_sm;
-            Text { text: root.module_name; color: Theme.text_1; font-size: Theme.font_xl; font-weight: 700; }
-            VersionBadge { version: root.installed_version; }
-            PreBadge { pre: root.installed_versions.length > 0 && root.installed_versions[0].is_pre; }
-            Rectangle { horizontal-stretch: 1; }
-            Button { text: "\u{5237}\u{65b0}"; clicked => { root.refresh(); } } // 刷新
-            Button { text: "\u{542f}\u{52a8}"; enabled: root.status != "running" && !root.busy; clicked => { root.start(); } } // 启动
-            Button { text: "\u{5524}\u{7a97}"; enabled: root.status == "running"; clicked => { root.activate(); } } // 唤窗
-            Button { text: "\u{505c}\u{6b62}"; enabled: root.status == "running" && !root.busy; clicked => { root.stop(); } } // 停止
+            title := Text {
+                text: root.module_name;
+                color: Theme.text_1;
+                font-size: Theme.font_xl;
+                font-weight: 700;
+                horizontal-stretch: 1;
+                // elide 只管渲染;布局最小宽仍=隐式,必须显式 0 才允许压缩
+                min-width: 0px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            status_chip := Rectangle {
+                horizontal-stretch: 0;
+                vertical-stretch: 0;
+                height: 22px;
+                width: schip.preferred-width + 18px;
+                border-radius: Theme.radius_pill;
+                background: root.status == "running" ? Theme.ok_soft :
+                    root.status == "external" ? Theme.info_soft :
+                    root.status == "absent" ? Theme.soft : Theme.warn_soft;
+                schip := Text {
+                    x: 9px;
+                    vertical-alignment: center;
+                    text: root.status == "running" ? "运行中" :
+                        root.status == "external" ? "外部实例" :
+                        root.status == "absent" ? "未安装" :
+                        root.status == "stopped" ? "已停止" : "未知";
+                    color: root.status == "running" ? Theme.ok :
+                        root.status == "external" ? Theme.info :
+                        root.status == "absent" ? Theme.text_2 : Theme.warn;
+                    font-size: Theme.font_xs;
+                }
+            }
+            VersionBadgeLite { version: root.installed_version; }
         }
 
-        Rectangle {
-            visible: root.busy;
-            height: 22px;
-            border-radius: Theme.radius;
-            background: Theme.surface_2;
-            fill := Rectangle {
-                border-radius: Theme.radius;
-                background: Theme.teal_soft;
-                width: parent.width * Math.max(0, Math.min(1, root.progress));
-                animate width { duration: 150ms; }
+        // ── 操作条:独立一行(窄窗塞不下 4 钮 + 标题,拆行是 hanxi 控制条同构) ──
+        toolbar := HorizontalLayout {
+            spacing: Theme.gap_sm;
+            BaigongButton {
+                text: "刷新";
+                tone: BtnTone.secondary;
+                enabled-state: !root.busy;
+                clicked => { root.refresh(); }
             }
-            Text {
+            BaigongButton {
+                text: "启动";
+                tone: BtnTone.primary;
+                enabled-state: (root.status == "stopped" || root.status == "external") && !root.busy;
+                clicked => { root.start(); }
+            }
+            BaigongButton {
+                text: "唤窗";
+                tone: BtnTone.secondary;
+                enabled-state: (root.status == "running" || root.status == "external") && !root.busy;
+                clicked => { root.activate(); }
+            }
+            BaigongButton {
+                text: "停止";
+                tone: BtnTone.secondary;
+                enabled-state: root.status == "running" && !root.busy;
+                clicked => { root.stop(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        // ── 进度(hanxi dl-bar:6px 胶囊软轨 + 主色填充) ──
+        busycell := Rectangle {
+            visible: root.busy;
+            height: 26px;
+            track := Rectangle {
+                height: 6px;
+                y: (parent.height - self.height) / 2;
+                width: parent.width - 160px;
+                border-radius: Theme.radius_pill;
+                background: Theme.hover;
+                fill := Rectangle {
+                    border-radius: Theme.radius_pill;
+                    background: Theme.teal;
+                    width: parent.width * Math.max(0, Math.min(1, root.progress));
+                    animate width { duration: 150ms; }
+                }
+            }
+            ptext := Text {
+                x: parent.width - 152px;
+                width: 152px;
+                vertical-alignment: center;
+                horizontal-alignment: right;
                 text: root.progress_desc;
                 color: Theme.text_2;
                 font-size: Theme.font_sm;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+                overflow: elide;
             }
         }
 
-        HorizontalLayout {
-            spacing: Theme.gap_md;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: Theme.gap_xs;
-                Text { text: "\u{672c}\u{5730}\u{5df2}\u{88c5}"; color: Theme.text_2; font-size: Theme.font_sm; } // 本地已装
-                for v in root.installed_versions: Rectangle {
-                    height: 30px;
-                    border-radius: Theme.radius;
-                    background: Theme.surface_1;
-                    HorizontalLayout {
-                        spacing: Theme.gap_sm;
-                        padding-left: Theme.gap_sm;
-                        padding-right: Theme.gap_sm;
-                        Text { text: v.version; color: Theme.text_1; font-size: Theme.font_sm; vertical-alignment: center; }
-                        Rectangle { horizontal-stretch: 1; }
-                        Button { text: "\u{5378}\u{8f7d}"; width: 64px; height: 24px; clicked => { root.uninstall(v.version); } } // 卸载
-                    }
+        // ── 版本表:单张(hanxi 原型) ──
+        vt := ScrollView {
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            content-height: version_content.preferred-height;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            version_content := VerticalLayout {
+                x: 0; y: 0;
+                width: vt.visible-width;
+                height: self.preferred-height;
+                spacing: root.operation_message == "" ? 0px : Theme.gap_sm;
+                Text {
+                    visible: root.operation_message != "";
+                    min-width: 0px;
+                    vertical-stretch: 0;
+                    text: root.operation_message;
+                    color: root.operation_failed ? Theme.danger : Theme.text_2;
+                    font-size: Theme.font_sm;
+                    wrap: word-wrap;
                 }
-            }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: Theme.gap_xs;
-                Text { text: "\u{53ef}\u{7528}\u{7248}\u{672c}"; color: Theme.text_2; font-size: Theme.font_sm; } // 可用版本
-                for v in root.available_versions: Rectangle {
-                    height: 30px;
-                    border-radius: Theme.radius;
-                    background: Theme.surface_1;
-                    HorizontalLayout {
-                        spacing: Theme.gap_sm;
-                        padding-left: Theme.gap_sm;
-                        padding-right: Theme.gap_sm;
-                        Text { text: v.version; color: v.is_pre ? Theme.warn : Theme.text_1; font-size: Theme.font_sm; vertical-alignment: center; }
-                        FormChip { label: "zip"; } // 形态由 AssetRule 驱动;骨架期默认 zip
-                        Rectangle { horizontal-stretch: 1; }
-                        Button { text: "\u{5b89}\u{88c5}"; width: 64px; height: 24px; clicked => { root.install(v.version); } } // 安装
-                    }
+                VersionTable {
+                    vertical-stretch: 0;
+                    height: self.preferred-height;
+                    title: "版本";
+                    rows: root.versions;
+                    busy: root.busy;
+                    install(v) => { root.install(v); }
+                    uninstall(v) => { root.uninstall(v); }
                 }
             }
         }
 
-        LogStream { lines: root.log_lines; title: "\u{8fd0}\u{884c}\u{65e5}\u{5fd7}"; } // 运行日志
+        LogStream {
+            lines: root.log_lines;
+            title: "运行日志";
+            copy-line(l) => { root.copy-line(l); }
+        }
     }
 }
