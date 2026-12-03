@@ -62,6 +62,20 @@ struct PendingRequest {
     progress: Option<(u64, u64, String)>,
 }
 
+#[derive(Default)]
+struct Requests {
+    next_id: u64,
+    pending: HashMap<String, PendingRequest>,
+    confirmation: Option<(String, String)>,
+}
+
+struct PendingRequest {
+    id: u64,
+    call: HostedCommand,
+    completion: Option<String>,
+    progress: Option<(u64, u64, String)>,
+}
+
 /// 注入目录;返回模型集合(泵直写)。模型挂进各自 global,根只留共享数据。
 pub fn seed_catalog(win: &AppWindow, core: &Core) -> UiModels {
     let entries = core.registry.catalog();
@@ -432,6 +446,28 @@ pub fn pump_once(weak: &Weak<AppWindow>, router: &Router, sub: &mut Subscriber, 
     }
     if dropped > 0 {
         tracing::debug!(dropped, "backpressure 折叠(LogStream 计数注记在波0接线)");
+    }
+}
+
+/// 红点与卡片"最新版"落位(导航条目 + 首页卡片同一判据,不分两套)。
+/// `to` 为空 = 灭灯(已追平/未装/远端故障都不该亮)。
+fn set_update_flag(win: &AppWindow, module: &str, to: &str, pre: bool) {
+    let navs = win.get_nav_items();
+    for i in 0..navs.row_count() {
+        if let Some(mut item) = navs.row_data(i).filter(|n| n.id == module) {
+            item.has_update = !to.is_empty();
+            navs.set_row_data(i, item);
+            break;
+        }
+    }
+    let cards = win.get_cards();
+    for i in 0..cards.row_count() {
+        if let Some(mut item) = cards.row_data(i).filter(|c| c.id == module) {
+            item.latest = to.into();
+            item.pre = pre;
+            cards.set_row_data(i, item);
+            break;
+        }
     }
 }
 
