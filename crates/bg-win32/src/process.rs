@@ -193,3 +193,73 @@ fn quote_arg(out: &mut String, s: &str) {
     out.push_str(&"\\".repeat(backslashes * 2));
     out.push('"');
 }
+
+/// 按进程名(小写比较)枚举存活 PID —— 探活/外部实例分档的唯一口径
+/// (hanxi airsnip/litemonitor/snipaste 同策略:OpenMutex 放行与否无实证,弃)。
+#[cfg(windows)]
+pub fn pids_by_name(exe_name: &str) -> Vec<u32> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let want = exe_name.to_lowercase();
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return out;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
+                let n = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                if n.to_lowercase() == want {
+                    out.push(entry.th32ProcessID);
+                }
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(snap);
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn pids_by_name(_exe_name: &str) -> Vec<u32> {
+    Vec::new()
+}
+
+/// 进程是否存活(自身 Job 内退出码查询的通用版)。
+#[cfg(windows)]
+pub fn is_alive(pid: u32) -> bool {
+    use std::ffi::c_void;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const PROCESS_QUERY_LIMITED: u32 = 0x1000;
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn GetExitCodeProcess(h: *mut c_void, code: *mut u32) -> i32;
+        fn CloseHandle(h: *mut c_void) -> i32;
+    }
+    const STILL_ACTIVE: u32 = 259;
+    unsafe {
+        let h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &mut code) != 0 && code == STILL_ACTIVE;
+        CloseHandle(h);
+        ok
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_alive(_pid: u32) -> bool {
+    false
+}

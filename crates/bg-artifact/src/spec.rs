@@ -97,6 +97,9 @@ pub enum Messenger {
     CopyData { message_base: u32 },
     /// 命名管道服务端(baigong 起 server 等工具连,或反向)
     NamedPipe { name: String },
+    /// 向 window_class 指定的隐藏消息窗投 WM_COMMAND(wparam=命令 ID);
+    /// airsnip/snipaste 类"模拟托盘菜单点击"协议,命令 ID 表在模块方言。
+    WinCommand,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

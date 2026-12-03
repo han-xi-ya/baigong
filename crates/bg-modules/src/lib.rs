@@ -12,6 +12,7 @@
 pub mod registry;
 pub mod trait_;
 
+pub mod airsnip;
 pub mod frpc;
 pub mod openidea;
 pub mod snipaste;

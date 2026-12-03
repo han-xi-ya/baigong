@@ -479,6 +479,260 @@ pub fn write_bmp(path: &std::path::Path, w: u32, h: u32, rgba: &[u8]) -> Result<
     })
 }
 
+/// 按窗口类名找顶层窗(EnumWindows+GetClassNameW;可选 pid 过滤)。
+/// airsnip 事实:类名 "airsnip.overlay"/"airsnip.settings";snipaste 系同机制。
+#[cfg(windows)]
+pub fn windows_by_class(class: &str, pid: Option<u32>) -> Vec<isize> {
+    use std::cell::RefCell;
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowThreadProcessId,
+    };
+
+    thread_local! {
+        static OUT: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+        static WANT: RefCell<(String, u32)> = const { RefCell::new((String::new(), 0)) };
+    }
+
+    unsafe extern "system" fn cb(hwnd: HWND, _lp: LPARAM) -> windows::core::BOOL {
+        let (want_class, want_pid) = WANT.with(|w| {
+            let g = w.borrow();
+            (g.0.clone(), g.1)
+        });
+        unsafe {
+            let mut buf = [0u16; 256];
+            let n = GetClassNameW(hwnd, &mut buf).max(0) as usize;
+            let got = String::from_utf16_lossy(&buf[..n.min(255)]);
+            if got == want_class {
+                if want_pid != 0 {
+                    let mut wpid = 0u32;
+                    GetWindowThreadProcessId(hwnd, Some(&mut wpid));
+                    if wpid != want_pid {
+                        return true.into();
+                    }
+                }
+                OUT.with(|o| o.borrow_mut().push(hwnd.0 as isize));
+            }
+        }
+        true.into()
+    }
+
+    OUT.with(|o| o.borrow_mut().clear());
+    WANT.with(|w| *w.borrow_mut() = (class.to_string(), pid.unwrap_or(0)));
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(0));
+    }
+    OUT.with(|o| o.borrow().clone())
+}
+
+#[cfg(not(windows))]
+pub fn windows_by_class(_class: &str, _pid: Option<u32>) -> Vec<isize> {
+    Vec::new()
+}
+
+/// 窗口属主 pid(枚举结果反查用;失败 0)。
+#[cfg(windows)]
+pub fn window_pid(hwnd: isize) -> u32 {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(HWND(hwnd as *mut core::ffi::c_void), Some(&mut pid));
+    }
+    pid
+}
+
+#[cfg(not(windows))]
+pub fn window_pid(_hwnd: isize) -> u32 {
+    0
+}
+
+/// 轮询等待某类名窗口出现(pid 限定;超时毫秒)。ready 判定(overlay 出现=可唤)。
+#[cfg(windows)]
+pub fn wait_for_class(class: &str, pid: u32, timeout_ms: u32) -> Option<isize> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64);
+    loop {
+        if let Some(h) = windows_by_class(class, Some(pid)).into_iter().next() {
+            return Some(h);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(80));
+    }
+}
+
+#[cfg(not(windows))]
+pub fn wait_for_class(_class: &str, _pid: u32, _timeout_ms: u32) -> Option<isize> {
+    None
+}
+
+/// 优雅关闭:PostMessage(WM_CLOSE)。airsnip 上游托盘「退出」逐字同招。
+#[cfg(windows)]
+pub fn post_close(hwnd: isize) -> Result<()> {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+
+    unsafe {
+        PostMessageW(
+            Some(HWND(hwnd as *mut core::ffi::c_void)),
+            WM_CLOSE,
+            WPARAM(0),
+            LPARAM(0),
+        )
+        .map_err(|e| Error::Win32 {
+            api: "PostMessageW(WM_CLOSE)",
+            code: e.code().0 as u32,
+        })
+    }
+}
+
+#[cfg(not(windows))]
+pub fn post_close(_hwnd: isize) -> Result<()> {
+    Err(Error::NotWired {
+        api: "PostMessageW(WM_CLOSE)",
+    })
+}
+
+/// 强制显示+前台(SW_SHOW 变体;overlay 藏而未杀时用)。
+#[cfg(windows)]
+pub fn show_and_foreground(hwnd: isize) -> Result<()> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_SHOW};
+    let h = HWND(hwnd as *mut core::ffi::c_void);
+    unsafe {
+        let _ = ShowWindow(h, SW_SHOW);
+        let _ = SetForegroundWindow(h);
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn show_and_foreground(_hwnd: isize) -> Result<()> {
+    Err(Error::NotWired {
+        api: "SetForegroundWindow",
+    })
+}
+
+/// 是否可见(IsWindowVisible;overlay 常态隐藏,唤=trigger 不是 show)。
+#[cfg(windows)]
+pub fn is_visible(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    unsafe { IsWindowVisible(HWND(hwnd as *mut core::ffi::c_void)).as_bool() }
+}
+
+#[cfg(not(windows))]
+pub fn is_visible(_hwnd: isize) -> bool {
+    false
+}
+
+/// 向目标 pid 的消息窗(类名 `class`)投 WM_COMMAND(id)——airsnip/snipaste 类
+/// 托盘命令的同一入口。等窗在场最多 ready_wait_ms(冷启动 spawn≠窗已注册)。
+/// 纪律:返回 true 只证明入队(UIPI 可丢),送达判据必须复探外部事实。
+#[cfg(windows)]
+pub fn post_command(class: &str, pid: u32, cmd_id: u32, ready_wait_ms: u32) -> bool {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_COMMAND};
+
+    let Some(hwnd) = wait_for_class(class, pid, ready_wait_ms) else {
+        return false;
+    };
+    unsafe {
+        PostMessageW(
+            Some(HWND(hwnd as *mut core::ffi::c_void)),
+            WM_COMMAND,
+            WPARAM(cmd_id as usize),
+            LPARAM(0),
+        )
+        .is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn post_command(_class: &str, _pid: u32, _cmd_id: u32, _ready_wait_ms: u32) -> bool {
+    false
+}
+
+/// 优雅关闭某 pid 的消息窗:等窗在场,投 WM_CLOSE(pid==0 绝不投——外部实例纪律)。
+#[cfg(windows)]
+pub fn graceful_close_by_class(class: &str, pid: u32, ready_wait_ms: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+
+    let Some(hwnd) = wait_for_class(class, pid, ready_wait_ms) else {
+        return false;
+    };
+    unsafe {
+        PostMessageW(
+            Some(HWND(hwnd as *mut core::ffi::c_void)),
+            WM_CLOSE,
+            WPARAM(0),
+            LPARAM(0),
+        )
+        .is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn graceful_close_by_class(_class: &str, _pid: u32, _ready_wait_ms: u32) -> bool {
+    false
+}
+
+/// 置前该 pid 的可聚焦顶层窗:找有标题可见窗 → IsIconic 恢复 → SwitchToThisWindow
+/// (绕前台锁的借权路径,hanxi winfocus 同法)。
+#[cfg(windows)]
+pub fn focus_for_pid(pid: u32) -> bool {
+    use std::cell::Cell;
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        ShowWindow, SwitchToThisWindow, SW_RESTORE,
+    };
+
+    thread_local! {
+        static HIT: Cell<isize> = const { Cell::new(0) };
+        static WANT_PID: Cell<u32> = const { Cell::new(0) };
+    }
+
+    unsafe extern "system" fn cb(hwnd: HWND, _lp: LPARAM) -> windows::core::BOOL {
+        let want = WANT_PID.with(|w| w.get());
+        unsafe {
+            let mut wpid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut wpid));
+            if wpid != want || !IsWindowVisible(hwnd).as_bool() || GetWindowTextLengthW(hwnd) <= 0 {
+                return true.into();
+            }
+        }
+        HIT.with(|h| h.set(hwnd.0 as isize));
+        false.into() // 命中即停
+    }
+
+    HIT.with(|h| h.set(0));
+    WANT_PID.with(|w| w.set(pid));
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(0));
+        let h = HIT.with(|x| x.get());
+        if h == 0 {
+            return false;
+        }
+        let hw = HWND(h as *mut core::ffi::c_void);
+        if IsIconic(hw).as_bool() {
+            let _ = ShowWindow(hw, SW_RESTORE);
+        }
+        SwitchToThisWindow(hw, true);
+    }
+    true
+}
+
+#[cfg(not(windows))]
+pub fn focus_for_pid(_pid: u32) -> bool {
+    false
+}
+
 /// WM_COPYDATA 发送(lpCopyData 为 UTF-16 载荷;协议结构见 bg-process::msghost)。
 pub fn send_copydata(_hwnd: isize, _msg_id: usize, _payload_utf16: &str) -> Result<bool> {
     Err(Error::NotWired {

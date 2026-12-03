@@ -20,7 +20,7 @@
 | 1 | spike S1-S5;workspace 落盘;bg-kernel(product/数据根/tracing) | 5 份 spike 报告进 docs/refactor/spike/ | 各 spike 有 PASS/FAIL+数据 |
 | 2 | bg-win32(托盘/JobObject/CreateProcess/提权)+ bg-process Guard | 能起/杀/唤任意本机 exe | S4 复测通过;孤儿=0 |
 | 3 | bg-artifact(Fetch/Tree/UnpackZip/journal)+ GitHub Spec 源 | snipaste 下载→校验→落位→启动→退出全链 | Go 版 fixture 测试全绿平移;断网/坏摘要/半包路径有用例 |
-| 4 | bg-rpc + ui 骨架(theme.slint/NavRail/HostedConsole v1)+ updatewatch | 能看的窗口,能亮的红点 | M1 过线;RSS≤60MB 实测 |
+| 4 | bg-rpc + ui 骨架(theme.slint/NavRail/HostedConsole v1)+ updatewatch;**偿 UI 债 U1/U2**(ARCHITECTURE §4.1:AppWindow 改路由分页、命令总线按意图分专线) | 能看的窗口,能亮的红点;新增一页不碰根组件属性表 | M1 过线;RSS≤60MB 实测 |
 
 **波 0 期间 hanxi 侧动作**:冻结新功能只做维护;把 35 个托管模块的 spec 所需事实(仓库/资产名/锚点/信使)从 Go 源码抽成 `spec-draft.md`(AI 并行扫库产出,机械劳动)。
 
@@ -58,6 +58,8 @@
 - hanxi 冻结声明 + 双根并行 4 周观察期 → M5
 
 ## 并行与文件所有权(继承 hanxi 协作规范)
+
+- **模块集成顺序与取舍:每工具开工前先向机主报选项(保/瘦/砍 + 工作量预估),机主拍板后才动手;助手不得自选下一个集成对象(2026-12-03 定)**
 
 - 波内"托管批"天然可派 3-4 个 AI 子代理(每代理 ≤5 模块,`crates/bg-modules/src/<id>/` 为独占目录;spec-draft.md 只读)
 - 引擎层(bg-artifact/process/win32)永远主会话串行;集成测试与 xtask 生成物归主会话
