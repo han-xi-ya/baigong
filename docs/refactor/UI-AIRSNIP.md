@@ -24,7 +24,7 @@ hanxi 的实现印证这个分工：
 | G3 | **浏览器打开 GitHub 仓库** | `repo.url()` + `OpenRepository()`，平台层有 `OpenURL`（`airsnip.ts:218-223`） | **没有**。`bg_win32::shell::open_path` 只接 `&Path`，无法开 URL；spec 里也没有仓库地址字段（只有 owner/name，未成"可点开的链接"） |
 | G4 | **版本管理** | 独立页签：已装卡（当前高亮 + 使用中/运行中/本地导入/官方下载 徽标 + 设为使用/打开位置/卸载）+ 远程六列表（版本/状态点/大小/发布/上游资产/操作，含下载进度与失败重试）+ 导入本地 + 刷新远程（`ManagedVersionPanel.vue:160-357`） | 只有一张扁平表（版本 + 安装/卸载），**没有**"设为使用"、没有大小/发布时间/资产矩阵、没有下载进度落在行内、没有导入入口 |
 | G5 | **启停** | 主钮启动、危险区"退出"恒末位且按状态禁用/改文案（外部实例时提示"请在 AirSnip 托盘退出"） | 四个按钮平铺同权重，**外部实例时"退出"语义没交代**（百工的 stop 对外部实例只摘分档不杀，用户看不到这条差别） |
-| G6 | （你没提但同源）**随我退出** | `followOnExit` 开关，默认关，并给判断依据："AirSnip 常驻托盘待机仅 1 MB 量级，一般无需开启"（`airsnip.ts:191-206`） | **不可配置且行为相反**：百工退出时 `kill_all_guards` 无条件终结自有实例（`bootstrap.rs` kill_all_guards），等于强制"随关" |
+| G6 | ~~随我退出~~ **已裁决不做**（机主 2026-12-04） | hanxi 有 `followOnExit` 开关，默认关，理由"AirSnip 待机仅 1MB 量级"（`airsnip.ts:191-206`） | 百工退出时 `kill_all_guards` 无条件终结自有实例（`bootstrap.rs`）。**不做开关 = 保持现状**：百工退出即结束它自己起的实例，行为单一、无残留、无需新增配置面与状态存储 |
 | G7 | （同上）**受控自更新** | 每次托管启动前把 config.toml 的 `auto_check_update` 压成 false，且注释钉明"唯一被 Hanxi 写入的键"（`module.go:16`、`service.go:378`） | **没有**。MODULES.md 把"受控自更新"列为 airsnip 保留项（`:32`），页面与后端都没兑现 |
 
 ### B. 结构性缺陷（与能力无关，但同样让人难受）
@@ -56,7 +56,8 @@ hanxi 的实现印证这个分工：
 │  [ ⏻ 退出 ]                  ← 危险区，恒末位            │
 │  ── 辅助 ──────────────────────────────────────────────  │
 │  [ 📂 打开配置目录]  [＋ 创建桌面快捷方式]  [🌐 GitHub 仓库]│ ← 你点名的三项
-│  随我退出 [开关]（关=百工退出不影响该工具；待机仅 1MB 量级）│
+│  ── 版本 ──────────────────────────────────────────────  │
+│  状态：运行中 · v1.1.1 · 已运行 3 分 12 秒（详见版本页签） │
 ├── 版本管理页签 ─────────────────────────────────────────┤
 │  已安装 1 个版本 · 远程 15 个      [⇥ 导入本地] [↻ 刷新远程]│
 │  ┌ v1.1.1 [使用中][官方下载]  [打开位置] [卸载] ┐          │ 已装卡(当前高亮)
@@ -80,8 +81,8 @@ hanxi 的实现印证这个分工：
 |---|---|---|---|
 | 打开**工具**配置目录 | 只有打开百工数据根 | Spec 增 `config_dir`（或消费已有 `DataRelocate.native_dir`）+ `Command::OpenModuleConfigDir` | hanxi `OpenConfigDir` |
 | 创建桌面快捷方式 | 无 | bg-win32 新增 `shortcut::create(name, target, workdir)`（IShellLinkW + .lnk 落盘，同名覆盖，返回真实路径） | hanxi `platform/windows/platform.go:65` |
-| 浏览器打开仓库 | `shell::open_path` 只接 Path | 增 `shell::open_url(&str)`；Spec 增 `repo_url`（或由 owner/name 组装） | hanxi `OpenURL/OpenRepository` |
-| 随我退出（可配） | 强制杀自有实例 | 每模块 `follow_on_exit` 开关（默认**关**，照 hanxi），退出编排按开关决定是否 kill | hanxi `followOnExit` |
+| 浏览器打开仓库 / Release 页 | `shell::open_path` 只接 Path | 增 `shell::open_url(&str)`；Spec 增 `repo_url`（或由 owner/name 组装），版本行另给"打开该 Release 页" | hanxi `OpenURL/OpenRepository` |
+| ~~随我退出~~ | — | **已裁决不做**（保持"百工退出即结束自己起的实例"） | 见 G6 |
 | 受控自更新 | 无 | 启动前把工具配置的 `auto_check_update` 压 false，**只写这一个键**并记入 spec | hanxi `module.go:16` |
 | 动作送达判据 | 判据类名已有，无消费 | 投递 → `wait_for_class(proof, 3s)`；无判据动作如实标注 | hanxi `instance.go:206-234` |
 | 状态档与降级 | 4 档 + 谎报 absent | 补 starting/failed/quitting + "状态暂不可确认" | hanxi `ManagedControlBar.vue:56-64,105-108` |
@@ -95,8 +96,8 @@ hanxi 的实现印证这个分工：
 |---|---|---|---|---|
 | T1 | Spec 能力声明：`ToolAction` / `has_main_window` / `has_stdout_log` / `config_dir` / `repo_url` / `shortcut_name` | `bg-artifact/spec.rs` + 三份模块 spec | 能力从 spec 单源可读；无主窗不显示唤窗；无日志面不渲染日志区 | 小 |
 | T2 | bg-win32 三个原语：`open_url`、`shortcut::create`、`open_dir`（工具配置目录语义） | `bg-win32/{shell,shortcut}.rs` | 各自失败如实报错；快捷方式同名覆盖并返回落盘路径；**不得谎报成功** | 中 |
-| T3 | 辅助卡四件套（配置目录/快捷方式/仓库/随关开关） | `hosted-console.slint`、`pump.rs`、`bootstrap.rs`、`settings.rs` | 四个入口全部有真实行为与反馈；随关状态落盘并在退出编排生效 | 中 |
-| T4 | 退出编排改为按 `follow_on_exit` 决定杀不杀 | `bootstrap.rs` kill_all_guards、`shutdown.rs` | 默认关时百工退出**不**结束工具；开启时一并退出且无孤儿 | 小 |
+| T3 | 辅助卡三件套（配置目录/快捷方式/仓库；**随关已裁撤不做**） | `hosted-console.slint`、`pump.rs`、`bootstrap.rs` | 三个入口全部有真实行为与反馈；失败如实报错 | 小-中 |
+| ~~T4~~ | ~~退出编排按 follow_on_exit 决定杀不杀~~ | — | **已裁撤**（机主 2026-12-04：不需要随该软件退出）；保持现有"退出即终结自有实例" | — |
 | T5 | 受控自更新：启动前压 `auto_check_update=false`（单键） | `bg-artifact` 或方言层 | 只写声明的那一个键；写失败如实报告不静默 | 中 |
 | T6 | 方言动作接通 + 送达判据（含贴图"无法确认送达"话术） | `bootstrap.rs`、`envelope.rs`、`pump.rs` | 截图以 overlay 出现为成功；3s 未出现报未响应；无判据动作不假装成功 | 中 |
 | T7 | 控制台壳改造：状态头四件套 + 主钮/动作槽/危险区/辅助 + 两页签 | `hosted-console.slint`、`state.slint`、新 `tab-strip.slint` | 结构对所有托管模块一致；差异只来自 spec；窄窗不破版 | 中偏大 |
@@ -118,7 +119,7 @@ hanxi 的实现印证这个分工：
 | **D21** | 截图要不要托盘直达 | **要**，且只给 shot/launch | hanxi 刻意不给 pin（无判据）与退出（属上游托盘），`module.go:101-113` |
 | **D22** | 按钮图标 | **先文字** | 避开 hanxi #136"图标名册不同步→静默回退" |
 | **D23** | AirSnip 要不要日志区 | **不要** | 它无 stdout 面（G8） |
-| **D24** | 「随我退出」默认值 | **默认关**（照 hanxi），并保留它那句话说服力 | hanxi 依据：AirSnip 待机仅 1MB 量级，一般无需 |
+| **D24** | 「随我退出」 | **已裁决：不做**（2026-12-04 机主） | 后果如实记录：百工退出会结束它自己启动的实例（JobObject kill-on-close），无开关、无残留 |
 | **D25** | 受控自更新（压 auto_check_update）本轮做否 | **做**（T5） | MODULES.md 已把它列为 airsnip 保留项，不做就是空头承诺 |
 | **D26** | 快捷方式指向"当前使用版本"还是"版本目录固定名" | **当前使用版本**（照 hanxi），文案如实提示仍弹 UAC | AirSnip 有 requireAdministrator 怪癖 |
 
