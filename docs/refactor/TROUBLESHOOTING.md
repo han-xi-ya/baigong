@@ -169,3 +169,27 @@
 3. 账本回灌前对账剔账:`radar::restore` 丢弃"已卸载"与"已追平"的条目并回写文件,幽灵不跨重启存活。
 **验证**:`ui_navigation`(亮/灭/失败保持三态)、`radar_ledger`(回灌剔账 + 落账)、真机冒烟(假红点 → 真扫描 → 灭灯 → 二次回灌不亮)。
 **纪律**:任何"点亮"类状态都必须有对应的"熄灭"路径,并写清权威源;只有加没有减的状态机早晚变幽灵。
+
+## #19 · 下载镜像前缀 ≠ API 镜像前缀(混用拼出废 URL)
+
+**症状**:frpc 安装必失败,错误里 URL 长这样:`https://ghproxy.net/https://api.github.com/github.com/fatedier/frp/releases/download/v0.72.0/...` —— 域名段被套了两层,任何代理都不可能命中。
+**根因**:`API_BASES`(列表用,形如 `https://ghproxy.net/https://api.github.com`)被复用到**资产下载**上,又对下载直链做了 `trim_start_matches("https://")` 拼接。列表是"换 API 域名",下载是"在原直链前面加代理",两者语义不同。
+**修法**:`crates/bg-artifact/src/fetch.rs` 拆出 `ASSET_MIRRORS`(纯前缀表),`asset_urls()` 只做 `format!("{mirror}{browser_url}")`;`API_BASES` 只服务列表抓取。判据见 `mirror_candidates_keep_direct_first`(断言候选里不含 `api.github.com` 且原始路径完整保留)。
+**纪律**:凡是"镜像/代理"类候选 URL,先分清它代理的是 API 还是文件直链;两套前缀表不得共用,新增用例必须断言 URL 形状而不只是断言"有镜像"。
+
+## #20 · 总超时套在下载上 = 大包必死
+
+**症状**:列表抓取正常、下载 10MB 资产时四路候选(直连 + 三镜像)全部 `Network Error: timed out reading response`,耗时恰好卡在 12s 上下。
+**根因**:`get_agent()` 用 ureq 的 `.timeout(12s)` —— 那是**整请求总时长**上限,对 API 列表合适,对下载等于"12 秒内必须下完 10MB"。本机链路走代理时根本做不到,于是每次都失败,还伪装成"上游/镜像都挂了"。
+**修法**:下载走独立 `download_agent()`:只设 `timeout_connect(12s)` + `timeout_read(120s)`(**单次读空闲**上限,不是总时长),链路只要还在动就继续。列表仍用 12s 总超时的 `get_agent()`。
+**纪律**:超时必须分清"连接/读空闲/总时长"三种语义;给下载类调用设总时长上限前,先算一遍目标体积÷最低可接受速率。判据由真机全链冒烟提供(`装 frpc 0.72.0 → 摘要落位 → 卸载`),离线测试覆盖不了网络形状。
+
+## #21 · 自绘托盘不保活事件循环:关窗隐藏 = 进程退出
+
+**症状**:代码里 `on_close_requested` 明明被调用(埋点证实)、也返回了 `HideWindow`,但 7ms 后进程照常退出,且退出编排照跑(说明是循环自己结束,不是崩溃)。
+**根因**:Slint 的事件循环默认"最后一个窗口关闭即退出";能保活循环的是 **Slint 自己的 `SystemTrayIcon`**。百工的托盘走 `bg_win32::tray`(裸 `Shell_NotifyIcon` + 消息窗),对 Slint 不可见 → 窗口一隐藏,循环判定"没东西了"就收摊。
+**修法**(`crates/bg-app/src/main.rs`):
+1. 用 `slint::run_event_loop_until_quit()` 取代 `win.run()`(它把 quit-on-last-window-closed 关掉);
+2. 裸循环不再自带显示,必须显式 `win.show()?`(漏了就是"启动即不可见",实测踩过一次);
+3. **降级路径必须同步改**:托盘挂不上时显式注册"关窗 → quit_event_loop",否则没有恢复入口的程序会永久隐身。
+**纪律**:凡"隐藏主窗继续后台跑"的语义,要同时确认三件事——谁保活循环、谁负责显示、没有托盘时怎么退出。只改其一必留后门或死锁。

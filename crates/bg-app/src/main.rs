@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use bg_app::{bootstrap, pump, radar, shutdown, traylink, Core};
 use bg_rpc::Router;
-use slint::{ComponentHandle, Weak};
+use slint::{CloseRequestResponse, ComponentHandle, Weak};
 use ui_lib::AppWindow;
 
 fn main() -> Result<()> {
@@ -55,6 +55,15 @@ fn main() -> Result<()> {
         Ok(t) => Some(t),
         Err(e) => {
             tracing::error!(%e, "托盘启动失败 —— 降级:无托盘,关窗即退出");
+            // 降级必须显式改回"关窗=退出":循环用 until_quit 不会自己结束,
+            // 没有托盘就没有恢复/退出入口,否则程序会永久隐身。
+            let weak = win.as_weak();
+            win.window().on_close_requested(move || {
+                if weak.upgrade().is_some() {
+                    let _ = slint::quit_event_loop();
+                }
+                CloseRequestResponse::KeepWindowShown
+            });
             None
         }
     };
@@ -87,7 +96,13 @@ fn main() -> Result<()> {
         }
     });
 
-    win.run()?;
+    // 事件循环:托盘由 bg-win32 的 Shell_NotifyIcon 挂(不是 Slint SystemTrayIcon),
+    // 因此窗口隐藏后没有任何东西保活 —— 必须用 until_quit 变体,
+    // 否则"关窗=藏进托盘"会变成"关窗=进程退出"(阶段 4 真机 WM_CLOSE 验出)。
+    // 真退出只有两条路:托盘菜单「退出」→ quit_event_loop,或退出编排。
+    // 注:原 `win.run()` 自带显示;换成裸循环后必须自己 show。
+    win.show()?;
+    slint::run_event_loop_until_quit()?;
 
     // 8. 退出编排:kill_tree 全托管 → journal 收尾 → 托盘收线程(_tray drop)
     //    runtime 随 core drop 关停;单实例锁随 boot drop 释放

@@ -37,6 +37,8 @@ pub struct Asset {
 
 const CACHE_TTL: Duration = Duration::from_secs(600); // 10min(hanxi 同值,防匿名限流)
 const HTTP_TIMEOUT_SECS: u64 = 12;
+/// 下载的单次读空闲上限(不是总时长):链路仍在动就继续,卡死 120s 才判失败。
+const DOWNLOAD_READ_IDLE_SECS: u64 = 120;
 
 /// GitHub API 候选前缀:直连优先,镜像逐个回退(hanxi airsnip/markeron 同组)。
 const API_BASES: &[&str] = &[
@@ -44,6 +46,15 @@ const API_BASES: &[&str] = &[
     "https://ghfast.top/https://api.github.com",
     "https://gh-proxy.com/https://api.github.com",
     "https://ghproxy.net/https://api.github.com",
+];
+
+/// 资产下载镜像前缀。**与 API_BASES 是两套语义**:
+/// 列表走 API 域名替换;下载直链只能在原 URL 前面加代理前缀。
+/// 混用会拼出 `ghproxy.net/https://api.github.com/github.com/...` 这种废 URL(实测踩过)。
+const ASSET_MIRRORS: &[&str] = &[
+    "https://ghfast.top/",
+    "https://gh-proxy.com/",
+    "https://ghproxy.net/",
 ];
 
 type ListCache = std::collections::HashMap<String, (Instant, Vec<Release>)>;
@@ -311,14 +322,11 @@ fn hrefs(page: &str) -> Vec<String> {
     out
 }
 
-/// 资产下载 URL 候选:直连 → 镜像前缀替换(hanxi assetMirrors 同构)。
+/// 资产下载 URL 候选:直连 → 代理前缀逐个回退(hanxi assetMirrors 同构)。
 fn asset_urls(browser_url: &str) -> Vec<String> {
     let mut out = vec![browser_url.to_string()];
-    for mirror in &API_BASES[1..] {
-        out.push(format!(
-            "{mirror}/{}",
-            browser_url.trim_start_matches("https://")
-        ));
+    for mirror in ASSET_MIRRORS {
+        out.push(format!("{mirror}{browser_url}"));
     }
     out
 }
@@ -365,7 +373,7 @@ fn try_download(
     dest: &Path,
     on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<()> {
-    let resp = get_agent().get(url).call().map_err(net_err(url))?;
+    let resp = download_agent().get(url).call().map_err(net_err(url))?;
     let total = resp
         .header("content-length")
         .and_then(|v| v.parse::<u64>().ok())
@@ -478,6 +486,20 @@ fn get_agent() -> &'static ureq::Agent {
     &AGENT
 }
 
+/// 下载专用 agent:**不能用总超时**。`get_agent()` 的 12s 是给 API/列表用的;
+/// 套到 10MB 资产上会把每次下载都掐死(实测 frp_0.72.0_windows_amd64.zip 四路全 timeout)。
+/// 这里只限"连接超时 + 单次读空闲超时":链路活着就一直下,卡住才断。
+fn download_agent() -> &'static ureq::Agent {
+    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .timeout_read(Duration::from_secs(DOWNLOAD_READ_IDLE_SECS))
+            .user_agent(concat!("baigong/", env!("CARGO_PKG_VERSION")))
+            .build()
+    });
+    &AGENT
+}
+
 fn get_bytes(url: &str) -> std::result::Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     get_agent()
@@ -559,10 +581,21 @@ mod tests {
         assert_eq!(list[1].version, "2.9.2-beta");
     }
 
+    /// 下载候选必须是"原直链 + 代理前缀",绝不能把 API 域名拼进下载 URL。
     #[test]
     fn mirror_candidates_keep_direct_first() {
         let u = asset_urls("https://github.com/o/r/releases/download/v1/a.zip");
-        assert!(u[0].starts_with("https://github.com"));
+        assert_eq!(u[0], "https://github.com/o/r/releases/download/v1/a.zip");
         assert!(u.len() >= 2 && u[1].contains("ghfast.top"));
+        for candidate in &u {
+            assert!(
+                !candidate.contains("api.github.com"),
+                "下载 URL 混进了 API 域名:{candidate}"
+            );
+            assert!(
+                candidate.contains("github.com/o/r/releases/download/v1/a.zip"),
+                "原始路径被改写:{candidate}"
+            );
+        }
     }
 }

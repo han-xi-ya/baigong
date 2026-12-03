@@ -25,13 +25,16 @@ pub fn attach(win: &AppWindow) -> anyhow::Result<(Tray, Receiver<TrayEvent>)> {
     .map_err(|e| anyhow::anyhow!("托盘: {e}"))?;
     tracing::info!("tray attached (message-only 窗 + Shell_NotifyIcon)");
 
-    // X 关窗 → 藏进托盘(事件循环继续;真退出走菜单「退出」)
+    // X 关窗 → 藏进托盘(事件循环继续;真退出走菜单「退出」)。
+    // 用 Slint 官方语义 `HideWindow`:它负责"隐藏 + 循环继续"。
+    // 旧写法在回调里手动 hide() 再返回 KeepWindowShown,实测关窗仍把进程带走
+    // 且跳过退出编排(阶段 4 真机 WM_CLOSE 验出)。
     let weak: Weak<AppWindow> = win.as_weak();
     win.window().on_close_requested(move || {
-        if let Some(w) = weak.upgrade() {
-            let _ = w.window().hide();
+        if weak.upgrade().is_none() {
+            return CloseRequestResponse::KeepWindowShown;
         }
-        CloseRequestResponse::KeepWindowShown
+        CloseRequestResponse::HideWindow
     });
     Ok((h, rx))
 }
