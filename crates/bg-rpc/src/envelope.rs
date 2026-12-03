@@ -1,0 +1,125 @@
+//! 消息面单源:Command/Event/HostedCommand。
+//! 骨架期只立"通用三件套 + 平台命令",方言命令经 Command::Module 路由到模块。
+
+use serde::{Deserialize, Serialize};
+
+/// UI → core。返回走 [`Reply`](经 Event::Reply 异步投递,见 bg-app dispatch)。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Command {
+    // ── 平台级 ────────────────────────────────
+    /// 模块目录(首页/导航/搜索数据源)
+    Catalog,
+    /// 全局搜索(navigator + 历史合并,§2)
+    Search {
+        query: String,
+        limit: u32,
+    },
+    /// 更新雷达手动刷新
+    CheckAllUpdates,
+    /// 深浅色/跟随系统持久化
+    SetTheme {
+        mode: ThemeMode,
+    },
+    /// 退出编排(托盘退出/关窗行为分流)
+    Quit {
+        force: bool,
+    },
+    /// 打开数据目录(坑#0:迁移失败面板的一键出口)
+    OpenDataDir,
+
+    // ── 托管三件套:35 模块共用(module 为路由键) ──
+    Hosted {
+        module: String,
+        call: HostedCommand,
+    },
+
+    // ── 方言:每模块超限才新增,路由到 Module::rpc ──
+    Module {
+        module: String,
+        method: String,
+        args: serde_json::Value,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeMode {
+    Light,
+    Dark,
+    System,
+}
+
+/// 托管模块通用操作面(对应 hanxi 每模块重复的 20+ 方法,收敛为 7)。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum HostedCommand {
+    /// 已装版本 + 可用版本合并视图(HostedConsole 数据)
+    Overview,
+    ListRemote,
+    Install {
+        version: Option<String>,
+    },
+    Uninstall {
+        version: String,
+    },
+    Start,
+    Stop,
+    Activate,
+}
+
+/// core → UI 事件(载荷 struct;mpsc broadcast,§2)。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Event {
+    /// 命令回执(channel = 命令类别,UI 按订阅面分发)
+    Reply { channel: String, json: String },
+    /// 实例状态变化(徽标/按钮态)
+    Instance {
+        module: String,
+        state: serde_json::Value,
+    },
+    /// 下载/解包进度(LogStream/ProgressButton 数据)
+    Progress {
+        task: String,
+        module: String,
+        done: u64,
+        total: u64,
+        desc: String,
+    },
+    /// 日志流一行(frpc/托管 stdout;经 flow 批处理)
+    LogLine {
+        module: String,
+        level: u8,
+        line: String,
+    },
+    /// 更新雷达结果
+    UpdateFound {
+        module: String,
+        from: String,
+        to: String,
+        pre: bool,
+    },
+    /// 模块自定义事件(方言页订阅)
+    Module {
+        module: String,
+        name: String,
+        payload: serde_json::Value,
+    },
+    /// 全局 toast/错误通道(迁移失败面板级报错的载体)
+    Notice { level: u8, text: String },
+}
+
+/// 命令回执:同步返回体(区别于 Event 流)。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Reply(pub serde_json::Value);
+
+impl Reply {
+    pub fn ok<T: Serialize>(v: &T) -> Self {
+        Reply(serde_json::to_value(v).unwrap_or(serde_json::Value::Null))
+    }
+
+    pub fn err(msg: impl std::fmt::Display) -> Self {
+        Reply(serde_json::json!({ "error": msg.to_string() }))
+    }
+
+    pub fn is_err(&self) -> bool {
+        self.0.get("error").is_some()
+    }
+}

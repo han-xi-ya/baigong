@@ -1,0 +1,14 @@
+[package]
+name = "bg-process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ProcessGuard:JobObject 启停/探活/唤窗 + 信使协议(对应 hanxi instance.Engine)"
+
+[dependencies]
+bg-kernel = { workspace = true }
+bg-win32 = { workspace = true }
+bg-artifact = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }

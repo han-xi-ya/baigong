@@ -1,0 +1,13 @@
+[package]
+name = "bg-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "产品身份、数据根解析、jsonstore、日志 —— 一切下层公共设施"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

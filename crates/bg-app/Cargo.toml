@@ -1,0 +1,25 @@
+[package]
+name = "bg-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "装配根:启动序列、事件泵、退出编排、迁移向导占位"
+
+[[bin]]
+# 产品身份:baigong.exe(bg_kernel::PRODUCT.exe 单源对应)
+name = "baigong"
+path = "src/main.rs"
+
+[dependencies]
+bg-kernel = { workspace = true }
+bg-win32 = { workspace = true }
+bg-artifact = { workspace = true }
+bg-rpc = { workspace = true }
+bg-modules = { workspace = true }
+ui-lib = { workspace = true }
+slint = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }

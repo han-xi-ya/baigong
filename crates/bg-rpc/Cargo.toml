@@ -1,0 +1,11 @@
+[package]
+name = "bg-rpc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Slint↔core:Command/Event 枚举路由 + 流控(932 方法面收敛到 ~180,108 事件到 ~60)"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }

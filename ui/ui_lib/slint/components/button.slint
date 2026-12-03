@@ -1,0 +1,37 @@
+// ProgressButton:安装/下载按钮的进度态(替代 hanxi 前端 spinner 模式)。
+import { Theme } from "../theme.slint";
+
+export component ProgressButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> busy: false;
+    in property <float> progress: 0.0; // 0..1;busy 且未给进度时显底条
+    in property <bool> danger: false;
+    signal clicked();
+
+    height: 28px;
+    min-width: 72px;
+    border-radius: Theme.radius;
+
+    fillbg := Rectangle {
+        border-radius: Theme.radius;
+        background: root.busy ? Theme.surface_3 : (root.danger ? Theme.danger : Theme.teal);
+    }
+    fillbar := Rectangle {
+        visible: root.busy;
+        border-radius: Theme.radius;
+        background: Theme.teal_soft;
+        width: parent.width * Math.min(1, Math.max(0, root.progress));
+        animate width 200ms;
+    }
+    touch := TouchArea {
+        enabled: !root.busy;
+        clicked => { root.clicked(); }
+    }
+    Text {
+        text: root.label;
+        color: Theme.text_1;
+        font-size: Theme.font_sm;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}

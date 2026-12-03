@@ -1,0 +1,47 @@
+// SearchPalette:软搜索(navigator+历史合并的入口,§2)。
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export struct SearchHit {
+    id: string,
+    name: string,
+    desc: string,
+    kind: string,
+}
+
+export component SearchPalette inherits Rectangle {
+    in property <[SearchHit]> hits;
+    in-out property <string> query;
+    callback submit(id: string);
+    callback closed();
+
+    background: Theme.surface_1;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    preferred-height: vl.preferred-height;
+
+    vl := VerticalLayout {
+        spacing: Theme.gap_xs;
+        padding: Theme.gap_sm;
+        edit := LineEdit {
+            placeholder-text: "\u{641c}\u{7d22}\u{6a21}\u{5757} / \u{64cd}\u{4f5c}\u{2026}"; // 搜索模块 / 操作…
+            text <=> root.query;
+            accepted => { if (root.hits.length > 0) { root.submit(root.hits[0].id); } }
+        }
+        for h in root.hits: Rectangle {
+            height: 30px;
+            border-radius: Theme.radius;
+            background: Theme.surface;
+            ta := TouchArea { clicked => { root.submit(h.id); } }
+            HorizontalLayout {
+                padding-left: Theme.gap_sm;
+                padding-right: Theme.gap_sm;
+                spacing: Theme.gap_sm;
+                Text { text: h.name; color: Theme.text_1; font-size: Theme.font_md; vertical-alignment: center; }
+                Text { text: h.desc; color: Theme.text_3; font-size: Theme.font_sm; vertical-alignment: center; }
+            }
+        }
+    }
+}

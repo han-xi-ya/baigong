@@ -1,0 +1,91 @@
+//! DPAPI(当前用户域)——credentials.json 的裁决不变(ADR-0004 精神)。
+
+/// 加密。`entropy` 给模块级附加域,防同用户跨模块读取。
+#[cfg(windows)]
+pub fn protect(data: &[u8], entropy: Option<&[u8]>, desc: &str) -> crate::Result<Vec<u8>> {
+    crypt(data, entropy, desc, true)
+}
+
+#[cfg(windows)]
+pub fn unprotect(blob: &[u8], entropy: Option<&[u8]>, desc: &str) -> crate::Result<Vec<u8>> {
+    crypt(blob, entropy, desc, false)
+}
+
+#[cfg(not(windows))]
+pub fn protect(_: &[u8], _: Option<&[u8]>, _: &str) -> crate::Result<Vec<u8>> {
+    Err(crate::Error::NotWired {
+        api: "CryptProtectData",
+    })
+}
+
+#[cfg(not(windows))]
+pub fn unprotect(_: &[u8], _: Option<&[u8]>, _: &str) -> crate::Result<Vec<u8>> {
+    Err(crate::Error::NotWired {
+        api: "CryptUnprotectData",
+    })
+}
+
+#[cfg(windows)]
+fn crypt(
+    input: &[u8],
+    entropy: Option<&[u8]>,
+    desc: &str,
+    protect: bool,
+) -> crate::Result<Vec<u8>> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Cryptography::{
+        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    let desc_w = crate::single_instance::utf16(desc);
+    let ent_blob = entropy.map(|e| CRYPT_INTEGER_BLOB {
+        cbData: e.len() as u32,
+        pbData: e.as_ptr() as *mut u8,
+    });
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: input.len() as u32,
+        pbData: input.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB::default();
+    let p_ent = ent_blob.as_ref().map(|b| b as *const CRYPT_INTEGER_BLOB);
+    let api = if protect {
+        "CryptProtectData"
+    } else {
+        "CryptUnprotectData"
+    };
+
+    let res = unsafe {
+        if protect {
+            CryptProtectData(
+                &in_blob,
+                PCWSTR(desc_w.as_ptr()),
+                p_ent,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        } else {
+            CryptUnprotectData(
+                &in_blob,
+                None,
+                p_ent,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        }
+    };
+    res.map_err(|e| crate::Error::Win32 {
+        api,
+        code: e.code().0 as u32,
+    })?;
+    let out =
+        unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize).to_vec() };
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(out_blob.pbData as *mut core::ffi::c_void)));
+    }
+    Ok(out)
+}

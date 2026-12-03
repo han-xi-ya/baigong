@@ -1,0 +1,28 @@
+// 首页:搜索框 + 模块列表(宫格→列表,波 1 裁决)+ 更新红点。
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ModuleCard, ModuleCardRow } from "../components/module-card.slint";
+
+export component HomeView inherits Rectangle {
+    in property <[ModuleCard]> cards;
+    in-out property <string> query: "";
+    callback open-module(id: string);
+    callback search(query: string);
+
+    VerticalLayout {
+        spacing: Theme.gap_md;
+        padding: Theme.gap_lg;
+        LineEdit {
+            placeholder-text: "\u{641c}\u{7d22}\u{6a21}\u{5757}\u{3001}\u{64cd}\u{4f5c}\u{3001}\u{8bbe}\u{7f6e}\u{2026}"; // 搜索模块、操作、设置…
+            text <=> root.query;
+            accepted => { root.search(root.query); }
+        }
+        Text { text: "\u{5de5}\u{4f5c}\u{53f0}"; color: Theme.text_2; font-size: Theme.font_lg; font-weight: 700; } // 工作台
+        ListView {
+            for c in root.cards: ModuleCardRow {
+                card: c;
+                opened(id) => { root.open-module(id); }
+            }
+        }
+    }
+}

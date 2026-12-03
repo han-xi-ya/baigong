@@ -1,0 +1,12 @@
+[package]
+name = "ui-lib"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Slint 界面库:theme/components/views 三层(预算 components~45 views~24,ARCHITECTURE §4)"
+
+[dependencies]
+slint = { workspace = true }
+
+[build-dependencies]
+slint-build = { workspace = true }

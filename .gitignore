@@ -1,0 +1,9 @@
+/target
+/xtask/target
+**/*.rs.bk
+*.pdb
+baigongdata/
+
+# 本地临时
+/.probe
+/.openidea

@@ -1,0 +1,42 @@
+// 托管模块页:全部差异由 HostedConsole props 表达;方言页(frpc/paseo/rustdesk 类)另建。
+import { Theme } from "../theme.slint";
+import { HostedConsole, VersionRow } from "../components/hosted-console.slint";
+import { LogLine } from "../components/logstream.slint";
+
+export component HostedView inherits Rectangle {
+    in property <string> module_id;
+    in property <string> module_name;
+    in property <string> status;
+    in property <[VersionRow]> installed_versions;
+    in property <[VersionRow]> available_versions;
+    in property <string> installed_version;
+    in property <bool> busy;
+    in property <float> progress;
+    in property <string> progress_desc;
+    in property <[LogLine]> log_lines;
+
+    callback install(version: string);
+    callback uninstall(version: string);
+    callback start();
+    callback stop();
+    callback activate();
+    callback refresh();
+
+    HostedConsole {
+        module_name: root.module_name;
+        status: root.status;
+        installed_versions: root.installed_versions;
+        available_versions: root.available_versions;
+        installed_version: root.installed_version;
+        busy: root.busy;
+        progress: root.progress;
+        progress_desc: root.progress_desc;
+        log_lines: root.log_lines;
+        install(v) => { root.install(v); }
+        uninstall(v) => { root.uninstall(v); }
+        start() => { root.start(); }
+        stop() => { root.stop(); }
+        activate() => { root.activate(); }
+        refresh() => { root.refresh(); }
+    }
+}

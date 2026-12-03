@@ -1,0 +1,52 @@
+// N13 展示层三徽标:版本 / 预发布 / 形态。HostedConsole 与 ModuleCardRow 共用。
+import { Theme } from "../theme.slint";
+
+export component VersionBadge inherits Rectangle {
+    in property <string> version;
+    visible: version != "";
+    height: 18px;
+    width: lab.preferred-width + 12px;
+    border-radius: 9px;
+    background: Theme.teal_soft;
+    lab := Text {
+        x: 6px;
+        vertical-alignment: center;
+        text: version;
+        color: Theme.teal_strong;
+        font-size: Theme.font_xs;
+        font-family: Theme.mono_font;
+    }
+}
+
+export component PreBadge inherits Rectangle {
+    in property <bool> pre;
+    visible: pre;
+    height: 18px;
+    width: lab.preferred-width + 10px;
+    border-radius: 9px;
+    background: Theme.warn_soft;
+    lab := Text {
+        x: 5px;
+        vertical-alignment: center;
+        text: "pre";
+        color: Theme.warn;
+        font-size: Theme.font_xs;
+        font-family: Theme.mono_font;
+    }
+}
+
+export component FormChip inherits Rectangle {
+    in property <string> label; // zip | msi | nsis | msix | rar5 | 导入
+    visible: label != "";
+    height: 16px;
+    width: lab.preferred-width + 10px;
+    border-radius: 4px;
+    background: Theme.surface_2;
+    lab := Text {
+        x: 5px;
+        vertical-alignment: center;
+        text: label;
+        color: Theme.text_2;
+        font-size: Theme.font_xs;
+    }
+}

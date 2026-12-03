@@ -1,0 +1,15 @@
+[package]
+name = "bg-modules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "55 模块:每模块 spec.rs(声明式描述)+ mod.rs(方言 ≤300 行,xtask 闸门)"
+
+[dependencies]
+bg-kernel = { workspace = true }
+bg-artifact = { workspace = true }
+bg-process = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+async-trait = { workspace = true }
+inventory = { workspace = true }

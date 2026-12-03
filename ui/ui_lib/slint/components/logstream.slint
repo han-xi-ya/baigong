@@ -1,0 +1,40 @@
+// LogStream:虚拟列表 + flush 批(bg-rpc Router::pump 16ms 取整批 append)。
+// 容量封顶在 Rust 侧 flow.rs 环形缓冲;溢出计数由事件携带。
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+export struct LogLine {
+    line: string,
+    level: int, // 0 info 1 warn 2 error
+    ts: string,
+}
+
+export component LogStream inherits Rectangle {
+    in property <[LogLine]> lines;
+    in property <string> title: "\u{65e5}\u{5fd7}"; // 日志
+    callback copy-line(line: string);
+
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    VerticalLayout {
+        padding: Theme.gap_sm;
+        spacing: Theme.gap_xs;
+        Text { text: root.title; color: Theme.text_3; font-size: Theme.font_xs; }
+        ListView {
+            min-height: 140px;
+            for ln in root.lines: Rectangle {
+                height: 16px;
+                Text {
+                    x: 0;
+                    text: ln.ts + "  " + ln.line;
+                    color: ln.level == 2 ? Theme.danger : (ln.level == 1 ? Theme.warn : Theme.text_2);
+                    font-size: Theme.font_xs;
+                    font-family: Theme.mono_font;
+                }
+                ta := TouchArea { clicked => { root.copy-line(ln.line); } }
+            }
+        }
+    }
+}

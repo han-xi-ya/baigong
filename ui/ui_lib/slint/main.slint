@@ -1,0 +1,142 @@
+// main.slint —— 窗口骨架:单窗导航(主窗)+ 弹层(搜索/确认)。
+// 独立轮盘分层窗、剪贴板浮层窗 = 另立 .slint + Win32 属性覆写(bg-win32 出),S2 后接线。
+import { Theme } from "theme.slint";
+import { NavRail, NavItem } from "components/navrail.slint";
+import { ModuleCard } from "components/module-card.slint";
+import { VersionRow } from "components/hosted-console.slint";
+import { LogLine } from "components/logstream.slint";
+import { SearchHit, SearchPalette } from "components/search-palette.slint";
+import { ConfirmDialog } from "components/dialog.slint";
+import { HomeView } from "views/home-view.slint";
+import { HostedView } from "views/hosted-view.slint";
+
+// 再导出:global 只有经入口 .slint export 才会生成 Rust 侧类型(tokens.rs 用)
+export { Theme } from "theme.slint";
+
+export component AppWindow inherits Window {
+    title: "\u{767e}\u{5de5}"; // 百工
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    background: Theme.surface;
+    default-font-family: Theme.ui_font;
+
+    // ── 数据面(Rust 侧唯一注入口) ──
+    in property <[NavItem]> nav_items;
+    in property <[ModuleCard]> cards;
+    in property <[VersionRow]> installed_versions;
+    in property <[VersionRow]> available_versions;
+    in property <[LogLine]> log_lines;
+    in property <[SearchHit]> search_hits;
+
+    in-out property <string> query: "";
+    in-out property <bool> palette_open: false;
+    in-out property <bool> confirm_open: false;
+
+    in-out property <int> selected_nav: -1;
+    in-out property <string> current_module: "";
+    in-out property <string> current_module_name: "";
+    in property <string> current_status: "absent";
+    in property <string> current_installed: "";
+    in property <bool> busy: false;
+    in property <float> progress: 0.0;
+    in property <string> progress_desc: "";
+
+    // ── 命令面:UI 只发语义事件,bg-app 折叠为 Command enum ──
+    callback command(name: string, module: string, arg: string);
+
+    rootkeys := FocusScope {
+        // Ctrl+K 搜索面板(IME 行为在 SPIKE S1 后复验)
+        key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "k" || event.text == "K")) {
+                root.palette_open = !root.palette_open;
+                return EventResult.accept;
+            }
+            if (event.text == "\u{1b}" && root.palette_open) { // Esc
+                root.palette_open = false;
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+
+        HorizontalLayout {
+            NavRail {
+                items: root.nav_items;
+                selected <=> root.selected_nav;
+                picked(i) => {
+                    root.selected_nav = i;
+                    if (i >= 0 && i < root.nav_items.length) {
+                        root.current_module = root.nav_items[i].id;
+                        root.current_module_name = root.nav_items[i].name;
+                    }
+                }
+                open-settings() => { root.command("settings", "", ""); }
+            }
+            Rectangle { width: 1px; background: Theme.border; }
+            // 页容器:home(未选中)与 hosted(选中)互斥叠放
+            Rectangle {
+                HomeView {
+                    visible: root.selected_nav < 0;
+                    x: 0; y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    cards: root.cards;
+                    query <=> root.query;
+                    open-module(id) => { root.command("open", id, ""); }
+                    search(q) => { root.command("search", "", q); }
+                }
+                HostedView {
+                    visible: root.selected_nav >= 0;
+                    x: 0; y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    module_id: root.current_module;
+                    module_name: root.current_module_name;
+                    status: root.current_status;
+                    installed_versions: root.installed_versions;
+                    available_versions: root.available_versions;
+                    installed_version: root.current_installed;
+                    busy: root.busy;
+                    progress: root.progress;
+                    progress_desc: root.progress_desc;
+                    log_lines: root.log_lines;
+                    install(v) => { root.command("install", root.current_module, v); }
+                    uninstall(v) => { root.command("uninstall", root.current_module, v); }
+                    start() => { root.command("start", root.current_module, ""); }
+                    stop() => { root.command("stop", root.current_module, ""); }
+                    activate() => { root.command("activate", root.current_module, ""); }
+                    refresh() => { root.command("refresh", root.current_module, ""); }
+                }
+            }
+        }
+    }
+
+    PopupWindow {
+        width: 460px;
+        height: palette.preferred-height;
+        x: (root.width - 460px) / 2;
+        y: 90px;
+        visible: root.palette_open;
+        palette := SearchPalette {
+            width: 460px;
+            hits: root.search_hits;
+            query <=> root.query;
+            submit(id) => { root.command("open", id, ""); root.palette_open = false; }
+            closed() => { root.palette_open = false; }
+        }
+    }
+    PopupWindow {
+        width: 380px;
+        height: cdlg.preferred-height;
+        x: (root.width - 380px) / 2;
+        y: 140px;
+        visible: root.confirm_open;
+        cdlg := ConfirmDialog {
+            width: 380px;
+            title: root.current_module_name;
+            body: "\u{786e}\u{8ba4}\u{5220}\u{9664}\u{8be5}\u{6a21}\u{5757}\u{5b89}\u{88c5}?"; // 确认删除该模块安装?
+            danger: true;
+            confirmed() => { root.command("confirm-ok", "", ""); root.confirm_open = false; }
+            cancelled() => { root.confirm_open = false; }
+        }
+    }
+}

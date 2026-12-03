@@ -1,0 +1,48 @@
+// theme.slint —— 唯一视觉单源(hanxi CSS token 直译,REFACTOR §1)。
+// 深浅双档:bg-app tokens.rs 按 ThemeMode 写 is-dark;组件只读派生色。
+export global Theme {
+    in-out property <bool> is-dark: false;
+
+    // 字体:系统雅黑直落(随包子集 ≤2 件为后续项)
+    out property <string> ui_font: "Microsoft YaHei";
+    out property <string> mono_font: "Cascadia Mono, Consolas";
+    // 紧凑字号阶梯
+    out property <length> font_xs: 11px;
+    out property <length> font_sm: 12px;
+    out property <length> font_md: 13px;
+    out property <length> font_lg: 15px;
+    out property <length> font_xl: 18px;
+
+    // surface 面
+    out property <color> surface: root.is-dark ? #16181d : #ffffff;
+    out property <color> surface_1: root.is-dark ? #1c1f26 : #f7f8fa;
+    out property <color> surface_2: root.is-dark ? #242832 : #eef0f4;
+    out property <color> surface_3: root.is-dark ? #2e3340 : #e2e5ea;
+    out property <color> border: root.is-dark ? #343a48 : #d5d9e0;
+
+    // text
+    out property <color> text_1: root.is-dark ? #e8eaf0 : #1a1d24;
+    out property <color> text_2: root.is-dark ? #9aa1b2 : #5b6270;
+    out property <color> text_3: root.is-dark ? #626a7c : #8b93a3;
+
+    // 青绿主调(hanxi teal 全套)
+    out property <color> teal: #0f9d8f;
+    out property <color> teal_strong: #0b7d72;
+    out property <color> teal_soft: root.is-dark ? #12383366 : #0f9d8f22;
+
+    // state
+    out property <color> ok: #2eab6f;
+    out property <color> warn: #d9962a;
+    out property <color> warn_soft: root.is-dark ? #d9962a44 : #d9962a22;
+    out property <color> danger: #d5504a;
+    out property <color> info: #3f87c9;
+
+    // 度量
+    out property <length> radius: 6px;
+    out property <length> gap_xs: 4px;
+    out property <length> gap_sm: 8px;
+    out property <length> gap_md: 12px;
+    out property <length> gap_lg: 20px;
+    out property <length> rail_w: 190px;
+    out property <length> row_h: 40px;
+}

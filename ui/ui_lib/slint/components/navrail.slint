@@ -1,0 +1,61 @@
+// NavRail:模块中心列表(宫格改列表+折叠,波 1 裁决)+ 底部设置入口。
+import { Theme } from "../theme.slint";
+
+export struct NavItem {
+    id: string,
+    name: string,
+    status: string,      // absent|stopped|running|external|unknown
+    has_update: bool,
+}
+
+export component NavRail inherits Rectangle {
+    in property <[NavItem]> items;
+    in-out property <int> selected: -1;
+    callback picked(index: int);
+    callback open-settings();
+
+    width: Theme.rail_w;
+    background: Theme.surface_1;
+
+    VerticalLayout {
+        padding: Theme.gap_sm;
+        spacing: 2px;
+        Text { text: "\u{767e}\u{5de5}"; color: Theme.teal; font-size: Theme.font_xl; font-weight: 700; } // 百工
+        for it[idx] in root.items: Rectangle {
+            height: Theme.row_h;
+            border-radius: Theme.radius;
+            background: idx == root.selected ? Theme.teal_soft : transparent;
+            ta := TouchArea { clicked => { root.picked(idx); } }
+            HorizontalLayout {
+                padding-left: Theme.gap_sm;
+                padding-right: Theme.gap_sm;
+                spacing: Theme.gap_sm;
+                cell := Rectangle {
+                    width: 12px;
+                    dot := Rectangle {
+                        visible: it.has_update || it.status == "running";
+                        background: it.has_update ? Theme.warn : Theme.ok;
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+                Text { text: it.name; color: Theme.text_1; font-size: Theme.font_md; vertical-alignment: center; }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Rectangle {
+            height: 28px;
+            border-radius: Theme.radius;
+            ta2 := TouchArea { clicked => { root.open-settings(); } }
+            Text {
+                text: "\u{8bbe}\u{7f6e}"; // 设置
+                color: Theme.text_3;
+                font-size: Theme.font_sm;
+                vertical-alignment: center;
+                x: Theme.gap_sm;
+            }
+        }
+    }
+}

@@ -1,0 +1,49 @@
+// ModuleCardRow:首页/目录行(状态徽标 + 更新红点)。
+import { Theme } from "../theme.slint";
+import { VersionBadge, FormChip } from "badges.slint";
+
+export struct ModuleCard {
+    id: string,
+    name: string,
+    category: string,
+    status: string,    // absent|stopped|running|external|unknown
+    installed: string, // 当前版本(可空)
+    latest: string,    // 雷达新版(可空)
+    pre: bool,
+    hidden: bool,
+}
+
+export component ModuleCardRow inherits Rectangle {
+    in property <ModuleCard> card;
+    callback opened(id: string);
+
+    height: 44px;
+    border-radius: Theme.radius;
+    background: Theme.surface_1;
+    ta := TouchArea { clicked => { root.opened(root.card.id); } }
+
+    HorizontalLayout {
+        spacing: Theme.gap_md;
+        padding-left: Theme.gap_md;
+        padding-right: Theme.gap_md;
+        VerticalLayout {
+            alignment: center;
+            spacing: 0px;
+            Text { text: root.card.name; color: Theme.text_1; font-size: Theme.font_md; }
+            Text { text: root.card.category; color: Theme.text_3; font-size: Theme.font_xs; }
+        }
+        dotcell := Rectangle {
+            width: 10px;
+            dot := Rectangle {
+                visible: root.card.latest != "" && root.card.latest != root.card.installed;
+                background: Theme.warn;
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                y: (parent.height - self.height) / 2;
+            }
+        }
+        VersionBadge { version: root.card.installed; }
+        FormChip { label: ""; } // 形态标签由 spec::AssetRule 驱动,波 0 接线后填充
+    }
+}

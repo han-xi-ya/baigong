@@ -1,0 +1,18 @@
+[package]
+name = "bg-win32"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "★unsafe 唯一居所:托盘/JobObject/CreateProcess/DPAPI/注册表/窗口消息/管道信使"
+
+[dependencies]
+thiserror = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
