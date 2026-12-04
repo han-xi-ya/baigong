@@ -12,6 +12,14 @@ use slint::{CloseRequestResponse, ComponentHandle, Weak};
 use ui_lib::AppWindow;
 
 fn main() -> Result<()> {
+    // `baigong.exe --quit` = 命令**在场实例**走完整退出编排,自己不起界面。
+    // 为什么放在 bootstrap 之前:这条不是"再开一个实例",它只是投递一个请求 ——
+    // 抢单实例锁、建目录、开日志都是别人的事。发布版没有控制台也没有自动化点得到的
+    // 托盘菜单,发版冒烟与脚本只有这一条干净退路(taskkill 会跳过退出编排并留幽灵图标)。
+    if std::env::args().skip(1).any(|a| a == "--quit") {
+        return quit_running_instance();
+    }
+
     // 1-4. 启动前置:数据根/日志/单实例/journal
     let boot = bootstrap::run()?;
 
@@ -145,4 +153,17 @@ fn main() -> Result<()> {
     drop(core);
     let _ = boot;
     Ok(())
+}
+
+/// `--quit` 的执行面:投递成功 = 在场实例自己会退;投递失败/没在场实例 = 非零退出码。
+/// 三档必须分开报:`Ok(false)` 是"没有实例可退",`Err` 是"通道故障" —— 都回"已退出"就是谎报。
+fn quit_running_instance() -> Result<()> {
+    match bg_win32::tray::quit() {
+        Ok(true) => {
+            eprintln!("已请求在场百工实例退出(完整退出编排)");
+            Ok(())
+        }
+        Ok(false) => anyhow::bail!("没有在场的百工实例(找不到它的托盘专属窗)"),
+        Err(e) => anyhow::bail!("退出请求失败: {e}"),
+    }
 }

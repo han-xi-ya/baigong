@@ -1,5 +1,6 @@
 //! 托盘 ↔ 主窗接线(装配根专属:这里知道 UI,也知道 Core)。
-//! 行为:左键=显隐切换;菜单[0]打开主界面(显+置前);菜单[1]退出(走完整退出编排)。
+//! 行为:左键=显隐切换;菜单[0]打开主界面(显+置前);菜单[1]退出(走完整退出编排);
+//! `TrayEvent::Wake`=第二实例唤窗;`TrayEvent::QuitRequest`=`baigong --quit` 的落点。
 //! 关窗(X)= 藏进托盘不退出(Slint close-requested → hide + KeepWindowShown)。
 
 use std::sync::mpsc::Receiver;
@@ -67,6 +68,12 @@ pub fn pump(weak: &Weak<AppWindow>, rx: &mut Receiver<TrayEvent>, on_quit: &dyn 
                 if let Some(w) = weak.upgrade() {
                     show_front(&w);
                 }
+            }
+            // `baigong --quit` 的落点:交回装配根的 quit 闭包(= quit_event_loop),
+            // 真退出(kill_tree/journal/托盘收线程)在 main 的退出编排里。
+            TrayEvent::QuitRequest => {
+                tracing::info!("收到退出请求(baigong --quit)—— 走完整退出编排");
+                on_quit();
             }
             TrayEvent::RightUp => {}
         }

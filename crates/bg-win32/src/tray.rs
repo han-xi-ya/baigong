@@ -22,6 +22,9 @@ pub enum TrayEvent {
     /// **第二实例要求唤窗**(跨进程,见 [`wake`]):语义是"显示并置前",
     /// 不是左键那种**显隐切换** —— 主窗本来在场时,切换会把用户正在看的窗口藏掉。
     Wake,
+    /// **要求本实例退出**(跨进程,见 [`quit`];`baigong.exe --quit` 的落点)。
+    /// 收到就交给装配根的 `on_quit`(= `quit_event_loop`),真杀由退出编排做。
+    QuitRequest,
 }
 
 pub struct TraySpec {
@@ -228,6 +231,46 @@ pub fn wake() -> crate::Result<bool> {
 /// (红线 #32;形状同 `shortcut::create_shortcut_in`)。
 #[cfg(windows)]
 pub fn wake_in(class: &str) -> crate::Result<bool> {
+    post_to_class(class, WAKE_MESSAGE, "PostMessageW(wake)")
+}
+
+#[cfg(not(windows))]
+pub fn wake_in(_class: &str) -> crate::Result<bool> {
+    Err(crate::Error::NotWired {
+        api: "FindWindowW/PostMessageW(wake)",
+    })
+}
+
+/// 命令**在场实例**走完整退出编排(`baigong.exe --quit` 的执行面)。
+///
+/// 为什么需要它:发布版是 GUI 子系统(无控制台)、常规退出入口只有托盘菜单「退出」,
+/// 而通知区图标自动化点不到 —— 没有这条,脚本与发版冒烟只能 `taskkill`,
+/// 那会**跳过退出编排并在通知区留一个幽灵图标**。这里投一条消息,收手的是
+/// 在场实例自己(泵 → `quit_event_loop` → `shutdown::orchestrate`),
+/// 与本进程直接杀进程是两回事。
+///
+/// `Ok(false)` = 没有在场实例(找不到托盘专属窗),调用方如实报错。
+pub fn quit() -> crate::Result<bool> {
+    quit_in(TRAY_CLASS)
+}
+
+/// 类名注入档(同上,判据用)。
+#[cfg(windows)]
+pub fn quit_in(class: &str) -> crate::Result<bool> {
+    post_to_class(class, QUIT_MESSAGE, "PostMessageW(quit)")
+}
+
+#[cfg(not(windows))]
+pub fn quit_in(_class: &str) -> crate::Result<bool> {
+    Err(crate::Error::NotWired {
+        api: "FindWindowW/PostMessageW(quit)",
+    })
+}
+
+/// 同一条投递链的两个动词共用:找窗 → 投消息。找到与否 = `Ok(true/false)`,
+/// 只有 `PostMessageW` 真失败才是 `Err`。
+#[cfg(windows)]
+fn post_to_class(class: &str, msg: u32, api: &'static str) -> crate::Result<bool> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
@@ -239,21 +282,12 @@ pub fn wake_in(class: &str) -> crate::Result<bool> {
         return Ok(false);
     };
     unsafe {
-        PostMessageW(Some(hwnd), WAKE_MESSAGE, WPARAM(0), LPARAM(0)).map_err(|e| {
-            crate::Error::Win32 {
-                api: "PostMessageW(wake)",
-                code: e.code().0 as u32,
-            }
+        PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0)).map_err(|e| crate::Error::Win32 {
+            api,
+            code: e.code().0 as u32,
         })?;
     }
     Ok(true)
-}
-
-#[cfg(not(windows))]
-pub fn wake_in(_class: &str) -> crate::Result<bool> {
-    Err(crate::Error::NotWired {
-        api: "FindWindowW/PostMessageW(wake)",
-    })
 }
 
 pub(crate) const TRAY_CLASS: &str = "BaigongTrayWnd";
@@ -261,6 +295,8 @@ pub(crate) const TRAY_MSG: u32 = crate::WM_APP_BASE + 1;
 /// 唤窗消息(第二实例 → 在场实例的托盘专属窗)。公开给判据用:
 /// 测试自建探针窗要断言"收到的正是这一条",而不是"收到了点什么"。
 pub const WAKE_MESSAGE: u32 = crate::WM_APP_BASE + 2;
+/// 退出请求消息(`baigong.exe --quit` → 在场实例)。同上,判据要认消息号。
+pub const QUIT_MESSAGE: u32 = crate::WM_APP_BASE + 3;
 pub(crate) const MENU_BASE: usize = 1000;
 const WM_QUIT: u32 = 0x0012;
 
@@ -521,12 +557,17 @@ unsafe extern "system" fn tray_wndproc(
         TPM_RETURNCMD, WM_LBUTTONUP, WM_RBUTTONUP,
     };
 
-    if msg == WAKE_MESSAGE {
-        // 第二实例的唤窗请求:只折成事件交给属主线程的泵 —— WndProc 跑在托盘线程,
+    if msg == WAKE_MESSAGE || msg == QUIT_MESSAGE {
+        // 第二实例的唤窗/退出请求:只折成事件交给属主线程的泵 —— WndProc 跑在托盘线程,
         // 主窗不是它的窗口,跨线程 ShowWindow 就是把 UI 状态写到别人手里。
+        let ev = if msg == WAKE_MESSAGE {
+            TrayEvent::Wake
+        } else {
+            TrayEvent::QuitRequest
+        };
         TRAY_SENDER.with(|s| {
             if let Some(tx) = s.borrow().as_ref() {
-                let _ = tx.send(TrayEvent::Wake);
+                let _ = tx.send(ev);
             }
         });
         return windows::Win32::Foundation::LRESULT(0);
