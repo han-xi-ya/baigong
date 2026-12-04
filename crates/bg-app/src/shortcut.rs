@@ -16,15 +16,17 @@
 //!   (原文注释「未装版本时建快捷方式应给出下载指引而非 panic」)。
 //!   百工侧把产品名换成 `spec.name_cn`,句子形状保留。
 //!
-//! # stale 怎么判(本轮的如实边界)
-//! 真判据应当是"回读 .lnk 的目标"(`IShellLinkW::GetPath`),而那是 bg-win32 的地盘 ——
-//! 本轮禁改它,且它只暴露了写口。故百工侧用**自己落的账**判:
-//! [`state`] 读 `state/shortcuts.json` 里上次成功创建时记下的 target,与当前
-//! `current_exe_dir()` 的 exe 路径比对;不等 = 版本换了而快捷方式还指旧 exe = `stale`。
-//! 已知盲区(必须写清,不许藏在沉默里):
-//! ① 用户手工建的、或手工改过指向的 .lnk,百工没有账 → 报 `created` 不报 `stale`;
-//! ② 用户删掉 .lnk → 报 `absent`(以文件系统在场为准,账本只是判 stale 的证据)。
-//! 补法是把 `IShellLinkW::GetPath` 加进 bg-win32 后把 ① 也接上,已随本轮结果上报。
+//! # stale 怎么判(2026-12-04 起:以 .lnk 文件里的真指向为准)
+//! 首选判据是**回读 .lnk**:bg-win32 已补 `shortcut::read_shortcut`
+//! (`IShellLinkW::GetPath/GetWorkingDirectory/GetDescription`,hanxi 未实现,百工新增)。
+//! [`state`] 拿回读到的 target 与当前 `current_exe_dir()` 的 exe 路径比对;不等 =
+//! 版本换了而快捷方式还指旧 exe = `stale`,且 `recorded` 说的是**文件里记的那条路径**。
+//! 只有回读不了时(非 Windows / COM 起不来 / .lnk 不是合法快捷方式)才退到
+//! `state/shortcuts.json` 里上次成功创建记下的 target 比对 —— 账本降级为**补充证据**,
+//! 不再是指据。
+//! 残留边界(必须写清,不许藏在沉默里):
+//! ① 回读失败且百工无账 → 只能报 `created`(没有指向证据,不许猜 stale);
+//! ② 用户删掉 .lnk → 报 `absent`(文件系统在场优先)。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -203,9 +205,10 @@ fn now_stamp() -> String {
 pub enum State {
     /// 桌面没有这个 .lnk(从未创建,或用户删了)
     Absent,
-    /// 桌面有,且指向当前使用版本(或有 .lnk 而百工无账 —— 无法证伪,如实说 created)
+    /// 桌面有,且指向当前使用版本(或指向证据取不到而百工无账 —— 无法证伪,如实说 created)
     Created,
-    /// 桌面有,但账本记录的 target 已不是当前使用版本的 exe(版本换了,快捷方式还指旧 exe)
+    /// 桌面有,但 .lnk 里记的 target 已不是当前使用版本的 exe(版本换了、或被人手工改过指向);
+    /// `recorded` = 回读到的真指向,回读失败时退为账本里的指向
     Stale { recorded: String },
     /// 判不了:桌面路径取不到(环境故障),reason 原样上屏
     Failed { reason: String },
@@ -228,8 +231,13 @@ impl State {
 /// 判定入口。`desktop` = [`resolve_desktop`] 的结果(调用方负责只判一次,别在循环里调 API)。
 ///
 /// `current_exe` = 当前使用版本的 exe 路径,未装为 None。
-/// 顺序即判据:桌面拿不到 → failed;`.lnk` 不在场 → absent(文件系统优先于账本);
-/// 在场但百工无账 → created(没有指向证据,不许判 stale);有账 → 比对 target。
+/// 顺序即判据:桌面拿不到 → failed;`.lnk` 不在场 → absent(文件系统在场优先);
+/// 在场 → **先回读 .lnk 里的真指向**(`bg_win32::shortcut::read_shortcut`,COM 只读装载):
+/// 读到指向就按文件为准比对当前 exe —— 等 → created,不等 → stale(带真指向);
+/// 回读失败(非 Windows / COM 起不来 / 不是合法 .lnk)才退到**账本比对**:无账 → created
+/// (没有指向证据,不许猜 stale),有账 → 比 target。
+/// 回读把老边界里「用户手工建的、或手工改过指向的 .lnk 百工没有账 → 只能报 created」
+/// 这块盲区补上了:那种 .lnk 账外,但文件里记着指向,判得出来。
 pub fn state(
     spec: &Spec,
     desktop: &Result<PathBuf, String>,
@@ -250,19 +258,55 @@ pub fn state(
     if !lnk.exists() {
         return State::Absent;
     }
+    match bg_win32::shortcut::read_shortcut(&lnk) {
+        // 账本让位:指向以文件为准。空指向(合法 .lnk 但没记目标)没有可比对的事实,
+        // 不拿它去判 stale,退到账本通道并留痕。
+        Ok(info) => match recorded_pointing(&info) {
+            Some(pointed) => against_current(pointed, current_exe),
+            None => {
+                tracing::debug!(lnk = %lnk.display(), "回读到空指向:退化到账本判定");
+                ledger_state(current_exe, rec)
+            }
+        },
+        Err(e) => {
+            tracing::debug!(%e, lnk = %lnk.display(), "回读 .lnk 失败:退化到账本判定");
+            ledger_state(current_exe, rec)
+        }
+    }
+}
+
+/// 回读结果里确有目标时给出字符串;空目标 = 没有可比对的指向证据。
+fn recorded_pointing(info: &bg_win32::shortcut::ShortcutInfo) -> Option<String> {
+    (!info.target.as_os_str().is_empty()).then(|| info.target.to_string_lossy().into_owned())
+}
+
+/// `.lnk` 里记着的指向 → 状态。未装(没有当前 exe)而 .lnk 在场:指向必是已删的旧落位 → stale。
+fn against_current(pointed: String, current_exe: Option<&Path>) -> State {
+    match current_exe {
+        None => State::Stale { recorded: pointed },
+        Some(exe) if !same_path(exe, Path::new(&pointed)) => State::Stale { recorded: pointed },
+        Some(_) => State::Created,
+    }
+}
+
+/// 退化通道:回读拿不到指向时,用账本记的 target 比对(只能证实"百工自己写过的"那些)。
+fn ledger_state(current_exe: Option<&Path>, rec: Option<&Record>) -> State {
     let Some(rec) = rec else {
         return State::Created;
     };
-    match current_exe {
-        // 未装(没有当前 exe)而 .lnk 在场:指向的必是已被删掉的旧落位 → stale
-        None => State::Stale {
-            recorded: rec.target.clone(),
-        },
-        Some(exe) if exe.to_string_lossy() != rec.target => State::Stale {
-            recorded: rec.target.clone(),
-        },
-        Some(_) => State::Created,
+    against_current(rec.target.clone(), current_exe)
+}
+
+/// 路径同一性:Windows 路径大小写无关、分隔符可混(`bg_win32::shortcut::read_shortcut`
+/// 回读的 target 是 shell 规范化过的反斜杠形态,而 `tree.rs` 拼出来的是它自己的形态),
+/// 故只归一分隔符、`\\?\` 前缀与末尾分隔符,不做任何 IO(判据不许把"能不能访问"混进来)。
+fn same_path(a: &Path, b: &Path) -> bool {
+    fn norm(p: &Path) -> String {
+        let s = p.to_string_lossy().replace('/', "\\");
+        let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+        s.trim_end_matches('\\').to_lowercase()
     }
+    norm(a) == norm(b)
 }
 
 /// 桌面目录解析(一次性,只读)。失败原因按 [`Failure::Desktop`] 同口径成文。
@@ -454,6 +498,75 @@ mod tests {
             .0,
             "stale"
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// **盲区补上了**:.lnk 是**真**快捷方式时,判据走 `bg_win32::shortcut::read_shortcut`
+    /// 回读的文件指向,账本只作后备。故:
+    /// ① 百工无账(用户手工建的、或手工改过指向)但 .lnk 指向旧版本 → stale(旧行为:created);
+    /// ② 账本写着指向新版本、文件里其实还指旧版本 → 以文件为准报 stale,`recorded` 是**文件里**那条。
+    /// 成功判据落在临时目录(`create_shortcut_in` 注入目录),不碰机主桌面(档案 #32)。
+    #[cfg(windows)]
+    #[test]
+    fn state_reads_the_real_lnk_instead_of_trusting_the_ledger() {
+        let root = tmp("readback");
+        let desktop = root.join("Desktop");
+        std::fs::create_dir_all(&desktop).unwrap();
+        let old_dir = root.join("versions").join("0.14.0");
+        let new_dir = root.join("versions").join("0.15.0");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        let exe_old = old_dir.join("airsnip.exe");
+        std::fs::write(&exe_old, b"MZ").unwrap();
+        let exe_new = new_dir.join("airsnip.exe"); // 不必在场:判据只比字符串
+
+        let spec = spec_with("BgApp 回读探针", "airsnip.exe");
+        let ok: Result<PathBuf, String> = Ok(desktop.clone());
+        let rec = |target: &Path| Record {
+            target: target.to_string_lossy().into_owned(),
+            lnk: String::new(),
+            created_at: "0".into(),
+            version: "0.15.0".into(),
+        };
+
+        // .lnk 真指向 exe_old
+        let lnk = bg_win32::shortcut::create_shortcut_in(
+            &desktop,
+            &spec.shortcut_name,
+            &exe_old,
+            &old_dir,
+        )
+        .expect("临时目录建快捷方式");
+        assert!(lnk.is_file());
+
+        // ① 无账 + 版本已换到 exe_new:回读说出真指向 → stale(旧实现只能报 created)
+        assert_eq!(
+            state(&spec, &ok, Some(&exe_new), None),
+            State::Stale {
+                recorded: exe_old.to_string_lossy().into_owned()
+            },
+            "账外 .lnk 也必须看得出还指旧 exe"
+        );
+
+        // ② 账本说指向 exe_new(与当前相符)但文件里是 exe_old → 文件为准
+        assert_eq!(
+            state(&spec, &ok, Some(&exe_new), Some(&rec(&exe_new))),
+            State::Stale {
+                recorded: exe_old.to_string_lossy().into_owned()
+            },
+            "回读优先于账本:账不符实必须报 stale 并带文件里的指向"
+        );
+
+        // 指向确实等于当前版本时 → created(不许误报 stale)
+        assert_eq!(state(&spec, &ok, Some(&exe_old), None), State::Created);
+        // 未装而 .lnk 在场 → 指向空气 = stale,且带的是文件里的指向
+        assert_eq!(
+            state(&spec, &ok, None, None),
+            State::Stale {
+                recorded: exe_old.to_string_lossy().into_owned()
+            }
+        );
+
+        std::fs::remove_file(&lnk).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
     }
 

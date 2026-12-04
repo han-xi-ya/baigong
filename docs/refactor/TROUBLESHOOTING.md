@@ -299,5 +299,16 @@
 3. `bg-win32/tests/shortcut_url_probe.rs` —— `shortcut_success_creates_overwrites_and_cleans_up` 在机主**真桌面**建 `BgWin32Probe-<tag>.lnk`,用完自删。两处隐患:① 断言中途 panic 就留一个死图标;② 前置条件要求"桌面不应已有同名快捷方式",于是**一次残留会让后续每次跑都红** —— 自我毒化的闸。修法:`#[ignore]` + 长期正解写清(让 `create_desktop_shortcut` 接受目标目录注入,测试改写临时目录)。
 4. 审计顺带确认**虚惊一条**:同文件 `open_url` 只测非法输入(空串、内嵌 NUL),从不真开浏览器 —— 该纪律守住了。
 5. 桌面残留实测:用户桌面与公共桌面目录**均无** `BgWin32Probe*` 残留。
-**修法后的闸**:`cargo test -p bg-win32 --all-targets` 全绿、`clippy -D` 零命中,常规闸不再触碰机主可见状态。
+**修法后的闸**:`cargo test -p bg-win32 --all-targets` 全绿、`clippy -D` 零命中,常规闸不再触碰机主可见状态。第 3 条的长期正解已落地(#33):`bg_win32::shortcut::create_shortcut_in` 接受目标目录注入,成功判据搬进临时目录,真桌面只剩 `#[ignore]` 的薄封装冒烟。
 **纪律**:① **凡触碰机主可见状态的测试动作(窗口、剪贴板、桌面文件、网络请求、系统包、防火墙、真起被托管 GUI)一律 `#[ignore]`**,并写明三件事:为什么有副作用、怎么单跑、长期正解是什么;② 常规闸只允许三类判据 —— 错误/拒绝路径、纯参数构造、临时目录内自造自清;③ **"有副作用才算真验证"是错的直觉**:副作用不增加判据强度,只增加对机主的伤害;④ 前置断言依赖"上一次运行没留下残留"的测试,本身就是脆弱闸,要么自清到不可能失败,要么门控;⑤ 主会话授权子任务"自己跑最小验证"时,**必须同时重申副作用红线**,否则子任务为了变绿会去调用侵入路径(本轮正是我授权它跑 `--all-targets` 后机主才看到窗口)。
+
+## #33 · `REGDB_E_CLASSNOTREG` 报的是**我们抄错的 CLSID**,不是"系统缺 ShellLink"
+
+**症状**:机主点「创建桌面快捷方式」,回执 `写快捷方式失败:win32 CoCreateInstance(CLSID_ShellLink) 失败: code=0x80040154`。同目录里 hanxi 建的 `Murmur.lnk`、`hanxi.exe.lnk` 活得好好的 —— 系统能力在场,却报"类未注册",方向就该往自己身上查。
+**排查**:`bg-win32/src/shortcut.rs` 的 `create_link` 里就地手写了 `GUID::from_u128(0x0002_13F0_…)`,理由写在注释里:"windows 0.62 未导出该 coclass 常量(只导出接口 IID)"。这条前提是**假的**:windows 0.62 导出 coclass 常量,只是**不再带 `CLSID_` 前缀** —— `windows::Win32::UI::Shell::ShellLink`(`windows-0.62.2/src/Windows/Win32/UI/Shell/mod.rs:56159`)就是它,值 `{00021401-…}`。
+**实证**(本机注册表,只读):
+- `HKLM\SOFTWARE\Classes\CLSID\{00021401-0000-0000-C000-000000000046}` 默认值 `Shortcut`,`InprocServer32 = C:\Windows\System32\windows.storage.dll`,`ThreadingModel=Both` → 真类工厂;
+- `{000213F0-…}` 在 `HKLM\SOFTWARE\Classes\CLSID` 与 `HKLM\SOFTWARE\Classes\Interface` **两处都没有键** → 抄来的值既不是类、本机也没登记过它。
+**定因**:`CoCreateInstance` 拿第一参 rclsid 去查 `HKCR\{rclsid}\CLSID`,查不到就返回 `REGDB_E_CLASSNOTREG(0x80040154)`。ShellLink 的三个真实值是:类工厂 `{00021401-…}`(注册表名 `Shortcut`)、`IShellLinkW` IID `{000214F9-…}`、`IShellLinkA` IID `{000214EE-…}`(`windows-0.62.2` 元数据 `Shell/mod.rs:56159 / 39947 / 39201`)—— 手抄的 `{000213F0-…}` **与三者皆不同**,且在 windows 0.62 元数据全库零命中、本机两 hive 也无键:它不是类工厂,rclsid 查询必然落空。COM 初始化姿势(`CoInitializeEx` 三态:S_OK 配对 uninit / S_FALSE 同样配对 / `RPC_E_CHANGED_MODE` 借用不 uninit)本就与 hanxi `internal/platform/windows/shortcut.go:63-75` 同口径,不是嫌疑;调用线程是 std 测试线程还是 tokio worker 都一样,因为 `ThreadingModel=Both` 允许 MTA 内创建。hanxi 之所以从不踩这个坑:它压根不碰 ShellLink 的 CLSID,走 `oleutil.CreateObject("WScript.Shell")` 的 ProgID 激活 + `IDispatch` 属性写入(hanxi `shortcut.go:77-118`)。
+**修法**:`create_link`/`read_link` 一律用 crate 导出的 `ShellLink` 常量,删掉手写 GUID 字面量;顺带补 `read_shortcut`(`IShellLinkW::GetPath/GetWorkingDirectory/GetDescription`)并把 `create_shortcut_in` 的目录注入做成一等入口,`create_desktop_shortcut` 退化为薄封装。回归闸:`shortcut::tests::clsid_comes_from_the_crate_not_a_hand_copied_literal` 钉住常量值与注册表一致,`bg-win32/tests/shortcut_url_probe.rs` 在临时目录里建真 .lnk 并回读三个字段(不碰机主桌面)。
+**纪律**:① 报 `CLASSNOTREG` 先证"我们传的是不是注册过的 CLSID",不要先假设"系统缺件"——同机同目录有活的同类产物就是反证;② 依赖元数据生成绑定时,**断言符号存在性要按新版命名规则查**(`ShellLink` 而非 `CLSID_ShellLink`),查不到常量不等于没有常量;③ 宁可多写一个入口(目录注入)让成功判据落在临时目录,也不要留"只有真机才能验"的死结;④ 回执能说话了不等于功能通了,**每一层修复都要有下一层的证据**。
