@@ -150,7 +150,10 @@ component RailRow inherits Rectangle {
 
 export component NavRail inherits Rectangle {
     in property <[NavItem]> items;
+    // N1(UI-NAV P1):首页必须从任何页面可达 —— 固定「工作台」项 + 品牌可点
+    in property <bool> home_selected: false;
     in-out property <int> selected: -1;
+    callback home-picked();
     callback picked(index: int);
     callback open-settings();
 
@@ -170,38 +173,25 @@ export component NavRail inherits Rectangle {
             font-size: Theme.font_xl;
             font-weight: 700;
             vertical-stretch: 0;
+            // 品牌即"回首页"手柄(TouchArea 默认铺满父元素)
+            TouchArea { clicked => { root.home-picked(); } }
         }
-        Rectangle { height: Theme.gap_sm; }
-        for it[idx] in root.items: Rectangle {
-            height: Theme.row_h;
-            border-radius: Theme.radius_chip;
-            // hanxi 导航选中:selected 底 + 主色字(强染色行内禁 muted 小字纪律)
-            background: idx == root.selected ? Theme.selected : (ta.has-hover ? Theme.chrome_hover : transparent);
-            animate background { duration: 100ms; }
-            ta := TouchArea { clicked => { root.picked(idx); } }
-            HorizontalLayout {
-                padding-left: Theme.gap_sm;
-                padding-right: Theme.gap_sm;
-                spacing: Theme.gap_sm;
-                cell := Rectangle {
-                    width: 12px;
-                    dot := Rectangle {
-                        visible: it.has_update || it.status == "running";
-                        background: it.has_update ? Theme.warn : Theme.ok;
-                        width: 8px;
-                        height: 8px;
-                        border-radius: 4px;
-                        y: (parent.height - self.height) / 2;
-                    }
-                }
-                nametxt := Text {
-                    text: it.name;
-                    color: idx == root.selected ? Theme.teal : Theme.text_1;
-                    font-size: Theme.font_md;
-                    font-weight: idx == root.selected ? 600 : 400;
-                    vertical-alignment: center;
-                }
-            }
+        Rectangle { height: Theme.gap_sm; vertical-stretch: 0; }
+        RailRow {
+            label: "工作台";
+            active: root.home_selected;
+            tip: "回到模块清单;按 Esc 也从任何页面回到这里。";
+            picked => { root.home-picked(); }
+        }
+        for it[idx] in root.items: RailRow {
+            label: it.name;
+            active: idx == root.selected;
+            show-dot: it.has_update || it.status == "running" || it.status == "external";
+            dot-color: it.has_update ? Theme.warn
+                : it.status == "external" ? Theme.info : Theme.ok;
+            badge: NavWords.badge(it);
+            tip: NavWords.tip(it);
+            picked => { root.picked(idx); }
         }
         Rectangle { vertical-stretch: 1; }
         // 捷径说明:两个键 main.slint 都真接了(rootkeys.key-pressed)。

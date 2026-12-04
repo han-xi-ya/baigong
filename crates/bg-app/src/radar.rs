@@ -62,8 +62,8 @@ fn clean(spec: &Spec, raw: &str) -> String {
 ///    版本表照列、手动追更照走,只是不点亮"可用更新";
 /// 3. 未安装 —— 雷达只管"有更新",安装走版本表;
 /// 4. 无更高可版本 —— 真的没新版。
-///   1/2 两条由 [`Spec::radar_eligible`] 一起收口,**本函数不许自己拼条件** ——
-///   两条轴各管一头(正交性论证见该函数),在这里分叉写两次就会漂移。
+///    1/2 两条由 [`Spec::radar_eligible`] 一起收口,**本函数不许自己拼条件** ——
+///    两条轴各管一头(正交性论证见该函数),在这里分叉写两次就会漂移。
 pub fn pick_update(spec: &Spec, installed: Option<&str>, releases: &[Release]) -> Option<Hit> {
     // 出处:piik/module.go:6-13「刻意不实现 extapi.UpdateChecker…后人勿把它当遗漏
     // 顺手补上 CheckUpdate」(比较链保留但不接,check_update.go:31)。改前这里只认

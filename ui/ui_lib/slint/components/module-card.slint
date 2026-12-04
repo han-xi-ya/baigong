@@ -1,6 +1,23 @@
-// ModuleCardRow:首页/目录行(状态徽标 + 更新红点)。
+// ModuleCardRow:首页/目录行(状态徽标 + 更新标记),键盘可达。
+//
+// ── 这一行的三条纪律(2026-12-04 真窗截图判据,不是读代码读出来的)──
+// 1. 更新标记必须贴着版本号。上一版它挂在行中段一个 10px 空槽里,离右边的版本胶囊
+//    约 30px、离左边的模块名约 12px —— 两头不靠,渲出来像个孤立的调试点。
+// 2. 标记必须带话。光一颗琥珀点没说明任何事;导航栏早就用「有更新」这个词
+//    (components/navrail.slint 的 badge),首页同一件事必须同一套话。
+//    另外「没装过」的行不该说「有更新」:installed 为空时 latest 只是「可装的版本」,
+//    所以那种行写「可安装」—— 上一版照样点亮,等于骗人。
+// 3. 行必须 Tab 得上、Enter/Space 进得去、焦点看得见。上一版只有一个 TouchArea:
+//    鼠标点得动,键盘永远走不到(与导航栏上一版同一个毛病,修法则同构 RailRow:
+//    零尺寸 FocusScope 只管键盘 + 2px 焦点环 + 点击时 fs.focus())。
+//    焦点环配色与按钮同一档(浅 α.8 / 深 α.65,hanxi tokens.css:121/286)。
+//    缺 Theme.focus_ring token,已上报主会话;这里先按同一式子合成,不是魔法数。
 import { Theme } from "../theme.slint";
 import { VersionBadge, FormChip } from "badges.slint";
+
+global RowFocus {
+    out property <color> ring: Theme.teal.with-alpha(Theme.is-dark ? 0.65 : 0.8);
+}
 
 export struct ModuleCard {
     id: string,
@@ -13,37 +30,113 @@ export struct ModuleCard {
     hidden: bool,
 }
 
+// 更新标记:琥珀点 + 话,点与词同一基线(点 = Theme.gap_sm = 8px,与导航栏同一尺寸)
+component UpdateMark inherits Rectangle {
+    in property <string> word;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    height: 100%;
+    width: lab.preferred-width + Theme.gap_sm + Theme.gap_xs;
+    dot := Rectangle {
+        width: Theme.gap_sm; height: Theme.gap_sm;
+        x: 0; y: (parent.height - self.height) / 2;
+        border-radius: Theme.gap_sm / 2;
+        background: Theme.warn;
+    }
+    lab := Text {
+        x: Theme.gap_sm + Theme.gap_xs;
+        width: parent.width - Theme.gap_sm - Theme.gap_xs;
+        vertical-alignment: center;
+        text: root.word;
+        color: Theme.warn;
+        font-size: Theme.font_xs;
+    }
+}
+
 export component ModuleCardRow inherits Rectangle {
     in property <ModuleCard> card;
     callback opened(id: string);
 
-    height: 44px;
+    height: Theme.control_h_lg + Theme.gap_sm;   // 44 = 输入框档 + 一口 gap_sm
+    min-width: 0px;
     border-radius: Theme.radius;
-    background: Theme.surface_1;
-    ta := TouchArea { clicked => { root.opened(root.card.id); } }
+    // 屏读:整行是一个按钮,读得出「哪个模块 / 装了什么 / 有什么可做」
+    accessible-role: button;
+    accessible-label: root.card.name
+        + (root.card.installed != "" ? ",已装 " + root.card.installed : ",未安装")
+        + (mark-word != "" ? "," + mark-word : "");
+    accessible-description: "打开 " + root.card.name + " 的托管页(Enter 或 Space)。";
 
-    HorizontalLayout {
-        spacing: Theme.gap_md;
-        padding-left: Theme.gap_md;
-        padding-right: Theme.gap_md;
-        VerticalLayout {
-            alignment: center;
-            spacing: 0px;
-            Text { text: root.card.name; color: Theme.text_1; font-size: Theme.font_md; }
-            Text { text: root.card.category; color: Theme.text_3; font-size: Theme.font_xs; }
+    // 「有更新」/「可安装」的唯一判据:装过且新版 ≠ 已装 = 有更新;
+    // 没装过但有雷达新版 = 可安装;两者都不成立就不出标记。
+    property <string> mark-word: root.card.latest == "" ? ""
+        : root.card.installed == "" ? "可安装"
+        : root.card.latest != root.card.installed ? "有更新" : "";
+
+    box := Rectangle {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.radius;
+        // 底色三档:静置白卡 / hover 上浮 / 焦点不靠底色(靠环)—— 与按钮四态同一逻辑
+        background: ta.has-hover ? Theme.hover : Theme.surface_1;
+        animate background { duration: 100ms; }
+        // 焦点环:outline 2px + offset 2px(形制同 RailRow / BaigongButton)
+        ring := Rectangle {
+            visible: fs.has-focus;
+            x: -(Theme.gap_xs / 2); y: -(Theme.gap_xs / 2);
+            width: parent.width + Theme.gap_xs;
+            height: parent.height + Theme.gap_xs;
+            border-radius: Theme.radius + Theme.gap_xs / 2;
+            border-width: 2px;
+            border-color: RowFocus.ring;
         }
-        dotcell := Rectangle {
-            width: 10px;
-            dot := Rectangle {
-                visible: root.card.latest != "" && root.card.latest != root.card.installed;
-                background: Theme.warn;
-                width: 8px;
-                height: 8px;
-                border-radius: 4px;
-                y: (parent.height - self.height) / 2;
+        hl := HorizontalLayout {
+            x: 0; y: 0;
+            width: parent.width;
+            height: parent.height;
+            spacing: Theme.gap_md;
+            padding-left: Theme.gap_md;
+            padding-right: Theme.gap_md;
+            texts := VerticalLayout {
+                horizontal-stretch: 0;
+                vertical-stretch: 0;
+                alignment: center;
+                spacing: 0px;
+                Text { text: root.card.name; color: Theme.text_1; font-size: Theme.font_md; }
+                Text { text: root.card.category; color: Theme.text_3; font-size: Theme.font_xs; }
             }
+            Rectangle { horizontal-stretch: 1; min-width: 0px; }
+            // 右组:版本胶囊 → 更新标记,两者只隔一口 gap_sm(上一版中间还夹着一个
+            // 10px 空槽 + 两档 gap_md 间距,所以点看着离版本号远)
+            if root.card.installed != "": VersionBadge { version: root.card.installed; }
+            if root.mark-word != "": UpdateMark { word: root.mark-word; }
+            // 形态胶囊:ModuleCard 契约里还没有形态字段(§2.1 只有 name/category/status/
+            // installed/latest/pre/hidden),上一版写的是 FormChip { label: "" } —— 空标签
+            // 元素 visible:false 但布局照留 10px 槽 + 12px 间距(档案 #25),等于每行白丢
+            // 22px。字段到位后这里改成 `if root.card.form != ""`,现在整件缺席。
+            // 已上报主会话:ModuleCard 缺 form: string。
         }
-        VersionBadge { version: root.card.installed; }
-        FormChip { label: ""; } // 形态标签由 spec::AssetRule 驱动,波 0 接线后填充
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            fs.focus();
+            root.opened(root.card.id);
+        }
+    }
+    // 零尺寸焦点域:不吃点击,只管键盘(同构 navrail.slint RailRow 与标准件
+    // slint 1.19.1 widgets/fluent/button.slint:112-125)
+    fs := FocusScope {
+        x: 0; y: 0;
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.opened(root.card.id);
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
     }
 }

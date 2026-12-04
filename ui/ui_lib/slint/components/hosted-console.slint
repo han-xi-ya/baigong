@@ -1,9 +1,9 @@
-import { BaigongButton, BtnTone } from "button.slint";
 // HostedConsole —— 35 托管共用的控制台。版式对齐 hanxi:
 // 页标题 font_xl + 状态 chip(软底)+ ver-pill + 单张版本表
 // (hanxi 原型就是一张表:每行 = 版本 + 动作钮;双栏在窄窗必挤掉按钮,已废)。
 // 版本表本体检出至 components/version-table.slint(T-A);本文件保留壳与辅助区:
-// 操作条、分通道错误、能力元信息、进度、日志。
+// 操作条、分通道错误、存储可观测性字段条(TASKS-STORAGE §2 E,原「能力元信息条」
+// 的扩展:安装位置/数据目录/快捷方式/仓库,运行类 chip 挪进页头)、进度、日志。
 // 辅助区按能力渲染(TASKS §3 T-A:空/false 不渲染)—— hanxi 未实现,百工新增:
 // §2.1 的 config_dir/repo_url/pid/has_main_window/has_stdout_log/actions 空值即整区缺席,
 // 错误分 本地账本/远端 两通道各自重试(hanxi 仅 Snipaste 方言视图有,§1 超越点 6)。
@@ -12,6 +12,7 @@ import { VersionRow, ActionItem } from "../state.slint";
 import { BaigongButton, BtnTone, BtnGlyph } from "button.slint";
 import { LogStream, LogLine } from "logstream.slint";
 import { VersionTable } from "version-table.slint";
+import { NoteBar } from "feedback.slint";
 import { ScrollView } from "std-widgets.slint";
 
 // main.slint 既有 `import { VersionRow } from "components/hosted-console.slint"` 不动,
@@ -39,7 +40,10 @@ component VersionBadgeLite inherits Rectangle {
     }
 }
 
-// 能力元信息胶囊(PID / 运行时长 / 配置目录);cap>0 时长文省略(路径截断,全文仅视觉截断)
+// 能力元信息胶囊(PID / 运行时长);cap>0 时长文省略(路径截断,全文仅视觉截断)
+// 2026-12-04 存储可观测性轮:本件从「能力元信息条」搬进页头标题行 ——
+// 信息条让位给安装位置/数据目录/快捷方式三组字段后放不下运行类 chip,
+// 而 PID/时长本就是「运行状态」的补充,与状态 chip 同排语义更顺(判据:真窗出图)。
 component MetaChip inherits Rectangle {
     in property <string> text;
     in property <length> cap: 0px;
@@ -60,6 +64,167 @@ component MetaChip inherits Rectangle {
         font-size: Theme.font_xs;
         font-family: Theme.mono_font;
         overflow: elide;
+    }
+}
+
+// ── 存储可观测性字段条的度量与折叠阈值单源(同 VCol 的纪律:不写魔法数,
+//    阈值 = 各组最小需求逐项累加 + 优先级余量;真窗 2026-12-04 出图复核) ──
+global MBand {
+    out property <length> lbl: 26px;           // 两字标签(安装/数据/快捷)font_xs 实测 24,留 2
+    out property <length> btn: 56px;           // 行内两字钮最小宽(与 VCol.btn-install 同档)
+    out property <length> path-min: 56px;      // 路径省略保底 ≈「D:\bg\…」仍可辨是路径
+    out property <length> size-min: 66px;      // 「约 1.2 GB」mono 11px 实测 ~60,留 6
+    out property <length> chip: 76px;          // 快捷状态胶囊:四字档「指向已变」44 + 内衬 18,留 14
+    out property <length> gi: Theme.gap_xs;    // 组内间距
+    out property <length> gg: Theme.gap_sm;    // 组间间距(含分隔线两侧)
+    // 各组最小需求(组内固定件之和;路径/尾部文字另有 stretch,空间不足先省略它们)
+    out property <length> w-install: lbl + path-min + btn + btn + size-min + 2 * gi + 2 * gg; // 278
+    out property <length> w-data: lbl + path-min + btn + size-min + 2 * gi + gg;               // 220
+    out property <length> w-short: lbl + chip + btn + 2 * gi;                                  // 166
+    // 文件数段的登场门槛:它排在「路径全文 + 体积主句」之后让位 ——
+    // path-full 取常见落位路径实测宽(D:\bg\versions\airsnip\1.1.1,mono 11px ≈ 130),
+    // w-files 取「· 348 个文件」实测 ≈ 60。640 档(条实宽 375)够不到 → 文件数整段
+    // 缺席、路径读全文;860 档(595)起文件数回场。上一版让它参与省略,
+    // 渲出「约 1.2 GB · 3…」半截数字两头都读不通(2026-12-04 出图判据)。
+    out property <length> path-full: 130px;
+    out property <length> w-files: 60px;
+    // 安装组「全文相」需求宽:路径全文 + 两钮 + 体积主句 + 文件数 + 组内间距
+    out property <length> w-install-full:
+        lbl + path-full + 2 * btn + size-min + 2 * gi + 2 * gg + w-files; // 418
+    // 折叠余量:下一优先级组登场前,要求上一组不仅「挤得下」还要「读得开」。
+    // keep1 给数据组尾部留一口;keep2 给快捷组的 reason/旧指向留省略起点。
+    out property <length> keep1: Theme.gap_xl + Theme.gap_xs;  // 28:条内字段呼吸下限
+    out property <length> keep2: Theme.gap_lg + Theme.gap_xs;  // 20:长尾文字起步宽
+    // 工具条分行判据(640 真窗出图判据 2026-12-04:刷新/启动/唤窗/停止 + 全部
+    // spec 动作钮硬挤一行,窄窗下「打开设置面板」被窗缘裁掉半颗 —— 拆成
+    // 「核心钮一行 + spec 动作一行」;宽窗够排时才合并)。
+    // core = 四颗定长钮实测 ≈308;act = 单颗动作钮均值(4 字标签 + 内衬 + 间距)≈96。
+    out property <length> tb-core: 300px;
+    out property <length> tb-act: 96px;
+}
+
+// 组间分隔线(1px,Theme.border;外层铺满行高、内层定长居中 —— Rectangle
+// 没有 per-item 对齐属性,只能自己造居中的线芯)
+component DividerLine inherits Rectangle {
+    horizontal-stretch: 0;
+    width: 1px;
+    inner := Rectangle {
+        width: 1px;
+        height: Theme.btn_icon_size;
+        y: (parent.height - self.height) / 2;
+        background: Theme.border;
+    }
+}
+
+// 字段条组标签(两字动词化名词,屏读全称在容器 accessible-label;
+// 文案纪律两字优先 —— button.slint 文件头「间距阶梯」同条款)
+component BandLabel inherits Text {
+    horizontal-stretch: 0;
+    vertical-alignment: center;
+    color: Theme.text_3;
+    font-size: Theme.font_xs;
+}
+
+// 软底状态胶囊(快捷方式四态用;配色与页头 status_chip 同一 tone 阶梯)
+component TonePill inherits Rectangle {
+    in property <string> text;
+    in property <color> fg: Theme.text_2;
+    in property <color> bg: Theme.soft;
+    in property <bool> outlined: false;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    height: 20px;
+    width: lab.preferred-width + 18px;
+    border-radius: Theme.radius_pill;
+    background: bg;
+    border-width: 1px;
+    border-color: outlined ? fg.with-alpha(0.35) : transparent;
+    lab := Text {
+        x: 9px;
+        vertical-alignment: center;
+        text: root.text;
+        color: root.fg;
+        font-size: Theme.font_xs;
+    }
+}
+
+// 路径文本(mono,可省略;全文在父容器 accessible-label,屏读不丢字)。
+// stretch 0 + min:宽窗显全文(钮紧跟路径,读起来是一组),窄窗先省略到保底宽 ——
+// 上一版 stretch 1 让路径盒吃掉整行余量,「打开」被推到行尾,和路径文字脱节
+// (2026-12-04 真窗 dataunknown 出图判据)。
+component PathText inherits Text {
+    horizontal-stretch: 0;
+    min-width: MBand.path-min;
+    vertical-alignment: center;
+    color: Theme.text_1;
+    font-size: Theme.font_xs;
+    font-family: Theme.mono_font;
+    overflow: elide;
+}
+
+// 体积文本(「约 / 至少」措辞在此合成 —— 数值本身单源 install/data_size_text,
+// UI 不再格式化数字;见 TASKS-STORAGE §2 B 与「体积是缓存的,不许实时口吻」)
+component SizeText inherits Text {
+    horizontal-stretch: 0;
+    min-width: MBand.size-min;
+    vertical-alignment: center;
+    color: Theme.text_2;
+    font-size: Theme.font_xs;
+    overflow: elide;
+}
+
+// 文件数文本:与体积分开摆 —— 空间不足时它先被省略(保底 0 宽 = 整段消失),
+// 「约 1.2 GB」这种主句永远读得完整;上一版拼成一句,860 档省略在数字中间
+// 「约 1.2 GB · 3…」两头都读不通(2026-12-04 出图判据)。全文在屏读文本流。
+component FilesText inherits Text {
+    horizontal-stretch: 0;
+    min-width: 0px;
+    vertical-alignment: center;
+    color: Theme.text_3;
+    font-size: Theme.font_xs;
+    // clip 而非 elide:兜底让位时整段无声消失,不留「· …」这种半截标点
+    overflow: clip;
+}
+
+// spec 动作钮组(工具条右段或独立一行共用):
+// 隐藏件 = band-claimed 的五个 id。Slint 1.19 语法没有 `for x: if cond:`
+// (search-palette.slint:162 同结论),而布局对 0 宽子项仍计间距 —— 故每件套
+// 一个「0 尺寸包裹 + 自带右口间距(容器 spacing:0)」,隐藏件连间距一起归零,
+// 不留隐形空隙(档案 #25 的同一课,连 spacing 也算账)。
+global BandActions {
+    // 工具条不再渲染的动作 id:前四个由存储字段条原位展示,import_local 引擎
+    // 未接线本轮隐藏(点了只会拿「未知方法」回执;引擎通道接好后从这里删一条
+    // 即回显)。过滤只发生在 UI 渲染层:actions[] 模型与 spec 声明面原样不动,
+    // Rust 侧对动作集合的穷举断言(如 flclash_spec「ids == [import_local]」)不受影响。
+    public pure function claimed(id: string) -> bool {
+        return id == "open_dir" || id == "open_config_dir" || id == "open_repo"
+            || id == "create_shortcut" || id == "import_local";
+    }
+}
+
+component SpecActions inherits Rectangle {
+    in property <[ActionItem]> actions;
+    in property <bool> busy: false;
+    callback run(id: string);
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    width: sal.preferred-width;
+    height: sal.preferred-height;
+    sal := HorizontalLayout {
+        spacing: 0px;
+        for a in root.actions: Rectangle {
+            horizontal-stretch: 0;
+            vertical-stretch: 0;
+            width: BandActions.claimed(a.id) ? 0px : aa.width + Theme.gap_sm;
+            height: BandActions.claimed(a.id) ? 0px : aa.height;
+            aa := BaigongButton {
+                text: a.label;
+                tone: BtnTone.secondary;
+                enabled-state: !root.busy;
+                visible: !BandActions.claimed(a.id);
+                clicked => { root.run(a.id); }
+            }
+        }
     }
 }
 
@@ -87,6 +252,22 @@ export component HostedConsole inherits Rectangle {
     in property <bool> has_main_window: true;  // 未接线=显示唤窗钮(现状行为);spec 判定后由 Rust 置 false
     in property <bool> has_stdout_log: true;   // 未接线=日志区在场(现状行为);T-C 声明后空则隐藏
     in property <[ActionItem]> actions;
+
+    // ── 存储可观测性(TASKS-STORAGE §2 B;名字逐字照 hosted_overview 下发键,
+    //    Rust 泵直写 HostedState,这里只转发。在场判据 = size_text != ""
+    //    (整组同生同灭);「扫到空目录」显「—」,与「没扫出来」(缺席)可分 ──
+    in property <string> install_dir: "";
+    in property <float> install_files: -1;
+    in property <bool> install_partial: false;
+    in property <string> install_size_text: "";
+    // 数据目录路径单源 = config_dir(上面既有输入),后端不发第二个同值键
+    in property <bool> data_partial: false;
+    in property <string> data_size_text: "";
+    in property <string> shortcut_state: "absent";
+    in property <string> shortcut_reason: "";
+    in property <string> shortcut_target: "";
+    in property <bool> data_dir_shared: false;
+    in property <string> data_dir_note: "";
 
     callback install(version: string);
     callback uninstall(version: string);
@@ -124,6 +305,67 @@ export component HostedConsole inherits Rectangle {
         : root.status == "failed" ? "失败"
         : root.status == "unconfirmed" ? "状态未确认" : root.status;
 
+    // ── 存储字段条折叠链(任务书优先级:安装位置 > 数据目录 > 快捷方式 > 仓库;
+    //    折叠一律 `if cond:` 条件实例化 —— Slint 布局对 visible:false 子项仍保留
+    //    min/max 槽位,档案 #25,visible 开关会造成隐形空隙甚至裁切) ──
+    // 判据基准是条实宽(窗宽 − 页内衬 gap_lg×2),不是窗口宽:rootvl 的 padding
+    // 会把 32px 从可用宽里先扣掉,拿 root.width 比较会让每一级阈值虚高 32px。
+    property <length> bandw: Math.max(0px, root.width - 2 * Theme.gap_lg);
+    property <bool> has-install: root.install_dir != "";
+    // 数据组在场判据:路径(config_dir 单源)或体积任一有值;两者全空 = 整组无话可说
+    property <bool> has-data: root.config_dir != "" || root.data_size_text != "";
+    // 数据组门槛:安装组若在场,必须连带它「装在哪」一起读得开(优先级链)
+    property <length> t-data:
+        (root.has-install ? MBand.w-install + MBand.gg : 0px) + MBand.w-data;
+    property <bool> show-data: root.has-data && root.bandw >= root.t-data;
+    // 已排进条里的更高优先级需求宽度(逐链累加,show-data 用上面结果,无环)
+    property <length> need1: (root.has-install ? MBand.w-install : 0px)
+        + (root.show-data ? (root.has-install ? MBand.gg : 0px) + MBand.w-data : 0px);
+    // 快捷组门槛:更高优先级全部完整在场(数据缺失则不算挡路)再加余量;
+    // shortcut_state 恒有值,组本身总是「有话可说」,门槛只由优先级链决定
+    property <length> t-short: root.need1 + MBand.keep1;
+    property <bool> show-short: (!root.has-data || root.show-data)
+        && root.bandw >= root.t-short;
+    // 仓库钮门槛:快捷组之后(任务书把它排最低;与旧版一样,repo_url 空整钮缺席)
+    property <bool> show-repo: root.show-short && root.repo_url != ""
+        && root.bandw >= root.t-short + MBand.keep2;
+
+    // 快捷方式四态(§2 B shortcut_state;未知值直显原串,不假装认识)
+    property <string> sc-text: root.shortcut_state == "created" ? "已创建"
+        : root.shortcut_state == "stale" ? "指向已变"
+        : root.shortcut_state == "failed" ? "创建失败"
+        : root.shortcut_state == "absent" ? "未创建" : root.shortcut_state;
+    property <color> sc-fg: root.shortcut_state == "created" ? Theme.ok
+        : root.shortcut_state == "stale" ? Theme.warn
+        : root.shortcut_state == "failed" ? Theme.danger : Theme.text_2;
+    property <color> sc-bg: root.shortcut_state == "created" ? Theme.ok_soft
+        : root.shortcut_state == "stale" ? Theme.warn_soft
+        : root.shortcut_state == "failed" ? Theme.danger_soft : Theme.soft;
+
+    // 体积呈现措辞合成(数值单源 *_size_text,UI 不二次加工):
+    //  · 缓存口径:TTL 300s 且无 age 字段(后端缺口,已排期)→ 一律「约」字,不许实时口吻;
+    //  · partial:「至少 N(未统计完)」——「约」会变成假装精确,禁用;
+    //  · 「—」= 扫到空目录(human_size falsy 口径),是数值档,不加「约」前缀。
+    pure public function size-say(s: string, partial: bool) -> string {
+        return s == "—" ? s : (partial ? "至少 " : "约 ") + s;
+    }
+    // 文件数后缀(-1 = 整组缺席时未下发;与体积同生同灭,0 是真 0)。
+    // 「个文件」全称照 TASKS-STORAGE §2 E 示例口径「1.2 GB · 348 个文件」。
+    pure public function files-say(n: float) -> string {
+        return n >= 0 ? " · " + Math.round(n) + " 个文件" : "";
+    }
+
+    // 工具条合并判据:核心四钮 + 每颗动作钮均值 ×数量 排得下才并行(见 MBand.tb-*)
+    property <bool> tb-inline: root.bandw >= MBand.tb-core + root.actions.length * MBand.tb-act;
+    // 文件数段登场判据:整行(含已排场的更高优先级组、两枚「未统计完」胶囊)
+    // 都装得下「全文相」才出现。上一版只算安装组自己(418),860 档数据组同排后
+    // 行超预算,文件数被裁成「· 3」残字挂在行中(2026-12-04 放大出图判据)——
+    // 登场条件必须对全行负责。
+    property <bool> show-files: root.bandw >= MBand.w-install-full
+        + (root.install_partial ? MBand.chip + MBand.gi : 0px)
+        + (root.show-data ? MBand.gg + MBand.w-data
+                          + (root.data_partial ? MBand.chip + MBand.gi : 0px) : 0px);
+
     // Rectangle 根的直接子布局不自动铺满(实测):显式绑 parent
     rootvl := VerticalLayout {
         x: 0; y: 0;
@@ -146,6 +388,10 @@ export component HostedConsole inherits Rectangle {
                 overflow: elide;
                 vertical-alignment: center;
             }
+            // 运行类 chip 挪进页头(原能力元信息条让位给存储字段条,见 MetaChip 注):
+            // 与状态 chip 同排 = 「现在跑得怎么样」都在一行;缺席用 if 条件实例化
+            if root.pid_text != "": MetaChip { text: "PID " + root.pid_text; }
+            if root.uptime_text != "": MetaChip { text: "运行 " + root.uptime_text; }
             status_chip := Rectangle {
                 horizontal-stretch: 0;
                 vertical-stretch: 0;
@@ -164,114 +410,225 @@ export component HostedConsole inherits Rectangle {
             if root.installed_version != "": VersionBadgeLite { version: root.installed_version; }
         }
 
-        // ── 操作条:独立一行(窄窗塞不下 4 钮 + 标题,拆行是 hanxi 控制条同构) ──
-        toolbar := HorizontalLayout {
-            spacing: Theme.gap_sm;
-            BaigongButton {
-                text: "刷新";
-                glyph: BtnGlyph.refresh;
-                tone: BtnTone.secondary;
-                enabled-state: !root.busy;
-                clicked => { root.refresh(); }
+        // ── 操作条:核心控制一行;spec 动作钮够宽则并入行尾,不够则独立成行
+        //    (640 真窗出图判据:九钮挤一行会把「打开设置面板」裁到窗外)。
+        //    分行判据 = 核心四钮定长 + 每颗动作钮均值 × 数量,估算口径见 MBand.tb-*。
+        toolbar := VerticalLayout {
+            vertical-stretch: 0;
+            spacing: Theme.gap_xs;
+            tbtop := HorizontalLayout {
+                spacing: Theme.gap_sm;
+                vertical-stretch: 0;
+                BaigongButton {
+                    text: "刷新";
+                    glyph: BtnGlyph.refresh;
+                    tone: BtnTone.secondary;
+                    enabled-state: !root.busy;
+                    clicked => { root.refresh(); }
+                }
+                BaigongButton {
+                    // 一屏唯一 primary(ControlSystem 权重纪律 2026-12-04):页头主操作档 34px
+                    text: "启动";
+                    glyph: BtnGlyph.play;
+                    tone: BtnTone.primary;
+                    height: Theme.btn_h_cta;
+                    enabled-state: (root.status == "stopped" || root.status == "external") && !root.busy;
+                    clicked => { root.start(); }
+                }
+                // 唤窗按能力渲染:has_main_window=false 整钮不实例化(§3 T-A「辅助区按能力渲染」;
+                // Slint 布局对 visible=false 仍留位,故必须 if;置灰留着只会误导「稍后可点」)
+                if root.has_main_window: BaigongButton {
+                    text: "唤窗";
+                    glyph: BtnGlyph.window;
+                    tone: BtnTone.secondary;
+                    enabled-state: (root.status == "running" || root.status == "external") && !root.busy;
+                    clicked => { root.activate(); }
+                }
+                BaigongButton {
+                    text: "停止";
+                    glyph: BtnGlyph.stop;
+                    tone: BtnTone.secondary;
+                    enabled-state: root.status == "running" && !root.busy;
+                    clicked => { root.stop(); }
+                }
+                if root.tb-inline: Rectangle { horizontal-stretch: 1; }
+                if root.tb-inline: SpecActions {
+                    actions: root.actions;
+                    busy: root.busy;
+                    run(id) => { root.run-action(id); }
+                }
             }
-            BaigongButton {
-                // 一屏唯一 primary(ControlSystem 权重纪律 2026-12-04):页头主操作档 34px
-                text: "启动";
-                glyph: BtnGlyph.play;
-                tone: BtnTone.primary;
-                height: Theme.btn_h_cta;
-                enabled-state: (root.status == "stopped" || root.status == "external") && !root.busy;
-                clicked => { root.start(); }
-            }
-            // 唤窗按能力渲染:has_main_window=false 整钮不实例化(§3 T-A「辅助区按能力渲染」;
-            // Slint 布局对 visible=false 仍留位,故必须 if;置灰留着只会误导「稍后可点」)
-            if root.has_main_window: BaigongButton {
-                text: "唤窗";
-                glyph: BtnGlyph.window;
-                tone: BtnTone.secondary;
-                enabled-state: (root.status == "running" || root.status == "external") && !root.busy;
-                clicked => { root.activate(); }
-            }
-            BaigongButton {
-                text: "停止";
-                glyph: BtnGlyph.stop;
-                tone: BtnTone.secondary;
-                enabled-state: root.status == "running" && !root.busy;
-                clicked => { root.stop(); }
-            }
-            Rectangle { horizontal-stretch: 1; }
-            // spec 自定义动作(T-C actions[],如 AirSnip「截图」);空数组不渲染
-            for a in root.actions: BaigongButton {
-                text: a.label;
-                tone: BtnTone.secondary;
-                enabled-state: !root.busy;
-                clicked => { root.run-action(a.id); }
+            if !root.tb-inline && root.actions.length > 0: SpecActions {
+                actions: root.actions;
+                busy: root.busy;
+                run(id) => { root.run-action(id); }
             }
         }
 
-        // ── 分通道错误(§1 超越点 6:hanxi 未实现,百工新增 —— 只有 Snipaste 方言视图有;
-        //    §2.1 installed_error/remote_error 互不拖累,各自带重试) ──
-        if root.remote_error != "": HorizontalLayout {
-            spacing: Theme.gap_sm;
+        // ── 存储可观测性字段条(TASKS-STORAGE §2 E;折叠链见上面 show-* 推导)──
+        // 行 1 = 安装位置 + 数据目录;行 2 = 快捷方式 + 仓库;行 3 = 共享附注。
+        // 所有缺席一律 `if cond:` 条件实例化(档案 #25:visible:false 仍占位)。
+        if root.has-install || root.show-data || root.show-short
+            || root.data_dir_note != "": VerticalLayout {
             vertical-stretch: 0;
-            rtxt := Text {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                vertical-alignment: top;
-                text: "远端通道失败(不影响已装列表):" + root.remote_error;
-                color: Theme.danger;
-                font-size: Theme.font_sm;
-                wrap: word-wrap;
-            }
-            BaigongButton {
-                text: "重试";
-                tone: BtnTone.secondary;
-                height: Theme.btn_h_row;
-                btn-min-w: 52px;
-                enabled-state: !root.busy;
-                vertical-stretch: 0;
-                clicked => { root.retry("remote"); }
-            }
-        }
-        if root.installed_error != "": HorizontalLayout {
-            spacing: Theme.gap_sm;
-            vertical-stretch: 0;
-            ltxt := Text {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                vertical-alignment: top;
-                text: "本地账本失败(不影响远端列表):" + root.installed_error;
-                color: Theme.danger;
-                font-size: Theme.font_sm;
-                wrap: word-wrap;
-            }
-            BaigongButton {
-                text: "重试";
-                tone: BtnTone.secondary;
-                height: Theme.btn_h_row;
-                btn-min-w: 52px;
-                enabled-state: !root.busy;
-                vertical-stretch: 0;
-                clicked => { root.retry("local"); }
-            }
-        }
+            spacing: Theme.gap_xs;
 
-        // ── 能力元信息条:空项不渲染(§3 T-A) ──
-        if root.pid_text != "" || root.uptime_text != ""
-            || root.config_dir != "" || root.repo_url != "": HorizontalLayout {
-            spacing: Theme.gap_sm;
-            vertical-stretch: 0;
-            if root.pid_text != "": MetaChip { text: "PID " + root.pid_text; }
-            if root.uptime_text != "": MetaChip { text: "运行 " + root.uptime_text; }
-            if root.config_dir != "": MetaChip { text: "配置 " + root.config_dir; cap: 260px; }
-            if root.repo_url != "": BaigongButton {
-                text: "仓库";
-                tone: BtnTone.secondary;
-                height: Theme.btn_h_row;
-                btn-min-w: 56px;
-                enabled-state: !root.busy;
+            // ── 行 1:安装位置(优先级 1,永不折叠;未装/判读失败时 install_dir
+            //    为 null → 整组缺席,而不是显示一条空路径)+ 数据目录(优先级 2)──
+            if root.has-install || root.show-data: HorizontalLayout {
+                spacing: Theme.gap_sm;
                 vertical-stretch: 0;
-                clicked => { root.open-url(root.repo_url); }
+                if root.has-install: HorizontalLayout {
+                    // 组必须显式 stretch 0:Slint 布局件的默认 stretch 是 1,
+                    // 不锁死就会把行尾余量吸进组内均摊,钮与路径之间拉出大空腔
+                    // (notinstalled 1000 档出图判据,2026-12-04)
+                    horizontal-stretch: 0;
+                    spacing: Theme.gap_xs;
+                    BandLabel { text: "安装"; accessible-label: "安装位置"; }
+                    PathText { text: root.install_dir; }
+                    BaigongButton {
+                        // 两字钮 + 屏读全称:同屏两颗「打开」靠原位标签消歧,
+                        // 六字全称钮会把这些行撑爆(真窗 640 档实测)
+                        text: "打开";
+                        tone: BtnTone.secondary;
+                        height: Theme.btn_h_row;
+                        btn-min-w: MBand.btn;
+                        enabled-state: !root.busy;
+                        accessible-role: button;
+                        accessible-label: "打开安装目录";
+                        clicked => { root.run-action("open_dir"); }
+                    }
+                    BaigongButton {
+                        text: "复制";
+                        tone: BtnTone.secondary;
+                        height: Theme.btn_h_row;
+                        btn-min-w: MBand.btn;
+                        // 复用既有 copy 通道(pump「纯 UI 动作:剪贴板」,今天就能用,
+                        // 不新增命令面;复制的是原始路径,UI 未加工)
+                        accessible-role: button;
+                        accessible-label: "复制安装目录路径";
+                        clicked => { root.copy-line(root.install_dir); }
+                    }
+                    if root.install_size_text != "": SizeText {
+                        text: root.size-say(root.install_size_text, root.install_partial);
+                    }
+                    if root.install_files >= 0 && root.show-files: FilesText {
+                        text: root.files-say(root.install_files);
+                    }
+                    // partial 必须在场可辨(任务书:不许假装精确);琥珀软底 = warn 档
+                    if root.install_partial: TonePill {
+                        text: "未统计完"; fg: Theme.warn; bg: Theme.warn_soft; outlined: true;
+                    }
+                }
+                // 数据组在场判据:路径(config_dir 单源)或体积任一有值。
+                // 「目录不存在/记号展不开」→ data_size_text 空 → 体积与「未统计完」缺席,
+                // 只留路径 + 打开钮:绝不渲染成「0 字节」(§2 B null 语义)
+                if root.show-data: DividerLine {}
+                if root.show-data: HorizontalLayout {
+                    horizontal-stretch: 0; // 同安装组:锁 stretch,余量归行尾垫片
+                    spacing: Theme.gap_xs;
+                    BandLabel { text: "数据"; accessible-label: "数据目录"; }
+                    PathText { text: root.config_dir; }
+                    BaigongButton {
+                        text: "打开";
+                        tone: BtnTone.secondary;
+                        height: Theme.btn_h_row;
+                        btn-min-w: MBand.btn;
+                        enabled-state: !root.busy;
+                        accessible-role: button;
+                        accessible-label: "打开数据目录";
+                        clicked => { root.run-action("open_config_dir"); }
+                    }
+                    if root.data_size_text != "": SizeText {
+                        // 数据组只报体积(任务书口径:路径+打开+体积+共享附注;
+                        // 文件数留给安装组 —— 两处都报会把两条路径挤成省略号)
+                        text: root.size-say(root.data_size_text, root.data_partial);
+                    }
+                    if root.data_partial: TonePill {
+                        text: "未统计完"; fg: Theme.warn; bg: Theme.warn_soft; outlined: true;
+                    }
+                }
+                // 行尾垫片:余量交给它,各组左聚成团、钮贴着宾语(没有 stretch 件时
+                // Slint 布局会把余量均摊给所有子项 —— 钮会被互相推开,出图判据)
+                Rectangle { horizontal-stretch: 1; min-width: 0px; }
+            }
+
+            // ── 行 2:快捷方式(优先级 3;shortcut_state 恒有值,四态全可视)
+            //    + 仓库(优先级 4,最先让位)──
+            if root.show-short: HorizontalLayout {
+                spacing: Theme.gap_sm;
+                vertical-stretch: 0;
+                BandLabel { text: "快捷"; accessible-label: "桌面快捷方式"; }
+                TonePill { text: root.sc-text; fg: root.sc-fg; bg: root.sc-bg; }
+                // stale:账本记的旧指向必须可见(「指向已变」没有旧路径就只是形容词);
+                // failed:失败原因可见。两者都省略收尾,全文在屏读文本流里。
+                if root.shortcut_state == "stale" && root.shortcut_target != "": Text {
+                    horizontal-stretch: 0;
+                    min-width: 0px;
+                    vertical-alignment: center;
+                    text: "旧指向 " + root.shortcut_target;
+                    color: Theme.text_3;
+                    font-size: Theme.font_xs;
+                    font-family: Theme.mono_font;
+                    overflow: elide;
+                }
+                if root.shortcut_state == "failed" && root.shortcut_reason != "": Text {
+                    horizontal-stretch: 0;
+                    min-width: 0px;
+                    vertical-alignment: center;
+                    text: root.shortcut_reason;
+                    color: Theme.danger;
+                    font-size: Theme.font_xs;
+                    overflow: elide;
+                }
+                // created 之外都该有下一步:absent 去创建、failed 重试、stale 重指;
+                // created 已就位,再摆一颗钮就是「还能再创建?」的误导(条件实例化)。
+                // 未装时点开由引擎按「请先下载」拒(TASKS-STORAGE 验收 5,不假成功),
+                // 所以钮不因 install_dir 缺席而隐藏 —— 拒得指名道姓也是一种送达。
+                if root.shortcut_state != "created": BaigongButton {
+                    text: root.shortcut_state == "stale" ? "重建" : "创建";
+                    tone: BtnTone.secondary;
+                    height: Theme.btn_h_row;
+                    btn-min-w: MBand.btn;
+                    enabled-state: !root.busy;
+                    accessible-role: button;
+                    accessible-label: root.shortcut_state == "stale"
+                        ? "重新创建桌面快捷方式(指向当前使用版本)" : "创建桌面快捷方式";
+                    clicked => { root.run-action("create_shortcut"); }
+                }
+                // 仓库钮与旧版一样:repo_url 空整钮缺席;走 open-url 通道(pump 已接)
+                if root.show-repo: DividerLine {}
+                if root.show-repo: BaigongButton {
+                    text: "仓库";
+                    tone: BtnTone.secondary;
+                    height: Theme.btn_h_row;
+                    btn-min-w: MBand.btn;
+                    enabled-state: !root.busy;
+                    clicked => { root.open-url(root.repo_url); }
+                }
+                Rectangle { horizontal-stretch: 1; min-width: 0px; }
+            }
+
+            // ── 行 3:共享数据目录附注(§3.6 机主点名的那句话;不进折叠链 ——
+            //    「卸载不会清除你的数据」是用户敢不敢点卸载的依据,窄窗吞掉它
+            //    比吞掉整组字段更糟,所以它只要后端发了就必须完整在场)──
+            if root.data_dir_note != "": HorizontalLayout {
+                vertical-stretch: 0;
+                spacing: Theme.gap_xs;
+                // 布尔位给条件实例化用(§2 B 刻意双发:位给 UI、句子给人):
+                // 判据位在场才挂「共享」标签,句子单独存在时降级为纯文字
+                if root.data_dir_shared: TonePill {
+                    text: "共享"; fg: Theme.warn; bg: Theme.warn_soft; outlined: true;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    vertical-alignment: top;
+                    text: root.data_dir_note;
+                    color: Theme.text_2;
+                    font-size: Theme.font_xs;
+                    wrap: word-wrap;
+                }
             }
         }
 
@@ -303,6 +660,38 @@ export component HostedConsole inherits Rectangle {
             }
         }
 
+        // ── 回执带:操作结果 + 分通道错误,一律 NoteBar(feedback.slint)──
+        // 为什么归一:上一版这里两套回执样式 —— 通道错误是「裸 Text + 一颗重试钮」,
+        // 操作结果(「刷新成功」)是表格上方一行灰字,渲出来像调试输出(机主在真窗
+        // 截图里点名)。现在同屏回执只有 NoteBar 一种形制:软底 + 1px 同色边 + 矢量图标 +
+        // 语义色文字(成功绿 / 失败红 / 进行中蓝),与首页、设置页同源同件。
+        // 位置定在「进度条之下、版本表之上」一条带:这三件说的是同一件事(这一轮做得
+        // 怎么样),而表就是它的宾语;不放进 ScrollView —— 滚动时回执不该跟着跑掉。
+        // 缺席一律用 `if` 条件实例化(Slint 对 visible:false 仍留槽位,档案 #25)。
+        //
+        // 分通道错误(§1 超越点 6:hanxi 未实现,百工新增 —— 只有 Snipaste 方言视图有;
+        // §2.1 installed_error/remote_error 互不拖累,各自带重试)
+        if root.remote_error != "": NoteBar {
+            tone: 1;
+            glyph: BtnGlyph.alert;
+            text: "远端通道失败(不影响已装列表): " + root.remote_error;
+            action-text: "重试";
+            action() => { root.retry("remote"); }
+        }
+        if root.installed_error != "": NoteBar {
+            tone: 1;
+            glyph: BtnGlyph.alert;
+            text: "本地账本失败(不影响远端列表): " + root.installed_error;
+            action-text: "重试";
+            action() => { root.retry("local"); }
+        }
+        // 操作回执:成功/失败两态各有色有图标;空串整条缺席
+        if root.operation_message != "": NoteBar {
+            tone: root.operation_failed ? 1 : 3;
+            glyph: root.operation_failed ? BtnGlyph.alert : BtnGlyph.check;
+            text: root.operation_message;
+        }
+
         // ── 版本表:单张(列序/折叠/圆点/行内进度见 version-table.slint) ──
         vt := ScrollView {
             horizontal-stretch: 1;
@@ -314,15 +703,7 @@ export component HostedConsole inherits Rectangle {
                 x: 0; y: 0;
                 width: vt.visible-width;
                 height: self.preferred-height;
-                spacing: root.operation_message == "" ? 0px : Theme.gap_sm;
-                if root.operation_message != "": Text {
-                    min-width: 0px;
-                    vertical-stretch: 0;
-                    text: root.operation_message;
-                    color: root.operation_failed ? Theme.danger : Theme.text_2;
-                    font-size: Theme.font_sm;
-                    wrap: word-wrap;
-                }
+                spacing: 0px;
                 vtable := VersionTable {
                     vertical-stretch: 0;
                     height: self.preferred-height;
@@ -344,192 +725,4 @@ export component HostedConsole inherits Rectangle {
         }
     }
 
-}
-
-
-// hanxi .ver-pill:mono 小胶囊(页头当前版本位)
-component VersionBadgeLite inherits Rectangle {
-    in property <string> version;
-    visible: version != "";
-    horizontal-stretch: 0;
-    height: 20px;
-    width: vlab.preferred-width + 16px;
-    border-radius: Theme.radius_pill;
-    background: Theme.hover;
-    border-width: 1px;
-    border-color: Theme.border;
-    vlab := Text {
-        x: 8px;
-        vertical-alignment: center;
-        text: version;
-        color: Theme.text_1;
-        font-size: Theme.font_sm;
-        font-family: Theme.mono_font;
-    }
-}
-
-    in property <string> text;
-    horizontal-stretch: 0;
-    vertical-stretch: 0;
-    lab := Text {
-        x: 8px;
-        vertical-alignment: center;
-        text: root.text;
-        font-family: Theme.mono_font;
-    }
-}
-
-export component HostedConsole inherits Rectangle {
-    in property <string> module_name;
-    in property <[VersionRow]> versions;
-    in property <string> installed_version;
-    in property <bool> busy: false;
-    in property <float> progress: 0.0;
-    in property <string> progress_desc: "";
-    in property <string> operation_message: "";
-    in property <bool> operation_failed: false;
-    in property <[LogLine]> log_lines;
-
-    callback install(version: string);
-    callback uninstall(version: string);
-    callback start();
-    callback stop();
-    callback activate();
-    callback refresh();
-    callback copy-line(line: string);
-
-    // Rectangle 根的直接子布局不自动铺满(实测):显式绑 parent
-    rootvl := VerticalLayout {
-        x: 0; y: 0;
-        width: parent.width;
-        height: parent.height;
-        spacing: Theme.gap_md;
-        padding: Theme.gap_lg;
-
-        // ── 页头:标题行(标题 + chip + 版本徽标) ──
-        header := HorizontalLayout {
-            spacing: Theme.gap_sm;
-            title := Text {
-                text: root.module_name;
-                color: Theme.text_1;
-                font-size: Theme.font_xl;
-                font-weight: 700;
-                horizontal-stretch: 1;
-                // elide 只管渲染;布局最小宽仍=隐式,必须显式 0 才允许压缩
-                min-width: 0px;
-                overflow: elide;
-                vertical-alignment: center;
-            }
-            status_chip := Rectangle {
-                horizontal-stretch: 0;
-                vertical-stretch: 0;
-                height: 22px;
-                width: schip.preferred-width + 18px;
-                border-radius: Theme.radius_pill;
-                schip := Text {
-                    x: 9px;
-                    vertical-alignment: center;
-                    font-size: Theme.font_xs;
-                }
-            }
-            VersionBadgeLite { version: root.installed_version; }
-        }
-
-        // ── 操作条:独立一行(窄窗塞不下 4 钮 + 标题,拆行是 hanxi 控制条同构) ──
-        toolbar := HorizontalLayout {
-            spacing: Theme.gap_sm;
-            BaigongButton {
-                text: "刷新";
-                tone: BtnTone.secondary;
-                enabled-state: !root.busy;
-                clicked => { root.refresh(); }
-            }
-            BaigongButton {
-                text: "启动";
-                tone: BtnTone.primary;
-                enabled-state: (root.status == "stopped" || root.status == "external") && !root.busy;
-                clicked => { root.start(); }
-            }
-            BaigongButton {
-                text: "唤窗";
-                tone: BtnTone.secondary;
-                enabled-state: (root.status == "running" || root.status == "external") && !root.busy;
-                clicked => { root.activate(); }
-            }
-            BaigongButton {
-                text: "停止";
-                tone: BtnTone.secondary;
-                enabled-state: root.status == "running" && !root.busy;
-                clicked => { root.stop(); }
-            }
-            Rectangle { horizontal-stretch: 1; }
-        }
-
-        // ── 进度(hanxi dl-bar:6px 胶囊软轨 + 主色填充) ──
-        busycell := Rectangle {
-            visible: root.busy;
-            height: 26px;
-            track := Rectangle {
-                height: 6px;
-                y: (parent.height - self.height) / 2;
-                width: parent.width - 160px;
-                border-radius: Theme.radius_pill;
-                background: Theme.hover;
-                fill := Rectangle {
-                    border-radius: Theme.radius_pill;
-                    background: Theme.teal;
-                    width: parent.width * Math.max(0, Math.min(1, root.progress));
-                    animate width { duration: 150ms; }
-                }
-            }
-            ptext := Text {
-                x: parent.width - 152px;
-                width: 152px;
-                vertical-alignment: center;
-                horizontal-alignment: right;
-                text: root.progress_desc;
-                color: Theme.text_2;
-                font-size: Theme.font_sm;
-                overflow: elide;
-            }
-        }
-
-        vt := ScrollView {
-            horizontal-stretch: 1;
-            vertical-stretch: 1;
-            content-width: self.visible-width;
-            content-height: version_content.preferred-height;
-            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-            version_content := VerticalLayout {
-                x: 0; y: 0;
-                width: vt.visible-width;
-                height: self.preferred-height;
-                spacing: root.operation_message == "" ? 0px : Theme.gap_sm;
-                Text {
-                    visible: root.operation_message != "";
-                    min-width: 0px;
-                    vertical-stretch: 0;
-                    text: root.operation_message;
-                    color: root.operation_failed ? Theme.danger : Theme.text_2;
-                    font-size: Theme.font_sm;
-                    wrap: word-wrap;
-                }
-                VersionTable {
-                    vertical-stretch: 0;
-                    height: self.preferred-height;
-                    title: "版本";
-                    rows: root.versions;
-                    busy: root.busy;
-                    install(v) => { root.install(v); }
-                    uninstall(v) => { root.uninstall(v); }
-                }
-            }
-        }
-
-        LogStream {
-            lines: root.log_lines;
-            title: "运行日志";
-            copy-line(l) => { root.copy-line(l); }
-        }
-    }
 }

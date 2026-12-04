@@ -132,10 +132,25 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) {
             method,
             args,
         } => match core.registry.get(&module) {
-            Some(m) => match m.rpc(&method, args).await {
-                Ok(v) => Reply::ok(&v),
-                Err(e) => Reply::err(e),
-            },
+            Some(m) => {
+                // 引擎面动作优先(TASKS-STORAGE §2 C/D):「装在哪、数据在哪、快捷方式怎么建」
+                // 这些事实只有装配根拿得到 —— bg-modules 不依赖 bg-win32(依赖方向纪律),
+                // 方言层天生做不了目录揭示与 .lnk 落盘。None = 不归引擎管,原样落方言。
+                let engine = match m.spec() {
+                    Some(spec) => {
+                        let tree = Tree::open(core.versions_root.clone(), spec);
+                        hosted_action(core, &tree, spec, &method, &args).await
+                    }
+                    None => None,
+                };
+                match engine {
+                    Some(r) => r,
+                    None => match m.rpc(&method, args).await {
+                        Ok(v) => Reply::ok(&v),
+                        Err(e) => Reply::err(e),
+                    },
+                }
+            }
             None => Reply::err(format!("unknown module: {module}")),
         },
     };
@@ -219,6 +234,195 @@ async fn dispatch_hosted(
     }
 }
 
+/// 会改变磁盘事实的引擎动作名单(回执后 pump 必须重拉总览,见 `pump` 的 `module:` 分支)。
+/// **单源在此**:路由表(`hosted_action` 的 match)与"要不要重拉"的判据共用一份名单,
+/// 分叉写两次一定漂移(新增会改事实的动作而不列这里 = 界面停在旧值)。
+pub const MUTATING_ACTIONS: &[&str] = &["create_shortcut", "set_active", "uninstall", "import_local"];
+
+/// 托管模块的**引擎面动作**(§2 C/D):动作表里"引擎自己能做完"的那批 id。
+/// 返回 `None` = 本层不接管,原样落方言 `Module::rpc`(没人接就如实报未知方法 —— 宁拒不假;
+/// `import_local` 今天就走这条:引擎侧导入链要文件选择器 + PE 版本探测,尚未落地)。
+///
+/// 三条送达纪律(逐条出处见 `crates/bg-modules/src/airsnip/spec.rs` 的 actions 注释):
+/// - **打开目录/打开网页 = 无法确认**:[`bg_win32::shell::open_path`] 的 Ok 只证明
+///   "请求交给了外壳",不证明窗口出现(任务书 §2 C 原文「explorer 拉起不返回成功语义」),
+///   故回执话术一律「已请求…（无法确认…）」,并带 `confirmed: false` 给后续消费点。
+/// - **未装/未定位就指名要先下载**,不许静默成功(hanxi airsnip `service.go:600-616`,
+///   断言口径 `service_test.go:409`「必含『下载』」)。
+/// - **只读动作不写账**:揭示目录不产生任何状态;会改磁盘的(set_active/uninstall)
+///   才碰体积缓存失效,并按模块上互斥闸(与 Hosted 三件套同一把 [`HostedPermit`])。
+async fn hosted_action(
+    core: &Arc<Core>,
+    tree: &Tree<'_>,
+    spec: &'static bg_artifact::spec::Spec,
+    method: &str,
+    args: &serde_json::Value,
+) -> Option<Reply> {
+    // 落位根:未装 = Ok(None);树判读失败 = Err(两种事实不许共用一句"请先下载")
+    let exe_dir: Option<std::path::PathBuf> = match tree.current_exe_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            return match method {
+                "open_dir" | "create_shortcut" | "set_active" | "uninstall" => {
+                    Some(Reply::err(format!("落位目录不可判读：{e}")))
+                }
+                _ => None,
+            }
+        }
+    };
+    match method {
+        "open_dir" => Some(reveal_dir(
+            "安装目录",
+            exe_dir.clone(),
+            &crate::shortcut::not_installed_note(spec),
+        )),
+        // 数据目录的路径判据与下发键 config_dir 同一个来源(expand_config_dir),
+        // 钮与显示不可能指向两个地方;记号展不开 → 定位失败话术(hanxi service.go:379-383
+        // 「未能定位 AirSnip 配置目录（当前环境缺少 APPDATA）」的同形句,名字走 spec)。
+        "open_config_dir" => {
+            let expanded = crate::host_view::expand_config_dir(
+                Some(spec.config_dir.as_str()),
+                &core.data_root,
+            );
+            let dir = expanded.as_str().map(std::path::PathBuf::from);
+            let missing = format!(
+                "未能定位 {} 的数据目录（配置目录记号展不开，或当前环境缺少 APPDATA）",
+                spec.name_cn
+            );
+            Some(reveal_dir("数据目录", dir, &missing))
+        }
+        "create_shortcut" => Some({
+            match crate::shortcut::create(&core.state_root, spec, exe_dir.as_deref()) {
+                Ok((lnk, recorded)) => {
+                    // UAC 那半句只在模块真声明了 ELEVATE 时说(quirks 是数据,不是印象)
+                    let uac = if spec.quirks.contains(bg_artifact::spec::Quirks::ELEVATE) {
+                        "；该上游 exe 要求管理员权限，双击仍会弹 UAC"
+                    } else {
+                        ""
+                    };
+                    let lost = if recorded {
+                        String::new()
+                    } else {
+                        "；本次未能记下它指向哪个版本，后续判不了它是否过期".to_string()
+                    };
+                    let mut message = format!(
+                        "已创建桌面快捷方式「{}」（指向当前使用版本{}）",
+                        spec.shortcut_name.trim(),
+                        uac
+                    );
+                    message.push_str(&lost);
+                    Reply::ok(&serde_json::json!({
+                        "ok": true,
+                        "lnk": lnk.to_string_lossy(),
+                        "recorded": recorded,
+                        "message": message,
+                    }))
+                }
+                // 三档失败分类(桌面取不到 / 目标不在 / 写被拒)由 shortcut::classify 成文
+                Err(f) => Reply::err(f.reason()),
+            }
+        }),
+        "open_repo" => Some(match crate::host_view::repo_url_of(spec) {
+            None => Reply::err(format!("{} 未声明上游仓库地址，无从打开", spec.id)),
+            Some(url) => match bg_win32::shell::open_url(&url) {
+                Ok(()) => Reply::ok(&serde_json::json!({
+                    "ok": true,
+                    "url": url,
+                    "confirmed": false,
+                    "message": "已请求用默认浏览器打开仓库页面（无法确认页面出现）",
+                })),
+                Err(e) => Reply::err(format!("打开仓库页面失败：{e}")),
+            },
+        }),
+        "set_active" => {
+            let Some(_permit) = HostedPermit::acquire(core, spec.id) else {
+                return Some(Reply::err(format!(
+                    "{} 正在处理其他操作，请稍后重试",
+                    spec.id
+                )));
+            };
+            let version = arg_version(args).or_else(|| tree.current_version().ok().flatten());
+            Some(match version {
+                None => Reply::err(crate::shortcut::not_installed_note(spec)),
+                Some(v) => match tree.set_active(&v) {
+                    Ok(()) => {
+                        // 生效版本换了 = install_dir 换人 = 整棵版本子树的观测作废
+                        crate::sizes::invalidate(&tree.module_dir());
+                        // 话术逐字照 hanxi `frontend/src/adapters/managedCommon.ts:63`
+                        Reply::ok(&serde_json::json!({
+                            "ok": true,
+                            "active": v,
+                            "message": format!("已将 {v} 设为使用版本"),
+                        }))
+                    }
+                    Err(e) => Reply::err(format!("设定使用版本失败：{e}")),
+                },
+            })
+        }
+        "uninstall" => {
+            let Some(_permit) = HostedPermit::acquire(core, spec.id) else {
+                return Some(Reply::err(format!(
+                    "{} 正在处理其他操作，请稍后重试",
+                    spec.id
+                )));
+            };
+            let version = arg_version(args).or_else(|| tree.current_version().ok().flatten());
+            Some(match version {
+                None => Reply::err(crate::shortcut::not_installed_note(spec)),
+                Some(v) => {
+                    // 失效点在 hosted_uninstall 内部(两条入口共用一处,不分叉)
+                    hosted_uninstall(core, tree, spec, &v).await
+                }
+            })
+        }
+        _ => None,
+    }
+}
+
+/// 动作参数里的版本号(版本表行钮会带 `{"version": "0.14.0"}`;动作栏不带时
+/// 调用方回落"当前使用版本",见 set_active/uninstall 两处)。
+/// **只认 version 一个键**:别把目录路径当版本号使 —— 未识别的形态一律 None。
+fn arg_version(args: &serde_json::Value) -> Option<String> {
+    args.get("version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// 目录揭示动作的回执话术(纯函数,给单测钉字面用 —— 执行侧一旦调 `open_path`
+/// 就会真开资源管理器窗口,任务书 §0 明令不许在验证里发生)。
+fn reveal_message(what: &str) -> String {
+    format!("已请求打开{what}（无法确认窗口出现）")
+}
+
+/// 「打开目录」两兄弟的共用体。
+///
+/// 判据顺序即纪律:路径拿不到 → 指名缺什么;路径在场但目录不存在 → 拒
+/// (**不得拿不存在的目录撞 explorer**,同 `host_view::expand_config_dir` 的
+/// 「不得拿半截路径撞 explorer」与 bootstrap `Command::OpenDataDir` 的
+/// 「只传存在的目录」两条既有裁决;hanxi 侧同口径:`windows.RevealDir`
+/// 「非空与目录存在性校验及中文报错内置」,`airsnip/service.go:364-367`);
+/// 都过了才交给外壳,且回执只说"已请求"。
+fn reveal_dir(what: &str, dir: Option<std::path::PathBuf>, missing: &str) -> Reply {
+    let Some(dir) = dir else {
+        return Reply::err(missing);
+    };
+    if !dir.is_dir() {
+        return Reply::err(format!("{what}目录不存在：{}", dir.display()));
+    }
+    match bg_win32::shell::open_path(&dir) {
+        Ok(()) => Reply::ok(&serde_json::json!({
+            "ok": true,
+            "dir": dir.to_string_lossy(),
+            // confirmed=false 是给 UI/后续消费点的机器可读位:百工没有"窗口真出现了"的证据
+            "confirmed": false,
+            "message": reveal_message(what),
+        })),
+        Err(e) => Reply::err(format!("打开{what}失败：{e}")),
+    }
+}
+
 async fn hosted_overview(
     core: &Arc<Core>,
     tree: &Tree<'_>,
@@ -234,14 +438,23 @@ async fn hosted_overview(
                 (Vec::new(), Some(e.to_string()))
             }
         };
-    // 账本降序(list() 契约),首位 = 当前落位版本(start/探活的目标,tree.rs:80-95)。
-    let current_version = installed.first().map(|m| m.version.clone());
+    // 当前**使用**版本:active 指针优先、失效回落最新已装(tree.rs::resolve_current,
+    // 判据照 hanxi airsnip service.go:600-616)。红点判据仍按"已装里最好的版本"算,
+    // 那是另一个概念(radar.rs:105「切 active 不重判是上游设计」),两处不许互相串。
+    let current_version = tree
+        .current_version()
+        .ok()
+        .flatten()
+        .or_else(|| installed.first().map(|m| m.version.clone()));
     // 实例状态:有落位才探(零副作用)。先看共享 Guard 表——百工自起的实例
     // 必须报 running(临时新造 Guard 会把自有进程误判 external);表里没有才现造探测外部实例。
     let mut status = "absent".to_string();
     let mut pid: Option<u32> = None;
+    // 落位根在总览里要用三次(探活目标 / install_dir 下发 / 安装目录体积),先绑出来
+    let mut exe_dir: Option<std::path::PathBuf> = None;
     match tree.current_exe_dir() {
         Ok(Some(dir)) => {
+            exe_dir = Some(dir.clone());
             let existing = core
                 .guards
                 .lock()
@@ -346,6 +559,22 @@ async fn hosted_overview(
         }
     }
     let caps = crate::host_view::capabilities(spec, &core.data_root);
+    // ── 存储可观测性(TASKS-STORAGE §2 A/B/D)─────────────────────────────
+    // 数据目录路径 = 已下发的 config_dir(同一真相源,不另发展开逻辑、不新发 data_dir 键)
+    let data_dir = caps["config_dir"].as_str().map(std::path::PathBuf::from);
+    let (install_stat, data_stat) = observe_sizes(exe_dir.clone(), data_dir).await;
+    let shortcut = crate::shortcut::overview(&core.state_root, spec, exe_dir.as_deref());
+    let (shortcut_state, shortcut_reason, shortcut_target) = shortcut.view();
+    let storage = crate::host_view::storage(&crate::host_view::StorageObs {
+        install_dir: exe_dir.as_deref(),
+        install: install_stat.as_ref(),
+        data: data_stat.as_ref(),
+        shortcut: (
+            shortcut_state,
+            shortcut_reason.as_deref(),
+            shortcut_target.as_deref(),
+        ),
+    });
     Reply::ok(&serde_json::json!({
         "module": spec.id,
         "releases": remote,
@@ -373,8 +602,58 @@ async fn hosted_overview(
         "repo_url": caps["repo_url"],
         "has_main_window": caps["has_main_window"],
         "has_stdout_log": caps["has_stdout_log"],
+        // 共享数据目录的附注(§3.6):判据在 spec,句子单源在 host_view::SHARED_DATA_NOTE
+        "data_dir_shared": caps["data_dir_shared"],
+        "data_dir_note": caps["data_dir_note"],
         "actions": caps["actions"],
+        // 存储可观测性:install_dir/install_*/data_*/shortcut_*(键清单与 null 口径见
+        // crate::host_view::storage 的头注;拿不到一律 null,不许编)
+        "install_dir": storage["install_dir"],
+        "install_bytes": storage["install_bytes"],
+        "install_files": storage["install_files"],
+        "install_partial": storage["install_partial"],
+        "install_size_text": storage["install_size_text"],
+        "data_bytes": storage["data_bytes"],
+        "data_files": storage["data_files"],
+        "data_partial": storage["data_partial"],
+        "data_size_text": storage["data_size_text"],
+        "shortcut_state": storage["shortcut_state"],
+        "shortcut_reason": storage["shortcut_reason"],
+        "shortcut_target": storage["shortcut_target"],
     }))
+}
+
+/// 体积采集:新鲜值命中缓存直接回,否则**在 blocking 线程上扫**。
+///
+/// - 为什么不每次总览都扫:见 [`crate::sizes`] 头注(百工的总览是"每个动作后自动重拉",
+///   不是低频定时器;照 hanxi 每次 list 都扫 = 每次点击一趟全盘 walk)。
+/// - 为什么一次 blocking 扫两个目录:少一次调度,且保证同一次总览的两个数出自同一时刻
+///   (否则"安装目录 1.2 GB / 数据目录 3 MB"可能跨在两次不同状态上)。
+/// - blocking 任务 join 失败(panic/取消)→ 两个都 null:宁缺勿假。
+async fn observe_sizes(
+    install: Option<std::path::PathBuf>,
+    data: Option<std::path::PathBuf>,
+) -> (
+    Option<bg_kernel::dirstats::DirStat>,
+    Option<bg_kernel::dirstats::DirStat>,
+) {
+    if install.is_none() && data.is_none() {
+        return (None, None);
+    }
+    match tokio::task::spawn_blocking(move || {
+        (
+            crate::sizes::observe(install.as_deref()),
+            crate::sizes::observe(data.as_deref()),
+        )
+    })
+    .await
+    {
+        Ok(pair) => pair,
+        Err(e) => {
+            tracing::warn!(%e, "体积扫描未落地:按 null 下发");
+            (None, None)
+        }
+    }
 }
 
 async fn hosted_uninstall(
@@ -414,7 +693,12 @@ async fn hosted_uninstall(
         }
     }
     match tree.uninstall(version) {
-        Ok(()) => Reply::ok(&serde_json::json!({ "uninstalled": version })),
+        Ok(()) => {
+            // 目录已消失:不清就会在重装同版本时端出卸载前那个旧数(失效点唯一,
+            // 覆盖 Hosted::Uninstall 与动作表 uninstall 两条入口)
+            crate::sizes::invalidate(&tree.module_dir());
+            Reply::ok(&serde_json::json!({ "uninstalled": version }))
+        }
         Err(e) => Reply::err(e),
     }
 }
@@ -505,6 +789,11 @@ async fn hosted_install(
         }
     };
     let _ = std::fs::remove_file(&tmp);
+    // 体积缓存失效(§2 A.2):新落位目录出现了,"装在哪/多大"的下一次读数必须是新的。
+    // 精确到 dest 再带整棵模块子树:切版本后 current_exe_dir 可能指回旧目录,
+    // 旧目录的观测也可能因这次安装的元数据变化而失真(active.txt 落盘动了 module_dir)。
+    crate::sizes::invalidate(&dest);
+    crate::sizes::invalidate(&tree.module_dir());
     tracing::info!(
         module = spec.id,
         version = %want_ver,
@@ -629,5 +918,70 @@ fn theme_key(mode: ThemeMode) -> &'static str {
         ThemeMode::Light => "light",
         ThemeMode::Dark => "dark",
         ThemeMode::System => "system",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 目录揭示动作的回执字面(任务书 §2 C 硬要求):必须说"已请求打开"+"无法确认窗口出现",
+    /// 不许说"已打开"、更不许出现"成功"(判据未回读之前没有资格宣布成功)。
+    #[test]
+    fn reveal_message_admits_it_cannot_confirm() {
+        let m = reveal_message("安装目录");
+        assert_eq!(m, "已请求打开安装目录（无法确认窗口出现）");
+        assert!(!m.contains("已打开"));
+        assert!(!m.contains("成功"));
+        assert!(reveal_message("数据目录").starts_with("已请求打开数据目录"));
+    }
+
+    /// 未装 / 目录不在场:一律拒,且**绝不走到 open_path**(那是真开资源管理器窗口的调用,
+    /// 测试里发生就是违反任务书 §0)。拒绝话术必须含「下载」(hanxi service_test.go:409 口径)。
+    #[test]
+    fn reveal_dir_refuses_before_explorer() {
+        let e = reveal_dir(
+            "安装目录",
+            None,
+            "尚未安装任何 AirSnip 版本，请先在版本管理下载或导入",
+        );
+        assert!(e.is_err());
+        let msg = e.0["error"].as_str().unwrap_or_default();
+        assert!(msg.contains("下载"), "{msg}");
+
+        // 路径给了但目录不存在(被手删/半包):拒,不拿它撞 explorer
+        let ghost = std::env::temp_dir()
+            .join(format!("bgreveal_{}", std::process::id()))
+            .join("never_created_sub");
+        let e2 = reveal_dir("安装目录", Some(ghost.clone()), "不该用到");
+        assert!(e2.0["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("目录不存在")));
+
+        // 给的是文件不是目录:同样拒
+        let f = std::env::temp_dir().join(format!("bgreveal_file_{}.bin", std::process::id()));
+        std::fs::write(&f, b"x").unwrap();
+        assert!(reveal_dir("数据目录", Some(f.clone()), "不该用到").is_err());
+        let _ = std::fs::remove_file(&f);
+        let _ = std::fs::remove_dir_all(&ghost);
+    }
+
+    /// 版本参数只认 `version` 一个键:异形值(数字/空白/目录路径)一律 None,
+    /// 绝不让"猜出来的版本"进入 set_active/uninstall。
+    #[test]
+    fn arg_version_is_strict() {
+        assert_eq!(
+            arg_version(&serde_json::json!({"version": "1.2.3"})).as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            arg_version(&serde_json::json!({"version": " 1.2.3 "})).as_deref(),
+            Some("1.2.3")
+        );
+        assert!(arg_version(&serde_json::json!({})).is_none());
+        assert!(arg_version(&serde_json::json!({"version": "   "})).is_none());
+        assert!(arg_version(&serde_json::json!({"version": 123})).is_none());
+        assert!(arg_version(&serde_json::json!({"dir": "D:\\v\\0.14.0"})).is_none());
+        assert!(arg_version(&serde_json::Value::Null).is_none());
     }
 }

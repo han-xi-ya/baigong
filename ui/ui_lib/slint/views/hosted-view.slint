@@ -11,6 +11,7 @@
 //   错误态必须给重试,且讲清重试只是再读一次、不会改机器上的东西;
 //   数值(大小 / 时间 / 进度)一律来自 releaseinfo.rs,UI 不加工、不换算。
 import { Theme } from "../theme.slint";
+import { BtnGlyph } from "../components/button.slint";
 import { HostedConsole } from "../components/hosted-console.slint";
 import { LoadingState, ErrorState, EmptyState } from "../components/feedback.slint";
 import { HostedState } from "../state.slint";
@@ -68,6 +69,18 @@ export component HostedView inherits Rectangle {
         has_main_window: HostedState.has_main_window;
         has_stdout_log: HostedState.has_stdout_log;
         actions: HostedState.actions;
+        // ── 存储可观测性字段转发(TASKS-STORAGE §2 B;键名逐字照 hosted_overview)──
+        install_dir: HostedState.install_dir;
+        install_files: HostedState.install_files;
+        install_partial: HostedState.install_partial;
+        install_size_text: HostedState.install_size_text;
+        data_partial: HostedState.data_partial;
+        data_size_text: HostedState.data_size_text;
+        shortcut_state: HostedState.shortcut_state;
+        shortcut_reason: HostedState.shortcut_reason;
+        shortcut_target: HostedState.shortcut_target;
+        data_dir_shared: HostedState.data_dir_shared;
+        data_dir_note: HostedState.data_dir_note;
         install(v) => { root.install(v); }
         uninstall(v) => { root.uninstall(v); }
         start() => { root.start(); }
@@ -101,7 +114,7 @@ export component HostedView inherits Rectangle {
             x: 0; y: 0;
             width: parent.width;
             height: parent.height;
-            glyph: "download";
+            glyph: BtnGlyph.download;
             title: "正在取 " + root.module_name + " 的版本列表";
             body: "这一步只要联网读一次发布页,不会动这台机器上的东西。";
             progress: HostedState.busy && HostedState.progress > 0.0 ? HostedState.progress : -1;
@@ -113,7 +126,7 @@ export component HostedView inherits Rectangle {
             x: 0; y: 0;
             width: parent.width;
             height: parent.height;
-            glyph: "alert";
+            glyph: BtnGlyph.alert;
             title: root.remote-bad ? "没拿到 " + root.module_name + " 的版本列表"
                                    : "读不出这台机器装了什么";
             body: root.remote-bad
@@ -127,7 +140,7 @@ export component HostedView inherits Rectangle {
             x: 0; y: 0;
             width: parent.width;
             height: parent.height;
-            glyph: "inbox";
+            glyph: BtnGlyph.inbox;
             title: root.module_name + " 还没有可安装的版本";
             body: "远端返回了空清单:要么这个模块没发过版本,要么它换了发布方式。";
             primary-text: "再取一次";

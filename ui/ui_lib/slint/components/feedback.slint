@@ -20,7 +20,7 @@
 // widgets/fluent/button.slint:112-125)。本轮原先在此包过一层 KeyButton 壳,
 // 本体接了键盘处理后壳就成了多余停靠点,已删。
 import { Theme } from "../theme.slint";
-import { BaigongButton, BtnTone, BtnGlyph } from "button.slint";
+import { BaigongButton, BtnTone, BtnGlyph, Glyphs } from "button.slint";
 
 // ── 度量:全部由 Theme 阶梯合成 ──
 // tokens.slint 里没有「状态卡」这一档(缺 state_card_w / state_art / state_icon 三枚
@@ -45,26 +45,13 @@ global StateMetrics {
     out property <length> btn-w-compact: Theme.gap_xl * 2 + Theme.gap_sm;
 }
 
-// ── 状态图柄库(16 网格 / 1.5 描边 / 圆头,与按钮图标同一套语言)──
-// 为什么不在这里 import 按钮的图标表:components/button.slint:74 的 `global Glyphs`
-// 没写 `export`,Slint 里未导出的 global 外部取不到(实测报
-// "No exported type called 'Glyphs'")。button.slint 由 ControlSystem 在改,本轮不动它;
-// search / refresh / download / window 四枚是从那张表逐字搬来的同值 path,
-// alert / inbox / check 三枚 hanxi 与百工按钮表都没有 → 百工新增(状态件专用)。
-// 已上报主会话:Glyphs 改成 `export global` 后删掉本表的下半段重复。
-global FbGlyphs {
-    public pure function commands(kind: string) -> string {
-        if (kind == "search") { return "M7 3.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7 M9.5 9.5 13 13"; }
-        if (kind == "refresh") { return "M14.42 3.33v3.5h-3.5 M1.58 12.67v-3.5h3.5 M12.95 6.25a5.25 5.25 0 0 0-8.66-1.96l-2.71 2.54 M14.42 9.17l-2.71 2.5a5.25 5.25 0 0 1-8.66-1.92"; }
-        if (kind == "download") { return "M8 2.5v7.75 M4.75 7 8 10.25 11.25 7 M2.75 13.25h10.5"; }
-        if (kind == "window") { return "M2.5 3.5h11v9h-11Z M2.5 6.25h11 M8 11.5V7.75 M6.25 9.5 8 7.75 9.75 9.5"; }
-        if (kind == "alert") { return "M8 14.4a6.4 6.4 0 1 0 0-12.8a6.4 6.4 0 0 0 0 12.8 M8 4.3v4.9 M8 11.7v.2"; }
-        if (kind == "inbox") { return "M2.4 8.8h3.1l1 2h3l1-2h3.1 M2.4 8.8 4.4 3.1h7.2l2 5.7v4.1H2.4Z"; }
-        if (kind == "check") { return "M8 14.4a6.4 6.4 0 1 0 0-12.8a6.4 6.4 0 0 0 0 12.8 M5.2 8.1 7.1 10 11 5.8"; }
-        if (kind == "settings") { return "M2.75 4.75h1.75 M7.5 4.75h5.75 M4.5 4.75a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0 M2.75 8h5.75 M11.5 8h1.75 M8.5 8a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0 M2.75 11.25h2.25 M8 11.25h5.25 M5 11.25a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0"; }
-        return "";
-    }
-}
+// ── 状态图柄:全站图标表在 components/button.slint 的 `export global Glyphs`(16 网格 /
+// 1.5 描边 / 圆头),这里不再另立一张表 ──
+// 上一版 button.slint 的 Glyphs 没写 export(未导出的 global 外部取不到,实测报
+// "No exported type called 'Glyphs'"),本文件只能复制同值 path(search/refresh/
+// download/window 四枚)并另加三枚 —— 两套 path 数据是技术债,2026-12-04 收:
+// Glyphs 已 export,check / alert / inbox 三枚搬进那张表,本文件的 FbGlyphs 整体删除。
+// 图柄属性也因此从 string 改成 BtnGlyph:图标名只有一个类型,不再有「字符串查表」这条路。
 
 // ── 键盘可激活钮:已退役 ──
 // 本轮原先在这里包了一层 KeyButton(FocusScope + Enter/Space → clicked),
@@ -75,8 +62,8 @@ global FbGlyphs {
 
 // 图柄:软底圆 + 线性图标(与钮同一套 16 网格描边风格,不引第二套图标语言)
 component StateArt inherits Rectangle {
-    // 图柄名见 FbGlyphs(search / refresh / download / window / alert / inbox / check / settings)
-    in property <string> kind: "";
+    // 图柄 = BtnGlyph 一枚(表在 components/button.slint);none 之外都可用
+    in property <BtnGlyph> glyph: BtnGlyph.inbox;
     // 0 中性 1 危险 2 进行中 3 成功(与 HostedState.status_tone 同档,UI 不再自算)
     in property <int> tone: 0;
     width: StateMetrics.art;
@@ -107,7 +94,7 @@ component StateArt inherits Rectangle {
         // viewbox 16 网格 → 24px 画布由 Slint 自动缩放(不引第二套图标尺寸)
         viewbox-width: 16;
         viewbox-height: 16;
-        commands: FbGlyphs.commands(root.kind);
+        commands: Glyphs.commands(root.glyph);
         stroke: root.tone == 1 ? Theme.danger
             : root.tone == 2 ? Theme.info
             : root.tone == 3 ? Theme.ok : Theme.text_2;
@@ -120,7 +107,7 @@ component StateArt inherits Rectangle {
 // ── 空态 ──
 // 用于「页面一行都没有」:既可以是正常空(第一次用),也可以是筛完没命中。
 export component EmptyState inherits Rectangle {
-    in property <string> glyph: "inbox";              // 发生了什么(空箱)
+    in property <BtnGlyph> glyph: BtnGlyph.inbox;   // 发生了什么(空箱)
     in property <string> title;              // 发生了什么
     in property <string> body;               // 意味着什么 / 为什么
     in property <string> primary-text: "";   // 空串 = 不渲染动作
@@ -143,7 +130,7 @@ export component EmptyState inherits Rectangle {
         rowart := HorizontalLayout {
             vertical-stretch: 0;
             alignment: center;
-            StateArt { kind: root.glyph; }
+            StateArt { glyph: root.glyph; }
         }
         texts := VerticalLayout {
             horizontal-stretch: 0;
@@ -203,7 +190,7 @@ export component EmptyState inherits Rectangle {
 // 数值口径:封顶 99、完成恒 100 由 Rust/releaseinfo 侧负责(hanxi managedProgress.ts:24-29),
 // 这里只做呈现,不再加工。
 export component LoadingState inherits Rectangle {
-    in property <string> glyph: "refresh";
+    in property <BtnGlyph> glyph: BtnGlyph.refresh;
     in property <string> title;               // 正在做什么
     in property <string> body: "";            // 要多久 / 会不会有影响
     in property <float> progress: -1;         // <0 不确定;0..1 确定进度
@@ -232,7 +219,7 @@ export component LoadingState inherits Rectangle {
         rowart := HorizontalLayout {
             vertical-stretch: 0;
             alignment: center;
-            StateArt { kind: root.glyph; tone: 2; }
+            StateArt { glyph: root.glyph; tone: 2; }
         }
         texts := VerticalLayout {
             horizontal-stretch: 0;
@@ -311,7 +298,7 @@ export component LoadingState inherits Rectangle {
 // ── 错误态 ──
 // 一律给重试入口:错误只说明「这次没做成」,并把「会不会丢东西」写明白。
 export component ErrorState inherits Rectangle {
-    in property <string> glyph: "alert";
+    in property <BtnGlyph> glyph: BtnGlyph.alert;
     in property <string> title;               // 这次没做成什么
     in property <string> body: "";            // 影响范围:什么还能用 / 会不会丢东西
     in property <string> detail: "";          // 技术原文,mono 小块,空串不渲染
@@ -335,7 +322,7 @@ export component ErrorState inherits Rectangle {
         rowart := HorizontalLayout {
             vertical-stretch: 0;
             alignment: center;
-            StateArt { kind: root.glyph; tone: 1; }
+            StateArt { glyph: root.glyph; tone: 1; }
         }
         texts := VerticalLayout {
             horizontal-stretch: 0;
@@ -406,7 +393,7 @@ export component ErrorState inherits Rectangle {
 
 // ── 内联提示条:页面已有内容、只是某一条通道坏了 / 正在忙时用(不遮内容)──
 export component NoteBar inherits Rectangle {
-    in property <string> glyph: "";
+    in property <BtnGlyph> glyph: BtnGlyph.none;
     in property <int> tone: 0;           // 0 中性 1 危险 2 进行中 3 成功
     in property <string> text;
     in property <string> action-text: "";
@@ -432,8 +419,9 @@ export component NoteBar inherits Rectangle {
         padding-left: Theme.gap_md;
         padding-right: Theme.gap_sm;
         spacing: Theme.gap_sm;
-        ico := Rectangle {
-            visible: root.glyph != "";
+        // 图标缺席必须用 `if` 真缺席,不能用 visible —— Slint 布局对 visible:false 的
+        // 子项仍保留槽位与 spacing,无图标的回执会左边空出一截(档案 #25 同坑)
+        if root.glyph != BtnGlyph.none: ico := Rectangle {
             width: Theme.btn_icon_size;
             horizontal-stretch: 0;
             vertical-stretch: 0;
@@ -443,7 +431,7 @@ export component NoteBar inherits Rectangle {
                 height: Theme.btn_icon_size;
                 viewbox-width: 16;
                 viewbox-height: 16;
-                commands: FbGlyphs.commands(root.glyph);
+                commands: Glyphs.commands(root.glyph);
                 stroke: root.tone == 1 ? Theme.danger
                     : root.tone == 2 ? Theme.info
                     : root.tone == 3 ? Theme.ok : Theme.text_2;

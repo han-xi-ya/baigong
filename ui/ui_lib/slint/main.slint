@@ -25,8 +25,17 @@ export { WheelWindow, ImeProbe } from "spike.slint";
 
 export component AppWindow inherits Window {
     title: "\u{767e}\u{5de5}"; // 百工
-    // 默认逻辑尺寸;窗口支持缩到 640×440,更长的版本列表在页内滚动。
-    preferred-width: 860px;
+    // 默认 1000×560,可缩到 640×440;更长的版本列表在页内滚动。
+    // 宽度不是拍出来的:版本表七列全显的物理下限 = 756px(推导见
+    // components/version-table.slint 文件头,由列宽逐项累加),而
+    // 表容器实宽 = 窗宽 − Theme.rail_w 200 − 分隔线 1 − 页内衬 gap_lg×2 32 = 窗宽 − 233
+    // (2026-12-04 slint-viewer 真 AppWindow 逐档实测:640→407 / 860→627 / 1000→767 / 1120→887)。
+    // 全列需要窗宽 ≥ 756 + 233 = 989,取整 1000(留 11px 余量给字体度量误差)。
+    // 旧默认 860 只给表 627:机主点名的五列(版本/状态/大小/发布/架构,下限 624)只剩
+    // 3px 余量,形态/可信度两列(684/756)在默认尺寸永远显不出 —— 桌面工具上 7 列表
+    // 在 860 里挤是物理事实,故抬默认宽,而不是把列硬塞进窄容器。
+    // min-width 仍 640:表 407 ≥ 保底档 395(列宽变更后由 380 上调),折叠按列优先级整列收起,不裁按钮。
+    preferred-width: 1000px;
     preferred-height: 560px;
     min-width: 640px;
     min-height: 440px;
@@ -50,6 +59,8 @@ export component AppWindow inherits Window {
     in-out property <bool> confirm_open: false;
     in property <string> confirm_title: "";
     in property <string> confirm_body: "";
+    // 浮层宽度:顶档间距 ×19 = 456,且窄窗时收进窗宽(旧版硬写 460px 是魔法数)
+    property <length> palette-w: Math.min(Theme.gap_xl * 19, root.width - Theme.gap_xl);
 
     changed confirm_open => {
         if (root.confirm_open) {
@@ -68,7 +79,9 @@ export component AppWindow inherits Window {
         width: Theme.rail_w;
         height: root.height;
         items: root.nav_items;
+        home-selected: root.page == Page.home;
         selected <=> root.selected_nav;
+        home-picked() => { root.command("home", "", ""); }
         picked(i) => {
             if (i >= 0 && i < root.nav_items.length) {
                 root.command("open", root.nav_items[i].id, "");
@@ -98,8 +111,12 @@ export component AppWindow inherits Window {
                 root.palette_open = !root.palette_open;
                 return EventResult.accept;
             }
-            if (event.text == "\u{1b}" && root.palette_open) { // Esc
-                root.palette_open = false;
+            if (event.text == "\u{1b}") { // Esc:先关面板,面板不在场则回工作台(N1)
+                if (root.palette_open) {
+                    root.palette_open = false;
+                } else {
+                    root.command("home", "", "");
+                }
                 return EventResult.accept;
             }
             return EventResult.reject;
@@ -129,6 +146,9 @@ export component AppWindow inherits Window {
             activate() => { root.command("activate", root.current_module, ""); }
             refresh() => { root.command("refresh", root.current_module, ""); }
             copy-line(l) => { root.command("copy", "", l); }
+            // 交 shell 打开链接 / 跑 spec 动作(装配根加 match 分支即生效)
+            open-url(u) => { root.command("open-url", root.current_module, u); }
+            run-action(id) => { root.command("action", root.current_module, id); }
         }
         settings := SettingsView {
             visible: root.page == Page.settings;
@@ -142,8 +162,15 @@ export component AppWindow inherits Window {
     }
 
     PopupWindow {
+        width: root.palette-w;
+        // 高度随内容,但不越过窗底(浮层内元素外部够不着,故在此就地算)
+        height: Math.min(palette.preferred-height, root.height - Theme.gap_lg * 4);
+        x: (root.width - root.palette-w) / 2;
+        y: Theme.gap_lg * 5;
         visible: root.palette_open && !root.confirm_open;
         palette := SearchPalette {
+            width: root.palette-w;
+            open: root.palette_open;
             hits: root.search_hits;
             query <=> root.query;
             submit(id) => { root.command("open", id, ""); root.palette_open = false; }

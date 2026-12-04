@@ -15,7 +15,7 @@
 //
 // 节奏:页边距 gap_lg,分组之间 gap_lg,组内标题与控件 gap_sm,控件之间 gap_sm —— 全走阶梯。
 import { Theme } from "../theme.slint";
-import { BtnTone, BaigongButton } from "../components/button.slint";
+import { BtnTone, BtnGlyph, BaigongButton } from "../components/button.slint";
 import { NoteBar } from "../components/feedback.slint";
 import { SettingsState, ThemeChoice } from "../state.slint";
 
@@ -147,7 +147,7 @@ export component SettingsView inherits Rectangle {
         // ── 结果反馈:进行中 / 成功 / 失败 三档同一条提示条 ──
         if SettingsState.busy: NoteBar {
             tone: 2;
-            glyph: "refresh";
+            glyph: BtnGlyph.refresh;
             text: SettingsState.message != "" ? SettingsState.message : "正在处理…";
         }
         if !SettingsState.busy && SettingsState.message != "": notes := VerticalLayout {
@@ -155,7 +155,7 @@ export component SettingsView inherits Rectangle {
             spacing: Theme.gap_xs;
             NoteBar {
                 tone: SettingsState.message_failed ? 1 : 3;
-                glyph: SettingsState.message_failed ? "alert" : "check";
+                glyph: SettingsState.message_failed ? BtnGlyph.alert : BtnGlyph.check;
                 text: SettingsState.message;
             }
             // 失败不造「再试一次」假按钮:本页没有可重放的命令通道(Rust 侧 theme /

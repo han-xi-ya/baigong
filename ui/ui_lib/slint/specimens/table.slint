@@ -11,11 +11,14 @@
 // AppWindow preferred 改 900 出图仍 640;min-width 改 900 出图才 900;specimen 不给
 // min-* 时直接报 "take_snapshot() called on window with invalid size")。
 // 所以档位写死在各窗口的 min-* 两行里，改档就改那里，别指望命令行。
-// 三档各验一个折叠边界(阈值 = 列宽逐项累加，推导见 components/version-table.slint 文件头):
-//   Wide   1000 → 表宽 968 ≥ 756 → tier4：全七列 + 操作。
-//   Mid     700 → 表宽 668 ∈ [624, 684) → tier2：机主点名的五列(版本/状态/大小/发布/架构)齐，
+// 三档各验一个折叠边界(阈值 = 列宽逐项累加，推导见 components/version-table.slint 文件头;
+// 2026-12-04 档位随列宽收窄重算 = 395/539/619/675/731,旧注释里的 380/624/684/756 作废):
+//   Wide   1000 → 表宽 968 ≥ 731 → tier4：全七列 + 操作。
+//   Mid     700 → 表宽 668 ∈ [619, 675) → tier2：机主点名的五列(版本/状态/大小/发布/架构)齐，
 //                                          形态/可信度收起 —— 验「五列优先于方言列」这条拆档。
-//   Narrow  412 → 表宽 380 = t_basic 下限 → tier0：只剩 版本/状态/操作，操作列按钮不裁。
+//   Narrow  427 → 表宽 395 = t_basic 物理下限 → tier0：只剩 版本/状态/操作，操作列按钮不裁。
+//   (旧值 412 → 表宽 380 比保底档小 15px:版本列被压到 min-width 以下、按钮出血 —— 正是
+//    本件要防的「拿低于下限的窗当 tier0 证据」,2026-12-04 修正。)
 // 数据是 §2.1 releases[] 的展示态样本(含 hanxi 怪癖:恰好 1 MB→「1024 KB」、tag 不剥 v、
 // 下载封顶 99、note 禁装、digest 三档配色);has_stdout_log=false 验「能力区 false 不渲染」。
 import { Theme } from "../theme.slint";
@@ -112,9 +115,10 @@ export component TableMid inherits Window {
 
 export component TableNarrow inherits Window {
     title: "版本表·窄窗 tier0 保底列";
-    preferred-width: 412px;
+    // 表宽 = min-width − 32 = 395 = t_basic 物理下限(旧 412 给 380,低于下限会裁按钮)
+    preferred-width: 427px;
     preferred-height: 680px;
-    min-width: 412px;
+    min-width: 427px;
     min-height: 680px;
     background: Theme.surface;
     default-font-family: Theme.ui_font;

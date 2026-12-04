@@ -22,7 +22,25 @@
   "HostedState.repo_url": "https://github.com/bd-dxg/airsnip",
   "HostedState.has_main_window": true,
   "HostedState.has_stdout_log": true,
-  "HostedState.actions": [],
+  "HostedState.actions": [
+    { "id": "shot", "label": "截图" },
+    { "id": "settings", "label": "打开设置面板" },
+    { "id": "open_dir", "label": "打开安装目录" },
+    { "id": "open_config_dir", "label": "打开数据目录" },
+    { "id": "create_shortcut", "label": "创建桌面快捷方式" },
+    { "id": "open_repo", "label": "打开上游仓库" },
+    { "id": "import_local", "label": "导入本机已有版本" }
+  ],
+  "HostedState.install_dir": "D:\\bg\\versions\\airsnip\\1.1.1",
+  "HostedState.install_files": 348,
+  "HostedState.install_partial": false,
+  "HostedState.install_size_text": "1.2 GB",
+  "HostedState.data_partial": true,
+  "HostedState.data_size_text": "4.6 GB",
+  "HostedState.shortcut_state": "stale",
+  "HostedState.shortcut_target": "D:\\bg\\versions\\airsnip\\1.1.0\\airsnip.exe",
+  "HostedState.data_dir_shared": true,
+  "HostedState.data_dir_note": "这是与上游共享的目录，卸载不会清除你的数据",
   "HostedState.versions": [
     {
       "version": "1.1.1", "tag": "v1.1.1",

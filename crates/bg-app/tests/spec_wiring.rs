@@ -4,6 +4,7 @@
 //! - 雷达退订:check_one 不回源、不点亮,而版本面不被剥夺(两轴正交);
 //! - grace 档位:spec.process.grace_ms → Guard 的实际宽限(Guard::new 吃 spec 数值位);
 //! - flclash 方言面:装配根 Command::Module 路由到五个方言键。
+//!
 //! 判据出处逐条注在断言旁(hanxi 文件:行 / spec.rs 注释位)。
 
 use std::path::PathBuf;

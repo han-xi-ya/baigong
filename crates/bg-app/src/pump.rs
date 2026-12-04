@@ -61,6 +61,24 @@ struct HostedPage {
     has_main_window: bool,
     has_stdout_log: bool,
     actions: Rc<VecModel<ui_lib::ActionItem>>,
+    // ── 存储可观测性(TASKS-STORAGE §2 B;字段名与默认值逐字照 state.slint 的 HostedState,
+    //    不造第二个同值键:数据目录路径单源仍是上面的 config_dir)──
+    // 数值缺档 = -1.0(`install_files`),文本缺档 = 空串,布尔缺档 = false:
+    // UI 用「size_text != ""」判"扫到过",所以"没扫出来"必须是空串而不是「—」
+    // (「—」是 human_size 对 0 字节的既呈现档 = 真扫到空目录,两者必须分得开)。
+    install_dir: slint::SharedString,
+    install_files: f32,
+    install_partial: bool,
+    install_size_text: slint::SharedString,
+    data_partial: bool,
+    data_size_text: slint::SharedString,
+    // 四态恒有值(缺字段回落 HostedState 的出厂值 "absent");reason 仅 failed、
+    // target 仅 stale,其余档一律空串(不填猜测值)
+    shortcut_state: slint::SharedString,
+    shortcut_reason: slint::SharedString,
+    shortcut_target: slint::SharedString,
+    data_dir_shared: bool,
+    data_dir_note: slint::SharedString,
     /// spec 声明动作的送达判据话术(id → phrase;§2.1 `actions[].phrase`,单源
     /// bg-artifact spec.rs::ProofClass::phrase——「判据未回读之前,百工没有资格宣布
     /// 成功」,hanxi airsnip/instance/prober.go:22-27「不自证成功」)。回执上屏用它。
@@ -98,6 +116,19 @@ impl HostedPage {
             has_main_window: false,
             has_stdout_log: false,
             actions: Rc::new(VecModel::default()),
+            // 一律取 HostedState 的出厂默认(空串 / -1.0 / false / "absent"):
+            // 首帧还没拿到总览时,UI 按"整组缺席"渲染,不许看见编出来的数
+            install_dir: "".into(),
+            install_files: -1.0,
+            install_partial: false,
+            install_size_text: "".into(),
+            data_partial: false,
+            data_size_text: "".into(),
+            shortcut_state: "absent".into(),
+            shortcut_reason: "".into(),
+            shortcut_target: "".into(),
+            data_dir_shared: false,
+            data_dir_note: "".into(),
             action_phrases: Vec::new(),
             pending_action: None,
             failed_version: None,
@@ -156,6 +187,18 @@ fn bind_page(win: &AppWindow, page: &HostedPage) {
     h.set_has_main_window(page.has_main_window);
     h.set_has_stdout_log(page.has_stdout_log);
     h.set_actions(ModelRc::from(page.actions.clone()));
+    // 存储可观测性 11 位(名字逐字照 state.slint;缺数据就是上面的默认值,不编)
+    h.set_install_dir(page.install_dir.clone());
+    h.set_install_files(page.install_files);
+    h.set_install_partial(page.install_partial);
+    h.set_install_size_text(page.install_size_text.clone());
+    h.set_data_partial(page.data_partial);
+    h.set_data_size_text(page.data_size_text.clone());
+    h.set_shortcut_state(page.shortcut_state.clone());
+    h.set_shortcut_reason(page.shortcut_reason.clone());
+    h.set_shortcut_target(page.shortcut_target.clone());
+    h.set_data_dir_shared(page.data_dir_shared);
+    h.set_data_dir_note(page.data_dir_note.clone());
 }
 
 #[derive(Default)]
@@ -840,23 +883,43 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                         .unwrap_or("模块未接受该操作");
                     message(win, models, module, reason, true);
                 } else {
-                    // **如实回执**:spec 声明的动作按各自 proof_class 的话术上屏 ——
-                    // 判据未回读之前没有资格说"完成"(出处:bg-artifact spec.rs::ProofClass
-                    // 头注引 hanxi airsnip/instance/prober.go:22-27「送达判据一律取外部事实
-                    // 而非返回值…不自证成功」;话术五条都不含"成功"二字)。
-                    // 非动作的 module 回执(异形载荷)保留原口径,不新造判据。
-                    let phrase = acted.and_then(|act| {
-                        models
-                            .page(module)
-                            .borrow()
-                            .action_phrases
-                            .iter()
-                            .find(|(a, _)| *a == act)
-                            .map(|(_, ph)| ph.clone())
+                    // **如实回执**:优先用回执自带的 `message`(引擎侧动作专属话术,如
+                    // 「已请求打开安装目录（无法确认窗口出现）」、「已将 x 设为使用版本」),
+                    // 因为 `ProofClass::phrase` 是按判据档给的**通用**话术,对"打开目录"
+                    // 只会说「已投递(无法确认送达)」—— 投递是给消息类动作的词,目录揭示动作
+                    // 没有"投递"这回事(TASKS-STORAGE §2 C「话术必须写『已请求打开
+                    // （无法确认窗口出现）』」)。message 缺省(方言旧回执)仍回落判据档,
+                    // 两档都不含"成功"二字:判据未回读之前百工没有资格宣布成功。
+                    let direct = value
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty());
+                    let phrase = direct.map(str::to_string).or_else(|| {
+                        acted.as_deref().and_then(|act| {
+                            models
+                                .page(module)
+                                .borrow()
+                                .action_phrases
+                                .iter()
+                                .find(|(a, _)| *a == act)
+                                .map(|(_, ph)| ph.clone())
+                        })
                     });
                     match phrase.as_deref() {
                         Some(ph) => message(win, models, module, ph, false),
                         None => message(win, models, module, "操作已完成", false),
+                    }
+                    // **改过磁盘事实的动作:回执落屏后立即重拉总览**。不重拉的后果是
+                    // 界面停在动作前的旧值(快捷方式仍"未创建"、体积仍是上一个版本的数),
+                    // 而引擎侧已按事件把体积缓存作废 → 这一次重拉就是廉价的新数。
+                    // 名单单源在 `crate::bootstrap::MUTATING_ACTIONS`(路由与重拉共用一份,
+                    // 分叉写两次必然漂移);**hanxi 未实现,百工新增**:hanxi 的
+                    // create_shortcut 由前端 `adapter.shortcut.create()` 之后自己 reload。
+                    if acted
+                        .as_deref()
+                        .is_some_and(|a| crate::bootstrap::MUTATING_ACTIONS.contains(&a))
+                    {
+                        submit_hosted(win, models, module, HostedCommand::Overview, None);
                     }
                 }
             }
@@ -1092,6 +1155,42 @@ fn apply_overview(
             .get("has_stdout_log")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        // ── 存储可观测性 11 位(TASKS-STORAGE §2 B;键名逐字照 `host_view::storage`,
+        //    字段名逐字照 state.slint 的 HostedState)──
+        // 后端 null → 这里的默认值(空串 / -1.0 / false),**不许填猜测值**;
+        // `install_bytes`/`data_bytes`/`data_files` 后端有下发但 UI 无消费点,
+        // 刻意不喂(加了就是泵白写的僵尸字段,StorageUi 的表里也没有)。
+        p.install_dir = text("install_dir");
+        p.install_files = value
+            .get("install_files")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32)
+            .unwrap_or(-1.0);
+        p.install_partial = value
+            .get("install_partial")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        p.install_size_text = text("install_size_text");
+        p.data_partial = value
+            .get("data_partial")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        p.data_size_text = text("data_size_text");
+        // shortcut_state 恒有值:缺键/空串一律回落 HostedState 的出厂值 "absent"
+        // (把"后端没说"说成"没创建"是同一类谎报,但这里两端默认值同档,不会多出一档假状态)
+        p.shortcut_state = value
+            .get("shortcut_state")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("absent")
+            .into();
+        p.shortcut_reason = text("shortcut_reason");
+        p.shortcut_target = text("shortcut_target");
+        p.data_dir_shared = value
+            .get("data_dir_shared")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        p.data_dir_note = text("data_dir_note");
         // §2.1 `actions[]` 判据三键(AppWiring 接线轮):id/label 上钮面(ActionItem
         // 形状,UI 侧唯一消费面),phrase 进回执账(异形/缺 phrase 的旧载荷不编造,
         // 回执回落原口径)。title_for 分态话术已随 JSON 下发,钮面消费需 .slint

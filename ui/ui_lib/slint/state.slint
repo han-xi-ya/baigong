@@ -79,6 +79,30 @@ export global HostedState {
     in property <bool> has_main_window: false;
     in property <bool> has_stdout_log: false;
     in property <[ActionItem]> actions;
+
+    // ── 存储可观测性(TASKS-STORAGE §2 B `hosted_overview` 下发键,名字逐字照契约,
+    //    不许改名/造键;数值格式化单源 releaseinfo::human_size,UI 不再加工一次)──
+    // 体积整组同生同灭:「没扫出来」= size_text 为空串(渲染时整组缺席);
+    // 「扫到空目录」= size_text 为「—」(human_size falsy 口径)—— 两者必须分得开,
+    // 所以判在场用「!= ""」而不是 bytes 哨兵(TASKS-STORAGE §2 B null 语义)。
+    // install_bytes / data_bytes 未列:UI 无消费点(在场判据即 size_text),
+    // 加了就是 Rust 泵白喂的僵尸字段;要区分「空目录 vs 不知道」用文本档已足够。
+    in property <string> install_dir: "";
+    in property <float> install_files: -1;
+    in property <bool> install_partial: false;
+    in property <string> install_size_text: "";
+    // 数据目录路径单源仍是 config_dir(后端刻意不发第二个同值键,避免双真相源);
+    // data_files 未列:数据组只报体积(任务书 §2 E 口径),字段加了也没人消费。
+    // data_dir_shared 是条件实例化位,data_dir_note 只在共享档有值
+    // (TASKS-STORAGE §3.6 那句「与上游共享」的话术单源 host_view.rs)。
+    in property <bool> data_partial: false;
+    in property <string> data_size_text: "";
+    // 四态: absent|created|stale|failed,恒有值;reason 仅 failed,target 仅 stale
+    in property <string> shortcut_state: "absent";
+    in property <string> shortcut_reason: "";
+    in property <string> shortcut_target: "";
+    in property <bool> data_dir_shared: false;
+    in property <string> data_dir_note: "";
 }
 
 // ── 设置页私有状态 ──

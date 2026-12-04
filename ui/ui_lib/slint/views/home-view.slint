@@ -104,7 +104,8 @@ export component HomeView inherits Rectangle {
         //  一句结果;这一屏不发 theme / open-data-dir,所以只可能是查更的回执)
         if SettingsState.busy || SettingsState.message != "": NoteBar {
             tone: SettingsState.busy ? 2 : (SettingsState.message_failed ? 1 : 3);
-            glyph: SettingsState.busy ? "refresh" : (SettingsState.message_failed ? "alert" : "check");
+            glyph: SettingsState.busy ? BtnGlyph.refresh
+                : (SettingsState.message_failed ? BtnGlyph.alert : BtnGlyph.check);
             text: SettingsState.message;
         }
 
@@ -116,7 +117,7 @@ export component HomeView inherits Rectangle {
             }
         }
         if root.no-hits && root.filtered: EmptyState {
-            glyph: "search";
+            glyph: BtnGlyph.search;
             title: "没找到和「" + root.query + "」匹配的模块";
             body: "换个词试试:模块名、类别,或者它能干什么,比如「截图」。";
             primary-text: "清空搜索";
@@ -125,7 +126,7 @@ export component HomeView inherits Rectangle {
             primary() => { root.query = ""; }
         }
         if root.no-hits && !root.filtered: EmptyState {
-            glyph: "inbox";
+            glyph: BtnGlyph.inbox;
             title: "模块清单还没到";
             body: "百工启动时读一次清单。这里一直空着,点「检查更新」会立刻再走一遍。";
             primary-text: "检查更新";

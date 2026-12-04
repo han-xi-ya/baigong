@@ -26,7 +26,24 @@ export component LogStream inherits Rectangle {
         padding: Theme.gap_sm;
         spacing: Theme.gap_xs;
         Text { text: root.title; color: Theme.text_3; font-size: Theme.font_xs; }
-        ListView {
+        // 空态(遗留项收口 2026-12-04):0 行时原先直接留一块 140px 黑区,
+        // 读起来像坏了。按 feedback.slint 三态纪律补一句「发生了什么 + 下一步」;
+        // 缺席用 if 条件实例化与 ListView 互斥(档案 #25:visible:false 仍占位,
+        // 否则空态文字底下还压着一条隐形 140px 轨道)。
+        if root.lines.length == 0: Rectangle {
+            min-height: 140px;
+            etxt := Text {
+                x: 0; y: 0; width: parent.width; height: parent.height;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: "还没有日志 —— 程序启动或使用后,它的输出会实时出现在这里。";
+                color: Theme.text_3;
+                font-size: Theme.font_xs;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+        }
+        if root.lines.length > 0: ListView {
             min-height: 140px;
             for ln in root.lines: Rectangle {
                 height: 16px;

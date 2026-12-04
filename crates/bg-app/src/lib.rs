@@ -26,5 +26,7 @@ pub mod host_view;
 pub mod pump;
 pub mod radar;
 pub mod settings;
+pub mod shortcut;
 pub mod shutdown;
+pub mod sizes;
 pub mod traylink;

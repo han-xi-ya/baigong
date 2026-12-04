@@ -188,13 +188,31 @@ pub fn uptime_secs(pid: Option<u64>, launched_at: Option<std::time::SystemTime>)
     }
 }
 
+/// 仓库地址的唯一判据(下发键 `capabilities.repo_url` + 「打开仓库」动作的目标)。
+///
+/// 1. [`Spec::repo_url`] 非空 → 用它(airsnip/openidea/frpc 三家的出处见各自 spec.rs 注,
+///    如 airsnip `version/remote.go:24-25,36 RepoURL()`);
+/// 2. 缺省时从 [`Source::Github`] 的 owner/name 直拼 —— 与
+///    [`bg_artifact::releaseinfo::release_url`] 同源的地址,不是猜;
+/// 3. 其余源(`Site`/`None`/`Channels`)没有仓库可言 → None(**不许编**一个)。
+pub fn repo_url_of(spec: &Spec) -> Option<String> {
+    let explicit = spec.repo_url.trim();
+    if !explicit.is_empty() {
+        return Some(explicit.to_string());
+    }
+    match &spec.source {
+        Source::Github { owner, name } => Some(format!("https://github.com/{owner}/{name}")),
+        _ => None,
+    }
+}
+
 /// Spec 能力面(§2.1 顶层 `config_dir/repo_url/has_main_window/has_stdout_log/actions`)。
 ///
 /// T-C(§3)在 bg-artifact::spec 上增字段(T-C 已确认五字段原名 +
-/// `#[serde(default)]`),文本/布尔位仍走 serde 缝:按契约字段名从序列化结果取值——
-/// 未落地/形状不符出 null(能力区按 §2.2"空/false 不渲染")。repo_url 缺省时从
-/// Source::Github 的 owner/name 直拼(与 releaseinfo::release_url 同源的仓库地址,
-/// 非猜测)。
+/// `#[serde(default)]`),布尔位仍走 serde 缝:按契约字段名从序列化结果取值——
+/// 未落地/形状不符出 null(能力区按 §2.2"空/false 不渲染")。
+/// `repo_url` 本轮起改走 [`repo_url_of`](同一个值还要给「打开仓库」动作用,
+/// 两处一份判据,不许各拼各的)。
 ///
 /// `actions[]` 本轮起**改读类型化 `spec.actions`**(ToolAction 字段已在
 /// bg-artifact/src/spec.rs 定稿,不再经 serde 缝),每行新增三键:
@@ -203,6 +221,7 @@ pub fn uptime_secs(pid: Option<u64>, launched_at: Option<std::time::SystemTime>)
 ///   「判据未回读之前,百工没有资格宣布成功」(spec.rs:687-693 头注,五条都不含"成功");
 /// - `title_for`:`[状态, 话术]` 有序对数组,分态钮面话术(hanxi 适配器 `titleFor(state)`
 ///   闭包的数据化,airsnip.ts:29,49-66 实证)。
+///
 /// UI 现有消费面(ActionItem)只读 id/label,新键对 pump 的旧解析零破坏;
 /// 回执话术的消费点在 `crate::pump`(module: 回执分支按 phrase 落屏),
 /// title_for 的钮面消费需要 .slint 加字段(本轮禁改,已汇报)。
@@ -211,27 +230,15 @@ pub fn capabilities(spec: &Spec, data_root: &std::path::Path) -> Value {
         tracing::warn!(%e, "spec 序列化失败:能力区按 null 下发");
         Value::Null
     });
-    let text = |key: &str| -> Value {
-        sv.get(key)
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(|s| json!(s))
-            .unwrap_or(Value::Null)
-    };
     let flag = |key: &str| -> Value {
         match sv.get(key).and_then(|v| v.as_bool()) {
             Some(b) => json!(b),
             None => Value::Null,
         }
     };
-    let repo_url = match text("repo_url") {
-        Value::Null => match &spec.source {
-            Source::Github { owner, name } => {
-                json!(format!("https://github.com/{owner}/{name}"))
-            }
-            _ => Value::Null,
-        },
-        v => v,
+    let repo_url = match repo_url_of(spec) {
+        Some(u) => json!(u),
+        None => Value::Null,
     };
     let actions: Vec<Value> = spec
         .actions
@@ -242,7 +249,7 @@ pub fn capabilities(spec: &Spec, data_root: &std::path::Path) -> Value {
                 "label": a.label,
                 // 判据档三键(出处见函数头注;宁缺勿假 = proof_class 序列化的
                 // 兜底档取 Unprovable,它正是"如实承认无法确认"的安全默认)
-                "proof_class": serde_json::to_value(&a.proof_class)
+                "proof_class": serde_json::to_value(a.proof_class)
                     .unwrap_or_else(|_| json!("Unprovable")),
                 "phrase": a.proof_class.phrase(),
                 "title_for": a
@@ -258,7 +265,110 @@ pub fn capabilities(spec: &Spec, data_root: &std::path::Path) -> Value {
         "repo_url": repo_url,
         "has_main_window": flag("has_main_window"),
         "has_stdout_log": flag("has_stdout_log"),
+        // **共享数据目录的附注**(TASKS-STORAGE §3.6:机主点名必须有这句话)。
+        // 判据单源 = [`Spec::data_dir_shared_with_upstream`];话术见 [`SHARED_DATA_NOTE`]。
+        // 刻意同时下发"布尔位"与"成品句子":布尔位给 UI 做条件实例化(档案 #25 的
+        // `if cond:` 折叠纪律),句子给最终显示 —— 不让 UI 自造第二套口径。
+        "data_dir_shared": flag("data_dir_shared_with_upstream"),
+        "data_dir_note": if spec.data_dir_shared_with_upstream {
+            json!(SHARED_DATA_NOTE)
+        } else {
+            Value::Null
+        },
         "actions": actions,
+    })
+}
+
+/// 「这是与上游共享的目录」这句话的唯一副本(下发键 `capabilities.data_dir_note`)。
+///
+/// **hanxi 未实现成串,百工新增**:事实依据在 hanxi 侧是散的 ——
+/// airsnip `internal/modules/airsnip/instance/config.go:24-27` 原文「配置文件是上游的
+/// **全局单文件**,改写同样作用于用户自己独立安装/外部启动的 AirSnip(它们读同一份
+/// config.toml)——这不是 Hanxi 越界,是上游把配置做成了全局态」;
+/// openidea `instance/config.go:23`「shared 数据模式(机主拍板)…共用 %APPDATA%\ai.l0ng.openidea」;
+/// flclash `service.go:300-303` 卸载只删版本目录、明确不清 %APPDATA%。
+/// 三家都真,但没有任何一处把这件事**说给用户**——百工把它做成一句固定附注,
+/// 因为"卸载不会清除你的数据"是用户决定敢不敢点卸载的唯一依据(台账点名的
+/// "缓存态冒充安装态"反例的另一面:共享态被说成托管独占)。
+pub const SHARED_DATA_NOTE: &str = "这是与上游共享的目录，卸载不会清除你的数据";
+
+/// [`storage`] 的装配入参:全是"装配根已经取到的事实",本模块不做任何 IO。
+///
+/// 任一 Option 为 None → 对应键组整组 null(不许下发半组数,理由见 [`storage`] 头注)。
+pub struct StorageObs<'a> {
+    /// `Tree::current_exe_dir()` 的展开绝对路径;None = 没装/判不了
+    pub install_dir: Option<&'a std::path::Path>,
+    /// 安装目录度量(装配根带缓存地扫,见 bg-app::sizes)
+    pub install: Option<&'a bg_kernel::dirstats::DirStat>,
+    /// 数据目录度量(量的就是 `config_dir` 那个目录)
+    pub data: Option<&'a bg_kernel::dirstats::DirStat>,
+    /// `(状态键, 失败原因, 账本指向)`,由 `crate::shortcut::State::view` 产出
+    pub shortcut: (&'static str, Option<&'a str>, Option<&'a str>),
+}
+
+/// 由 [`StorageObs`] 产出下发键(§2 B 的字段清单:install_dir / install_bytes /
+/// install_files / install_partial / data_bytes / data_files / data_partial /
+/// shortcut_state + 三个辅助键)。
+///
+/// **仍然是纯映射**:磁盘扫描与桌面探测都在装配根 `bootstrap::hosted_overview` 里做完,
+/// 这里只决定"发不发、发哪个键、叫什么名"(§0 纪律:格式化只调 releaseinfo)。
+///
+/// # 命名与既有键的关系
+/// - 数据目录**不新发 `data_dir` 键**:路径已有单源 `config_dir`(经 [`expand_config_dir`]
+///   展开、pump 已在消费),再加一个同值键就是两个真相源;体积三位用 `data_*` 前缀,
+///   是因为任务书按"数据目录多大"点名,而它量的就是 `config_dir` 那个目录。
+/// - `install_dir` 是**新增**路径键:它不是配置目录,是 `Tree::current_exe_dir()` 的落位根
+///   (机主原话「装了也不知道安装在哪里」的那一位),此前从未下发。
+/// - 体积格式化走 [`bg_artifact::releaseinfo::human_size`](任务书点名的 `fmt_size` 在本仓的
+///   实名,含 hanxi 锁定怪癖:恰好 1MB 显示 `1024 KB`),**不另写一套**。
+///
+/// # 必须为 null 的情形(不许编)
+/// - `install_dir`:未装、或版本树枚举失败 → null(此时 `install_*` 整组 null);
+/// - `install_bytes`/`install_files`/`install_partial`/`install_size_text`:扫不出来
+///   (blocking 任务失败/根目录读不开)→ null。**扫到空目录**时 bytes=0 是真 0,
+///   数字照发、呈现串按 hanxi falsy 口径出「—」(`releaseinfo::human_size`),
+///   UI 要区分"空目录"与"不知道"就看 `install_bytes` 是不是 null;
+/// - `data_*`:spec 没写 config_dir、记号展不开(APPDATA 缺失)、或该目录不存在 → 整组 null
+///   (目录不存在时不报"0 字节",那会把"没有数据"说成"数据是空的");
+/// - `*_partial`:对应体积为 null 时同为 null —— 没有数就谈不上"是不是部分统计";
+/// - `shortcut_reason`/`shortcut_target`:只在 `failed` / `stale` 两档有值。
+pub fn storage(obs: &StorageObs) -> Value {
+    // 路径位:装在哪必须原样给(含分隔符的字面路径,UI 只做显示与复制,不二次加工)
+    let install_dir = match obs.install_dir {
+        Some(p) => text_or_null(&p.to_string_lossy()),
+        None => Value::Null,
+    };
+    let size_group = |st: Option<&bg_kernel::dirstats::DirStat>| -> (Value, Value, Value, Value) {
+        match st {
+            // 拿不到 = 四个键一起 null(下发半组数会让 UI 把"没扫"渲染成"0 字节 0 文件")
+            None => (Value::Null, Value::Null, Value::Null, Value::Null),
+            Some(s) => (
+                json!(s.bytes),
+                json!(s.files),
+                json!(s.partial),
+                text_or_null(&bg_artifact::releaseinfo::human_size(Some(s.bytes))),
+            ),
+        }
+    };
+    let (install_bytes, install_files, install_partial, install_size_text) =
+        size_group(obs.install);
+    let (data_bytes, data_files, data_partial, data_size_text) = size_group(obs.data);
+    let (state, reason, target) = obs.shortcut;
+    json!({
+        "install_dir": install_dir,
+        "install_bytes": install_bytes,
+        "install_files": install_files,
+        "install_partial": install_partial,
+        "install_size_text": install_size_text,
+        "data_bytes": data_bytes,
+        "data_files": data_files,
+        "data_partial": data_partial,
+        "data_size_text": data_size_text,
+        // `failed(reason)` 拆成 state + reason 两键:状态位必须是 UI 能 switch 的稳定枚举,
+        // 把动态原因拼进字符串会让 UI 只剩前缀匹配一条路(档案 #25 的条件实例化同理)。
+        "shortcut_state": state,
+        "shortcut_reason": reason.map(|s| json!(s)).unwrap_or(Value::Null),
+        "shortcut_target": target.map(|s| json!(s)).unwrap_or(Value::Null),
     })
 }
 
@@ -270,7 +380,7 @@ pub fn capabilities(spec: &Spec, data_root: &std::path::Path) -> Value {
 /// 整键 null:「打开配置目录」钮按 §2.2"空不渲染"隐藏,
 /// **不得拿半截路径撞 explorer**(T-C 引 `hanxi airsnip/instance/config.go:39-41` 同纪律;
 /// 本仓 `OpenDataDir` 也只传存在的目录,见 bootstrap.rs Command::OpenDataDir 注释)。
-fn expand_config_dir(raw: Option<&str>, data_root: &std::path::Path) -> Value {
+pub(crate) fn expand_config_dir(raw: Option<&str>, data_root: &std::path::Path) -> Value {
     let Some(raw) = raw.filter(|s| !s.trim().is_empty()) else {
         return Value::Null;
     };
@@ -661,6 +771,127 @@ mod tests {
         assert_eq!(
             expand_config_dir(Some("D:\\tools\\cfg"), root),
             json!("D:\\tools\\cfg")
+        );
+    }
+
+    fn stat(bytes: u64, files: u64, partial: bool) -> bg_kernel::dirstats::DirStat {
+        bg_kernel::dirstats::DirStat {
+            bytes,
+            files,
+            dirs: 1,
+            skipped: if partial { 1 } else { 0 },
+            partial,
+        }
+    }
+
+    /// **拿不到就 null 的整组性**:一个数都没有时,除了状态位其余全 null ——
+    /// 不许下发 `install_bytes: 0` 这种"看起来像事实"的编造。
+    #[test]
+    fn storage_is_all_null_when_nothing_is_known() {
+        let v = storage(&StorageObs {
+            install_dir: None,
+            install: None,
+            data: None,
+            shortcut: ("absent", None, None),
+        });
+        for key in [
+            "install_dir",
+            "install_bytes",
+            "install_files",
+            "install_partial",
+            "install_size_text",
+            "data_bytes",
+            "data_files",
+            "data_partial",
+            "data_size_text",
+            "shortcut_reason",
+            "shortcut_target",
+        ] {
+            assert!(v[key].is_null(), "{key} 无观测时必须 null,实得 {}", v[key]);
+        }
+        assert_eq!(v["shortcut_state"], "absent");
+    }
+
+    /// 有观测时逐键给数;呈现串走 releaseinfo::human_size(含 hanxi 锁定怪癖:
+    /// 恰好 1MB → `1024 KB`),**这里没有第二套格式化**。
+    #[test]
+    fn storage_ships_sizes_and_the_hanzi_size_quirk() {
+        let dir = std::path::Path::new("D:\\bg\\versions\\airsnip\\0.14.0");
+        let v = storage(&StorageObs {
+            install_dir: Some(dir),
+            install: Some(&stat(1024 * 1024, 348, false)),
+            data: Some(&stat(5 * 1024 * 1024 * 1024, 20, true)),
+            shortcut: ("created", None, None),
+        });
+        assert_eq!(v["install_dir"], "D:\\bg\\versions\\airsnip\\0.14.0");
+        assert_eq!(v["install_bytes"], 1024 * 1024);
+        assert_eq!(v["install_files"], 348);
+        assert_eq!(v["install_partial"], false);
+        assert_eq!(v["install_size_text"], "1024 KB", "hanxi 怪癖必须原样透出");
+        assert_eq!(v["data_partial"], true, "部分统计必须让 UI 能表达");
+        assert_eq!(v["data_size_text"], "5.0 GB");
+        assert_eq!(v["shortcut_state"], "created");
+        assert!(v["shortcut_reason"].is_null());
+        assert!(v["shortcut_target"].is_null());
+    }
+
+    /// 路径已知但扫不出来(spawn_blocking 失败/目录读不开):路径照发、数字整组 null。
+    /// 这条是"假成功"病灶的正面防线 —— 有路径不等于有体积。
+    #[test]
+    fn storage_path_known_but_unmeasured() {
+        let v = storage(&StorageObs {
+            install_dir: Some(std::path::Path::new("D:\\x")),
+            install: None,
+            data: None,
+            shortcut: (
+                "failed",
+                Some("桌面路径取不到：SHGetFolderPathW code=1"),
+                None,
+            ),
+        });
+        assert_eq!(v["install_dir"], "D:\\x");
+        assert!(v["install_bytes"].is_null() && v["install_partial"].is_null());
+        assert_eq!(v["shortcut_state"], "failed");
+        assert!(v["shortcut_reason"]
+            .as_str()
+            .is_some_and(|s| s.contains("桌面路径取不到")));
+    }
+
+    /// stale 必须把"账本指向哪里"一起带下去(UI 要说"还指向 0.14.0")。
+    #[test]
+    fn storage_stale_carries_recorded_target() {
+        let v = storage(&StorageObs {
+            install_dir: Some(std::path::Path::new("D:\\v\\0.15.0")),
+            install: Some(&stat(10, 1, false)),
+            data: None,
+            shortcut: ("stale", None, Some("D:\\v\\0.14.0\\airsnip.exe")),
+        });
+        assert_eq!(v["shortcut_state"], "stale");
+        assert_eq!(v["shortcut_target"], "D:\\v\\0.14.0\\airsnip.exe");
+        assert!(v["shortcut_reason"].is_null());
+    }
+
+    /// §3.6:共享数据目录的模块必须拿到那句附注;不共享的拿到 null(不渲染)。
+    #[test]
+    fn shared_data_dir_note_follows_the_spec_flag() {
+        let root = std::path::Path::new("D:\\bg-data");
+        // airsnip 真 spec:data_dir_shared_with_upstream = true(config.go:24-27 实证)
+        let cap = capabilities(gh_spec(), root);
+        assert_eq!(cap["data_dir_shared"], true);
+        assert_eq!(cap["data_dir_note"], json!(SHARED_DATA_NOTE));
+        assert!(SHARED_DATA_NOTE.contains("卸载不会清除你的数据"));
+        assert!(SHARED_DATA_NOTE.contains("共享"));
+        // 独占档(false)→ 整键 null,UI 按"空不渲染"隐藏
+        let owned = Spec {
+            data_dir_shared_with_upstream: false,
+            ..gh_spec().clone()
+        };
+        let cap = capabilities(&owned, root);
+        assert_eq!(cap["data_dir_shared"], false);
+        assert!(
+            cap["data_dir_note"].is_null(),
+            "不共享不许念这句: {}",
+            cap["data_dir_note"]
         );
     }
 }

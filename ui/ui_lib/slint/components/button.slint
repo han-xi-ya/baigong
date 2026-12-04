@@ -55,6 +55,9 @@ export enum BtnTone {
 }
 
 // 线性图标库(16 网格;hanxi 用 antd 图标组件,百工用矢量 path 自绘,风格统一)
+// 全站唯一图标表:状态件(feedback.slint)的图柄也从这里取 —— 上一版 `global Glyphs`
+// 没写 export,外部 import 不到,PagePolish 只能在 feedback.slint 里逐字复制同值 path
+// (技术债,2026-12-04 收)。新增图标只许加在本枚举 + 下面这张表。
 export enum BtnGlyph {
     none,
     refresh,  // 刷新
@@ -65,9 +68,15 @@ export enum BtnGlyph {
     trash,    // 删除/卸载
     settings, // 设置
     search,   // 搜索
+    check,    // 做成了(状态回执成功档)
+    alert,    // 这次没做成(状态回执失败档)
+    inbox,    // 空的、但没坏(空态图柄)
+    link,     // 打开外部页面(版本表逐版本 Release 钮;旧写法是文本「↗」,
+              // 与满屏矢量图标不成一套语言,2026-12-04 收编)
 }
 
-global Glyphs {
+// 导出理由见上:未导出的 global 外部取不到(实测报 "No exported type called 'Glyphs'")
+export global Glyphs {
     public pure function commands(g: BtnGlyph) -> string {
         if (g == BtnGlyph.refresh) { return "M14.42 3.33v3.5h-3.5 M1.58 12.67v-3.5h3.5 M12.95 6.25a5.25 5.25 0 0 0-8.66-1.96l-2.71 2.54 M14.42 9.17l-2.71 2.5a5.25 5.25 0 0 1-8.66-1.92"; }
         if (g == BtnGlyph.play) { return "M5.5 3.2v9.6l7.1-4.8Z"; }
@@ -77,6 +86,13 @@ global Glyphs {
         if (g == BtnGlyph.trash) { return "M2.75 4.25h10.5 M4.5 4.25l.5 8.75h6l.5-8.75 M6.5 6.75v3.75 M9.5 6.75v3.75 M6.25 4.25V3h3.5v1.25"; }
         if (g == BtnGlyph.settings) { return "M2.75 4.75h1.75 M7.5 4.75h5.75 M4.5 4.75a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0 M2.75 8h5.75 M11.5 8h1.75 M8.5 8a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0 M2.75 11.25h2.25 M8 11.25h5.25 M5 11.25a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0"; }
         if (g == BtnGlyph.search) { return "M7 3.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7 M9.5 9.5 13 13"; }
+        // 后三枚 2026-12-04 自 feedback.slint 的 FbGlyphs 搬入(原表已删,值一字未改):
+        // 状态回执 / 空态图柄专用,hanxi 与百工按钮表原本都没有 → 百工新增
+        if (g == BtnGlyph.check) { return "M8 14.4a6.4 6.4 0 1 0 0-12.8a6.4 6.4 0 0 0 0 12.8 M5.2 8.1 7.1 10 11 5.8"; }
+        if (g == BtnGlyph.alert) { return "M8 14.4a6.4 6.4 0 1 0 0-12.8a6.4 6.4 0 0 0 0 12.8 M8 4.3v4.9 M8 11.7v.2"; }
+        if (g == BtnGlyph.inbox) { return "M2.4 8.8h3.1l1 2h3l1-2h3.1 M2.4 8.8 4.4 3.1h7.2l2 5.7v4.1H2.4Z"; }
+        // 外链:右上开口的方框 + 指向右上角的箭头(16 网格 / 1.5 描边,与其余图标同语言)
+        if (g == BtnGlyph.link) { return "M9.5 3.5h-5a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-5 M8.5 7.5 13.5 2.5 M10.5 2.5h3v3"; }
         return "";
     }
 }
