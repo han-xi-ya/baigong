@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use bg_rpc::{Event, Router};
 
-const CAP: usize = 2048; // Router 内部环形容量
+const CAP: usize = 2048; // 展示用,非断言源;bg-rpc 实际容量 = 每 module 一路 × 1000 行(flow::DEFAULT_CAPACITY,旧全局 2048 环已废)
 const TARGET_RATE: usize = 100_000; // 行/秒(判据下限)
 
 fn log_line(i: usize) -> Event {

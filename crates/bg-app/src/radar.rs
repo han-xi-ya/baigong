@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bg_artifact::fetch::{self, Release};
-use bg_artifact::spec::{RadarPolicy, Source, Spec};
+use bg_artifact::spec::{RadarPolicy, Spec};
 use bg_artifact::tree::Tree;
 use bg_artifact::versioncmp::Version;
 use bg_rpc::Event;
@@ -56,12 +56,19 @@ fn clean(spec: &Spec, raw: &str) -> String {
 
 /// 纯判据:该模块是否有"比已装更新的可装版本"。
 ///
-/// 返回 None 的三种情况语义不同,调用方不得混报:
-/// 1. `Source::None`(服务型无版本面,如 piik/douzy)—— 不查也不算错;
-/// 2. 未安装 —— 雷达只管"有更新",安装走版本表;
-/// 3. 无更高可版本 —— 真的没新版。
+/// 返回 None 的四种情况语义不同,调用方不得混报:
+/// 1. **无版本面**(`Source::None`,如 douzy 的钉版本安装)—— 没列表可查,不算错;
+/// 2. **产品退订**(`Spec::radar_opt_out`,如 piik 的日更风暴、frpc 的未接线现状)——
+///    版本表照列、手动追更照走,只是不点亮"可用更新";
+/// 3. 未安装 —— 雷达只管"有更新",安装走版本表;
+/// 4. 无更高可版本 —— 真的没新版。
+///   1/2 两条由 [`Spec::radar_eligible`] 一起收口,**本函数不许自己拼条件** ——
+///   两条轴各管一头(正交性论证见该函数),在这里分叉写两次就会漂移。
 pub fn pick_update(spec: &Spec, installed: Option<&str>, releases: &[Release]) -> Option<Hit> {
-    if matches!(spec.source, Source::None) {
+    // 出处:piik/module.go:6-13「刻意不实现 extapi.UpdateChecker…后人勿把它当遗漏
+    // 顺手补上 CheckUpdate」(比较链保留但不接,check_update.go:31)。改前这里只认
+    // `Source::None`(radar.rs:64-70 的现状缺陷),于是"有列表但不追更"的模块被误点亮。
+    if !spec.radar_eligible() {
         return None;
     }
     let cur = Version::parse(&clean(spec, installed?))?;
@@ -121,7 +128,13 @@ pub async fn check_one(core: &Arc<Core>, id: &str) -> Result<Option<Hit>, String
     let Some(spec) = module.spec() else {
         return Ok(None); // 自建模块无版本面
     };
-    if matches!(spec.source, Source::None) {
+    // 预取闸与判定闸同一颗核:不合格就不回源。改前这里只认 `Source::None`,
+    // 于是 frpc 这类"有列表但退订"的模块每轮扫描照打一次 GitHub API、取回列表
+    // 再被 pick_update 丢掉——白烧网络(未认证限流 60 次/小时,一家就吃掉配额)。
+    // 出处:Spec::radar_eligible 文档(spec.rs:1366-1372 点名本行是现状缺陷落点)、
+    // piik `module.go:6-13` 负裁决(后人勿补 CheckUpdate 接线)、frpc 在 hanxi 全仓
+    // 无 CheckUpdate 实现(frpc/service.go:99 有列表而 module.go 清单缺席)。
+    if !spec.radar_eligible() {
         return Ok(None);
     }
 
@@ -132,9 +145,15 @@ pub async fn check_one(core: &Arc<Core>, id: &str) -> Result<Option<Hit>, String
         &metas.into_iter().map(|m| m.version).collect::<Vec<_>>(),
     );
 
-    let releases = fetch::releases(&spec.source)
-        .await
-        .map_err(|e| format!("远端不可达: {e}"))?;
+    let releases = fetch::gate_releases(
+        spec,
+        fetch::releases(&spec.source)
+            .await
+            .map_err(|e| format!("远端不可达: {e}"))?,
+    );
+    // 下限闸在雷达列表同样生效:低于托管下限的版本不该点亮"可用更新"
+    // (装了也起不来却说"有更新"= 谎报;出局位置照 hanxi piik
+    // `version/remote.go:44-47,261-263`「宁拒不猜」,列表层一次收口)。
     let hit = pick_update(spec, installed.as_deref(), &releases);
     if let Some(hit) = &hit {
         core.router.emit(Event::UpdateFound {
@@ -327,7 +346,7 @@ pub fn spawn_startup(core: &Arc<Core>, delay: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bg_artifact::spec::{AssetRule, Layout, ProcessRule, Quirks, UpdateRule};
+    use bg_artifact::spec::{AssetRule, Layout, ProcessRule, Quirks, Source, UpdateRule};
 
     fn spec(source: Source, radar: RadarPolicy, strip: &[&str]) -> Spec {
         Spec {
@@ -341,6 +360,9 @@ mod tests {
                 tree_prefix: String::new(),
                 anchor: "a.exe".into(),
                 fallback: None,
+                // Layout.required 新增(piik 多必含件自检)后测试夹具走默认:雷达测试
+                // 不关心落位判据,空清单 = 只认 anchor。
+                ..Default::default()
             },
             process: ProcessRule {
                 exe: "a.exe".into(),
@@ -351,6 +373,9 @@ mod tests {
                 strip_suffixes: strip.iter().map(|s| s.to_string()).collect(),
             },
             quirks: Quirks::default(),
+            // Spec 能力声明字段扩充(bg-artifact/src/spec.rs)后,测试夹具走默认值,
+            // 不再逐字段字面量——雷达测试只关心 source/asset/layout/process/update/quirks。
+            ..Default::default()
         }
     }
 
@@ -368,6 +393,8 @@ mod tests {
             published_at: None,
             assets: vec![],
             notes: None,
+            // tag 与雷达判定无关(雷达只比 version);缺省 = 未知原值
+            ..Default::default()
         }
     }
 
@@ -377,6 +404,37 @@ mod tests {
         assert_eq!(
             pick_update(&spec, Some("1.0.0"), &[rel("9.0.0", false)]),
             None
+        );
+    }
+
+    /// 退订位与 `Source::None` **正交**:有版本列表,但不进"可用更新"。
+    /// 出处 piik `module.go:6-13`(产品裁决,原文要求后人勿补 CheckUpdate 接线)、
+    /// frpc 的未接线现状(service.go:99 有列表、全仓无 CheckUpdate 实现)。
+    #[test]
+    fn optout_spec_keeps_list_but_stays_out_of_radar() {
+        let opted = Spec {
+            radar_opt_out: true,
+            ..spec(github(), RadarPolicy::StableOnly, &[])
+        };
+        assert!(
+            opted.has_version_list(),
+            "退订绝不等于无版本面:版本表必须照列(piik 的远程表就是给手动钉版用的)"
+        );
+        assert!(!opted.radar_eligible());
+        // 同一条"比已装更新"的 release:退订档不亮,订阅档亮 —— 差别只在这一位
+        let releases = [rel("9.0.0", false)];
+        assert_eq!(pick_update(&opted, Some("1.0.0"), &releases), None);
+        let subscribed = Spec {
+            radar_opt_out: false,
+            ..opted.clone()
+        };
+        assert_eq!(
+            pick_update(&subscribed, Some("1.0.0"), &releases),
+            Some(Hit {
+                from: "1.0.0".into(),
+                to: "9.0.0".into(),
+                pre: false
+            })
         );
     }
 

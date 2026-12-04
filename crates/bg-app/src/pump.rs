@@ -49,6 +49,13 @@ impl Drop for OnceTimer {
     has_main_window: bool,
     has_stdout_log: bool,
     actions: Rc<VecModel<ui_lib::ActionItem>>,
+    /// spec 声明动作的送达判据话术(id → phrase;§2.1 `actions[].phrase`,单源
+    /// bg-artifact spec.rs::ProofClass::phrase——「判据未回读之前,百工没有资格宣布
+    /// 成功」,hanxi airsnip/instance/prober.go:22-27「不自证成功」)。回执上屏用它。
+    action_phrases: Vec<(String, String)>,
+    /// 本页最近一次代发的动作 id:`module:` 回执只带通道不带方法名,不记就无从把
+    /// 回执对到动作的判据话术(装填点见 "action" 分支,消费即清账)。
+    pending_action: Option<String>,
     /// 最近一次安装失败的版本(§2.2 state=3 红行;成功/追平后清账)。
     /// **hanxi 未实现,百工新增**:失败只有页级 toast(`ManagedVersionPanel`),
     /// 红点四档里"失败"没有落到行——机主点名要分通道与逐行状态(§1-6)。
@@ -63,6 +70,8 @@ impl Drop for OnceTimer {
             has_main_window: false,
             has_stdout_log: false,
             actions: Rc::new(VecModel::default()),
+            action_phrases: Vec::new(),
+            pending_action: None,
             failed_version: None,
 /// 泵直写的模型与 UI 线程请求账本;切页不取消后台任务。
 #[derive(Clone)]
@@ -74,6 +83,31 @@ pub struct UiModels {
     tx: tokio::sync::mpsc::Sender<Command>,
 }
 
+#[derive(Default)]
+struct Requests {
+    next_id: u64,
+    pending: HashMap<String, PendingRequest>,
+    confirmation: Option<(String, String)>,
+}
+
+struct PendingRequest {
+    id: u64,
+    call: HostedCommand,
+    completion: Option<String>,
+    progress: Option<(u64, u64, String)>,
+}
+
+    // §2.2 追加面(字段名逐字照契约)
+    h.set_status_tone(page.status_tone);
+    h.set_pid_text(page.pid_text.clone());
+    h.set_uptime_text(page.uptime_text.clone());
+    h.set_installed_error(page.installed_error.clone());
+    h.set_remote_error(page.remote_error.clone());
+    h.set_config_dir(page.config_dir.clone());
+    h.set_repo_url(page.repo_url.clone());
+    h.set_has_main_window(page.has_main_window);
+    h.set_has_stdout_log(page.has_stdout_log);
+    h.set_actions(ModelRc::from(page.actions.clone()));
 #[derive(Default)]
 struct Requests {
     next_id: u64,
@@ -207,6 +241,69 @@ pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
                 match bg_win32::clipboard::set_text(&text) {
                     Ok(()) => message(&win, &models, "已复制到剪贴板", false),
                     Err(e) => message(&win, &models, &format!("复制失败：{e}"), true),
+                }
+                return;
+            }
+
+            // ── 外链:逐版 Release 页「↗」与辅助区「仓库」钮(§2.2 release_url/repo_url)。
+            // 系统 API 只在 bg-win32::shell::open_url(UI 不碰);scheme 白名单 http(s)——
+            // 本地路径喂 ShellExecute 是执行语义,与 bootstrap::Command::OpenDataDir 的
+            // "绝不传文件路径"同源纪律(hanxi 未实现,百工新增:hanxi 无逐版链接,超越点 3)。
+            "open-url" => {
+                let url = arg.to_string();
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    tracing::warn!(%url, "open-url 拒绝:仅接受 http(s) 外链");
+                    return;
+                }
+                if let Err(e) = bg_win32::shell::open_url(&url) {
+                    let module = win.get_current_module();
+                    message(
+                        &win,
+                        &models,
+                        module.as_str(),
+                        &format!("打开链接失败：{e}"),
+                        true,
+                    );
+                }
+                return;
+            }
+
+            // ── spec 声明的自定义动作(如 AirSnip「截图」):arg = ActionItem.id。
+            // 只放行本模块动作集合里声明过的 id(spec 单源,挡 UI 侧任意方言注入);
+            // 回执走 Event::Reply channel="module:<id>",在下面分流上屏。
+            "action" => {
+                if win.get_current_module() != module {
+                    return;
+                }
+                let id = arg.to_string();
+                let declared = models
+                    .page(module.as_str())
+                    .borrow()
+                    .actions
+                    .iter()
+                    .any(|a| a.id == arg);
+                if !declared {
+                    tracing::warn!(%module, %id, "action 拒绝:id 不在 spec 动作表");
+                    return;
+                }
+                let cmd = Command::Module {
+                    module: module.to_string(),
+                    method: id.clone(),
+                    args: serde_json::json!({}),
+                };
+                match models.tx.try_send(cmd) {
+                    Ok(()) => {
+                        // 发送成功才记待回执动作:`module:` 回执不带方法名,判据话术
+                        // 只能由这条记录反查(消费在 apply_event 的 module: 分支)。
+                        models.page(module.as_str()).borrow_mut().pending_action = Some(id);
+                    }
+                    Err(e) => message(
+                        &win,
+                        &models,
+                        module.as_str(),
+                        &format!("操作：命令提交失败，{e}"),
+                        true,
+                    ),
                 }
                 return;
             }
@@ -682,7 +779,45 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                 }
                 settings_message(win, &text, errors > 0);
             }
-            other => tracing::debug!(other, "平台/方言回执暂无页面消费"),
+            // 方言动作回执(spec action 钮的通道,PagePolish 契约):结果落该模块页
+            // 的操作反馈行,不再黑洞;方言自报的 {"ok":false,"reason":…} 边界回执
+            // 按失败如实上屏,不粉饰成成功(§0 不许假回执)。
+            chan if chan.starts_with("module:") => {
+                let module = &chan["module:".len()..];
+                // 先摘记录:这条回执无论成败都终结那次动作,留着会让下一条回执错挂话术
+                let acted = models.page(module).borrow_mut().pending_action.take();
+                let value = serde_json::from_str::<serde_json::Value>(&json)
+                    .unwrap_or(serde_json::Value::Null);
+                if let Some(error) = value.get("error").and_then(|v| v.as_str()) {
+                    message(win, models, module, &format!("操作失败：{error}"), true);
+                } else if value.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                    let reason = value
+                        .get("reason")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("模块未接受该操作");
+                    message(win, models, module, reason, true);
+                } else {
+                    // **如实回执**:spec 声明的动作按各自 proof_class 的话术上屏 ——
+                    // 判据未回读之前没有资格说"完成"(出处:bg-artifact spec.rs::ProofClass
+                    // 头注引 hanxi airsnip/instance/prober.go:22-27「送达判据一律取外部事实
+                    // 而非返回值…不自证成功」;话术五条都不含"成功"二字)。
+                    // 非动作的 module 回执(异形载荷)保留原口径,不新造判据。
+                    let phrase = acted.and_then(|act| {
+                        models
+                            .page(module)
+                            .borrow()
+                            .action_phrases
+                            .iter()
+                            .find(|(a, _)| *a == act)
+                            .map(|(_, ph)| ph.clone())
+                    });
+                    match phrase.as_deref() {
+                        Some(ph) => message(win, models, module, ph, false),
+                        None => message(win, models, module, "操作已完成", false),
+                    }
+                }
+            }
+            other => tracing::debug!(other, "平台回执暂无页面消费"),
         },
         Event::LogLine {
             module,
@@ -807,12 +942,13 @@ fn apply_overview(
                 .get("installed")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            // tag 原值 fetch 层拿不到(见 host_view 注释)→ JSON null → 回落 version 直显。
-            // hanxi 口径本就是"版本号直显原 tag"(ManagedVersionPanel.vue:268-270);
-            // 缺原值时显归一化版本,不造 "v" 前缀假账。
+            // tag 原值:远端行有(fetch 保留 `tag_name`),本地账本行/官网行为 null →
+            // 回落直显 version。hanxi 口径本就是"版本号直显原 tag"
+            // (ManagedVersionPanel.vue:268-270),缺原值时不造 "v" 前缀假账。
             let tag: slint::SharedString = r
                 .get("tag")
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
                 .unwrap_or(version.as_str())
                 .into();
             // 多架构以顿号成串(T-A 契约注:state.slint:31「Arch::label 顿号串」)
@@ -891,14 +1027,24 @@ fn apply_overview(
             p.failed_version = None;
         }
         p.status_tone = status_tone(status);
-        p.pid_text = match value.get("pid").and_then(|v| v.as_u64()) {
+        p.pid_text = match pid_of(value) {
             Some(pid) => format!("PID {pid}").into(),
             None => "".into(),
         };
-        p.uptime_text = match value.get("uptime_secs").and_then(|v| v.as_u64()) {
-            Some(secs) => human_uptime(secs).into(),
-            None => "".into(),
+        // 运行时长:后端数优先(§2.1 `uptime_secs`,装配根 = GetProcessTimes 起先、
+        // Guard 自记时刻兜底);回包**缺该键或为 null**(异形回包)时,仅在"实例在场"的
+        // 状态按 pid 现取启动时刻 —— 择路与 null 口径都在 `host_view::uptime_secs`,
+        // 拿不到仍是空,不补 0。
+        // absent/stopped/failed/unconfirmed 没有"这个实例跑了多久"的事实 → 空串,
+        // 由 T-A 按"空不渲染"隐藏(pump 不猜状态话术)。
+        let secs = match value.get("uptime_secs").and_then(|v| v.as_u64()) {
+            Some(secs) => Some(secs),
+            None if matches!(status, "running" | "external" | "starting" | "quitting") => {
+                crate::host_view::uptime_secs(pid_of(value), None).as_u64()
+            }
+            None => None,
         };
+        p.uptime_text = secs.map(|s| human_uptime(s).into()).unwrap_or_default();
         p.installed_error = text("installed_error");
         p.remote_error = text("remote_error");
         p.config_dir = text("config_dir");
@@ -911,6 +1057,11 @@ fn apply_overview(
             .get("has_stdout_log")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        // §2.1 `actions[]` 判据三键(AppWiring 接线轮):id/label 上钮面(ActionItem
+        // 形状,UI 侧唯一消费面),phrase 进回执账(异形/缺 phrase 的旧载荷不编造,
+        // 回执回落原口径)。title_for 分态话术已随 JSON 下发,钮面消费需 .slint
+        // ActionItem 加字段(本轮禁改,缺口已汇报)。
+        let mut action_phrases: Vec<(String, String)> = Vec::new();
         let actions: Vec<ui_lib::ActionItem> = value
             .get("actions")
             .and_then(|v| v.as_array())
@@ -919,6 +1070,9 @@ fn apply_overview(
                     .filter_map(|a| {
                         let id = a.get("id").and_then(|v| v.as_str())?;
                         let label = a.get("label").and_then(|v| v.as_str())?;
+                        if let Some(ph) = a.get("phrase").and_then(|v| v.as_str()) {
+                            action_phrases.push((id.to_string(), ph.to_string()));
+                        }
                         Some(ui_lib::ActionItem {
                             id: id.into(),
                             label: label.into(),
@@ -929,6 +1083,7 @@ fn apply_overview(
             .unwrap_or_default();
         p.actions.clear();
         p.actions.extend(actions);
+        p.action_phrases = action_phrases;
     let navs = win.get_nav_items();
     for i in 0..navs.row_count() {
         if let Some(mut item) = navs.row_data(i).filter(|n| n.id == module) {
@@ -958,6 +1113,104 @@ fn apply_overview(
     // 行级 state(下载中/失败)在重建后统一上色,顺带回绑当前页
     paint_install_rows(win, models, module);
     Ok(())
+}
+
+/// §2.1 `pid`(数字)→ 数值;缺键/null/异形一律 None(不画 "PID 0" 假号)。
+fn pid_of(value: &serde_json::Value) -> Option<u64> {
+    value.get("pid").and_then(|v| v.as_u64())
+}
+
+/// `digest_kind` 线上键(§2.1 `official|weak|none`)→ releaseinfo 档位;缺键/异形
+/// 按 None 档呈现"无摘要"(§0:没数据不许假装有)。
+fn digest_grade_of(kind: Option<&str>) -> bg_artifact::releaseinfo::DigestGrade {
+    use bg_artifact::releaseinfo::DigestGrade;
+    match kind {
+        Some("official") => DigestGrade::Official,
+        Some("weak") => DigestGrade::Weak,
+        _ => DigestGrade::None,
+    }
+}
+
+/// 状态徽标档位(§2.2 status_tone:0 中性/1 绿/2 蓝/3 红/4 琥珀)。
+/// 版本行四档圆点(hanxi `ManagedVersionDot.vue:28-33`)归 T-A 行渲染;
+/// **实例徽标分档 hanxi 未实现,百工新增**——external/unconfirmed 给琥珀
+/// (进程在场但处置权不在百工,禁绿色误导),starting/quitting 蓝=过渡态,
+/// failed 红,其余(stopped/absent)中性。
+fn status_tone(status: &str) -> i32 {
+    match status {
+        "running" => 1,
+        "starting" | "quitting" => 2,
+        "failed" => 3,
+        "external" | "unconfirmed" => 4,
+        _ => 0,
+    }
+}
+
+/// uptime 文案。**hanxi 未实现,百工新增**(§2.1 uptime_secs 为百工新增字段,
+/// 无既有词形可抄):分钟/小时粗粒度。数据源见 `host_view::uptime_secs`
+/// (Guard 自记时刻或 GetProcessTimes);拿不到即空串,T-A 按"空不渲染"隐藏本行。
+fn human_uptime(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs} 秒")
+    } else if secs < 3600 {
+        format!("{} 分", secs / 60)
+    } else {
+        format!("{} 小时 {} 分", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+/// 版本行 state 2/3 上色 + 当前页回绑(幂等;数据模型是同一个 Rc,行内改即所见)。
+/// 下载中:state=2,进度封顶 99%(照 hanxi `managedProgress.ts:24-29` 锁定规则);
+/// 失败:state=3,红行驻留到该版本重试成功或追平(§1-6 百工新增,hanxi 失败只进 toast)。
+fn paint_install_rows(win: &AppWindow, models: &UiModels, module: &str) {
+    let (installing, pct) = {
+        let requests = models.requests.borrow();
+        match requests.pending.get(module) {
+            Some(p) => match &p.call {
+                HostedCommand::Install { version } => (
+                    version.clone(),
+                    p.progress.as_ref().map_or(0, |(done, total, _)| {
+                        if *total > 0 {
+                            (99.0f32).min(*done as f32 * 100.0 / *total as f32) as i32
+                        } else {
+                            0
+                        }
+                    }),
+                ),
+                _ => (None, 0),
+            },
+            None => (None, 0),
+        }
+    };
+    let page = models.page(module);
+    {
+        let p = page.borrow();
+        for i in 0..p.versions.row_count() {
+            let Some(mut row) = p.versions.row_data(i) else {
+                continue;
+            };
+            let downloading = installing.as_deref() == Some(row.version.as_str());
+            let failed = !downloading
+                && !row.installed
+                && p.failed_version.as_deref() == Some(row.version.as_str());
+            let (state, text) = if downloading {
+                (2, "下载中")
+            } else if failed {
+                (3, "失败")
+            } else if row.installed {
+                (1, "已安装")
+            } else {
+                (0, "可安装")
+            };
+            let progress = if downloading { pct } else { -1 };
+            if row.state != state || row.progress != progress || row.state_text.as_str() != text {
+                row.state = state;
+                row.state_text = text.into();
+                row.progress = progress;
+                p.versions.set_row_data(i, row);
+            }
+        }
+    }
 }
 
 /// `digest_kind` 线上键(§2.1 `official|weak|none`)→ releaseinfo 档位;缺键/异形
@@ -994,7 +1247,6 @@ fn human_uptime(secs: u64) -> String {
         format!("{secs} 秒")
     } else if secs < 3600 {
         format!("{} 分", secs / 60)
-    } else {
         format!("{} 小时 {} 分", secs / 3600, (secs % 3600) / 60)
     }
 }
@@ -1055,7 +1307,6 @@ fn paint_install_rows(win: &AppWindow, models: &UiModels, module: &str) {
                 p.versions.set_row_data(i, row);
             }
         }
-    }
 }
 
 /// 调试冒烟与实际点击共用命令入口，等订阅和事件循环就绪后才投递。

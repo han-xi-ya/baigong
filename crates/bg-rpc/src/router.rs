@@ -32,7 +32,7 @@ impl Subscriber {
         loop {
             match self.rx.try_recv() {
                 Ok(ev) => return Some(ev),
-                Err(broadcast::error::TryRecvError::Lagged(n)) => self.lagged += n as u64,
+                Err(broadcast::error::TryRecvError::Lagged(n)) => self.lagged += n,
                 Err(broadcast::error::TryRecvError::Empty)
                 | Err(broadcast::error::TryRecvError::Closed) => return None,
             }

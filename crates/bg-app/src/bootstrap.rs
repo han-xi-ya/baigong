@@ -195,12 +195,18 @@ async fn dispatch_hosted(
         // 总览:已装(meta)+ 远端(尽力;断网只回已装)+ 实例状态(页一次拉齐)
         HostedCommand::Overview => hosted_overview(core, &tree, spec).await,
         HostedCommand::ListRemote => match fetch::releases(&spec.source).await {
-            Ok(list) => Reply::ok(&serde_json::json!({
-                "releases": list.iter().map(|r| serde_json::json!({
-                    "version": r.version, "pre": r.pre_release,
-                    "assets": r.assets.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
-                })).collect::<Vec<_>>(),
-            })),
+            // 下限闸在列表层出局(hanxi piik `version/remote.go:44-47,261-263`「宁拒不猜」,
+            // 出局点在 parseReleasesBody = 列表构造时,不在消费侧)。导入链/Start 链
+            // 不受闸 —— hanxi 的如实缺口,不是百工偷懒(spec.rs::min_version 批注②)。
+            Ok(list) => {
+                let list = fetch::gate_releases(spec, list);
+                Reply::ok(&serde_json::json!({
+                    "releases": list.iter().map(|r| serde_json::json!({
+                        "version": r.version, "pre": r.pre_release,
+                        "assets": r.assets.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
+                }))
+            }
             Err(e) => Reply::err(e),
         },
         HostedCommand::Install { version } => {
@@ -218,36 +224,67 @@ async fn hosted_overview(
     tree: &Tree<'_>,
     spec: &'static bg_artifact::spec::Spec,
 ) -> Reply {
-    let installed = match tree.list() {
-        Ok(v) => v,
-        Err(e) => return Reply::err(e),
-    };
+    // 通道分离(§1-6:hanxi 只有 Snipaste 方言视图有,百工通用化):本地账本读败
+    // 不再整页失败,installed/installed_error 各走各的,远端与实例状态照常下发。
+    let (installed, installed_error): (Vec<bg_artifact::tree::Meta>, Option<String>) =
+        match tree.list() {
+            Ok(v) => (v, None),
+            Err(e) => {
+                tracing::warn!(%e, "本地账本读取失败(不拖累远端通道)");
+                (Vec::new(), Some(e.to_string()))
+            }
+        };
+    // 账本降序(list() 契约),首位 = 当前落位版本(start/探活的目标,tree.rs:80-95)。
+    let current_version = installed.first().map(|m| m.version.clone());
     // 实例状态:有落位才探(零副作用)。先看共享 Guard 表——百工自起的实例
     // 必须报 running(临时新造 Guard 会把自有进程误判 external);表里没有才现造探测外部实例。
     let mut status = "absent".to_string();
     let mut pid: Option<u32> = None;
-    if let Ok(Some(dir)) = tree.current_exe_dir() {
-        let existing = core
-            .guards
-            .lock()
-            .unwrap()
-            .get(spec.id)
-            .and_then(|g| g.pid())
-            .filter(|p| bg_win32::process::is_alive(*p));
-        match existing {
-            Some(p) => {
-                status = "running".into();
-                pid = Some(p);
-            }
-            _ => {
-                let mut g = bg_process::Guard::new(spec.id.into(), dir, spec.process.clone());
-                if let Ok(st) = g.probe().await {
-                    status = format!("{:?}", st.lifecycle).to_lowercase();
-                    pid = st.pid;
+    match tree.current_exe_dir() {
+        Ok(Some(dir)) => {
+            let existing = core
+                .guards
+                .lock()
+                .unwrap()
+                .get(spec.id)
+                .and_then(|g| g.pid())
+                .filter(|p| bg_win32::process::is_alive(*p));
+            match existing {
+                Some(p) => {
+                    status = "running".into();
+                    pid = Some(p);
+                }
+                _ => {
+                    let mut g = bg_process::Guard::new(spec.id.into(), dir, spec.process.clone());
+                    match g.probe().await {
+                        // Lifecycle::Unknown = "探活中/状态未知"(status.rs:15-16):
+                        // 与探活失败同义,折进 §2.1 的 unconfirmed,不混进 absent。
+                        Ok(st) => {
+                            pid = st.pid;
+                            status = match st.lifecycle {
+                                bg_process::Lifecycle::Unknown => "unconfirmed".into(),
+                                other => format!("{other:?}").to_lowercase(),
+                            };
+                        }
+                        // 探活失败 = "无法确认"而非"没在跑":绝不回落 absent(§3-T-B;
+                        // hanxi 未实现,百工新增:误报 absent 会诱导用户在进程活着时卸载)。
+                        Err(e) => {
+                            tracing::warn!(%e, "实例探活失败:按 unconfirmed 下发");
+                            status = "unconfirmed".into();
+                        }
+                    }
                 }
             }
         }
+        // 未安装(目录不存在):absent 是事实,不属"探活失败"。
+        Ok(None) => {}
+        // 连目录枚举都失败(账本通道之外的 IO 故障):同样不许谎报 absent。
+        Err(e) => {
+            tracing::warn!(%e, "落位目录不可判读:按 unconfirmed 下发");
+            status = "unconfirmed".into();
+        }
     }
+    let running = matches!(status.as_str(), "running" | "external" | "starting");
     let (mut remote, remote_error, update): (
         Vec<serde_json::Value>,
         Option<String>,
@@ -258,6 +295,10 @@ async fn hosted_overview(
     } else {
         match fetch::releases(&spec.source).await {
             Ok(list) => {
+                // 下限闸先过列表层:低于下限的行不进版本表、也不参与红点
+                // (hanxi piik remote.go:44-47,261-263「宁拒不猜」——装了也起不来的
+                // 版本说成"可用更新"= 谎报;红点判据与表同源,一处收口不分叉)。
+                let list = fetch::gate_releases(spec, list);
                 // 红点判据随总览一起出:每次刷新都重算,装完不会残留(hanxi #149 同类坑)
                 let installed_raw: Vec<String> =
                     installed.iter().map(|m| m.version.clone()).collect();
@@ -271,20 +312,20 @@ async fn hosted_overview(
                     list.iter()
                         .take(15)
                         .map(|r| {
-                            let chosen = spec.asset.pick(&r.assets, &r.version);
-                            serde_json::json!({
-                                "version": r.version,
-                                "installed": installed.iter().any(|i| i.version == r.version),
-                                "is_pre": r.pre_release,
-                                "has_asset": chosen.is_some(),
-                            })
+                            crate::host_view::release_row(
+                                spec,
+                                r,
+                                installed_raw.iter().any(|v| v == &r.version),
+                                current_version.as_deref() == Some(r.version.as_str()),
+                                running,
+                            )
                         })
                         .collect(),
                     None,
                     verdict,
                 )
             }
-            // 远端故障单独报告，本地已装列表仍然可用。
+            // 远端故障单独报告,本地已装列表仍然可用。
             Err(e) => {
                 tracing::warn!(%e, "remote list unreachable");
                 (Vec::new(), Some(e.to_string()), None)
@@ -296,23 +337,43 @@ async fn hosted_overview(
             .iter()
             .any(|r| r["version"].as_str() == Some(local.version.as_str()))
         {
-            remote.push(serde_json::json!({
-                "version": local.version,
-                "installed": true,
-                "is_pre": false,
-                "has_asset": false,
-            }));
+            remote.push(crate::host_view::local_row(
+                spec,
+                &local.version,
+                current_version.as_deref() == Some(local.version.as_str()),
+                running,
+            ));
         }
     }
+    let caps = crate::host_view::capabilities(spec, &core.data_root);
     Reply::ok(&serde_json::json!({
         "module": spec.id,
-        "installed": installed.iter().map(|i| &i.version).collect::<Vec<_>>(),
         "releases": remote,
+        "installed": installed.iter().map(|i| &i.version).collect::<Vec<_>>(),
+        // 分通道错误(§2.1):本地/远端互不拖累
+        "installed_error": installed_error,
         "remote_error": remote_error,
         // 有新版则 {"from","to","pre"};无新版/未装/远端故障 = null(不谎报)
         "update": update,
         "status": status,
         "pid": pid,
+        // uptime:GetProcessTimes(pid) 起先,Guard 自记时刻仅在句柄打不开/无 pid 时兜底,
+        // 都拿不到发 null。顺序不能反:自有实例刚退出、探针改报 external pid 的那一拍,
+        // pid 与 Guard 自记时刻属于两个不同进程,自记优先会算出别人的运行时长。
+        "uptime_secs": crate::host_view::uptime_secs(
+            pid.map(u64::from),
+            core.guards
+                .lock()
+                .unwrap()
+                .get(spec.id)
+                .and_then(|guard| guard.launched_at()),
+        ),
+        // Spec 能力面(T-C 落地即流入;记号展开在装配根,见 host_view)
+        "config_dir": caps["config_dir"],
+        "repo_url": caps["repo_url"],
+        "has_main_window": caps["has_main_window"],
+        "has_stdout_log": caps["has_stdout_log"],
+        "actions": caps["actions"],
     }))
 }
 
@@ -366,9 +427,21 @@ async fn hosted_install(
     version: Option<String>,
 ) -> Reply {
     let list = match fetch::releases(&spec.source).await {
-        Ok(l) => l,
+        // 下限闸在列表层出局(hanxi piik remote.go:44-47,261-263),选择链与
+        // ListRemote/Overview/radar 四处同走 fetch::gate_releases,判据单源。
+        Ok(l) => fetch::gate_releases(spec, l),
         Err(e) => return Reply::err(e),
     };
+    // 在闸版本给明确错话,而不是让它落到"无匹配资产"被误读成 pattern 问题
+    // (出局原因要说得出,spec.rs::min_version 批注③)。
+    // **如实边界**:闸只拦"远端选择链"——已装版本的 Start 链、导入本地链不查下限,
+    // 照 hanxi 缺口原样保留(importlocal.go:26-35、service.go:726-746,别顺手补硬闸)。
+    if let Some(v) = version.as_deref().filter(|v| spec.below_min_version(v)) {
+        return Reply::err(format!(
+            "版本 {v} 低于托管下限 {},已出局于可装列表(宁拒不猜,hanxi piik remote.go:44-47)",
+            spec.min_version.as_deref().unwrap_or_default()
+        ));
+    }
     let want_ver = match version.or_else(|| list.first().map(|r| r.version.clone())) {
         Some(v) => v,
         None => return Reply::err("远端无可用版本"),
@@ -466,6 +539,13 @@ async fn with_guard(
         .unwrap()
         .remove(spec.id)
         .unwrap_or_else(|| {
+            // grace 档位:spec.process.grace_ms 随 ProcessRule 一并入 Guard ——
+            // bg-process 已把数值位收成单源(guard.rs:88 `new` 直接吃 rule.grace_ms,
+            // None 落引擎默认 2000),装配根无需再调 with_grace_ms;档位映射由
+            // tests/spec_wiring.rs 钉死。
+            // TODO(接线,bg-process 所有权,本轮禁改):guard.rs:147 `args: self.rule.args.clone()`
+            // 原样透传,占位符(%VER% 之类)未展开——piik/frpc 的动态 args 模板波由
+            // bg-process 负责人落地,已随本轮结果上报 Main。
             bg_process::Guard::new(spec.id.into(), exe_dir.clone(), spec.process.clone())
         });
     let out = match op {
