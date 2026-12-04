@@ -19,6 +19,9 @@ pub fn attach(win: &AppWindow) -> anyhow::Result<(Tray, Receiver<TrayEvent>)> {
                 bg_kernel::PRODUCT.name_en
             ),
             menu: vec!["打开主界面".into(), "退出".into()],
+            // 真图标:UI 资产 → 像素(解码/缩放在 trayicon,单源 = ui_lib::LOGO_PNG)。
+            // 失败上抛:托盘起不来就明说,不静默换回系统占位图(机主抱怨的正是「没图标」)。
+            icon: Some(crate::trayicon::tray_icon().map_err(|e| anyhow::anyhow!("托盘图标: {e}"))?),
         },
         tx,
     )

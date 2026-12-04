@@ -32,7 +32,6 @@ fn airsnip_actions_declare_the_hanzi_storage_surface() {
     let ids: Vec<&str> = spec.actions.iter().map(|a| a.id.as_str()).collect();
     for want in [
         "shot",
-        "pin",
         "settings",
         "open_dir",
         "open_config_dir",
@@ -43,6 +42,14 @@ fn airsnip_actions_declare_the_hanzi_storage_surface() {
     ] {
         assert!(ids.contains(&want), "动作表必须有 {want},实得 {ids:?}");
     }
+    // **2026-12-04 机主原话「不要贴图按钮」**:贴图从声明面撤下(方言台账
+    // `commands.table` 的 40002 原样保留)。"表里还有"的钉子只在方言层那一条
+    // (`bg-modules/src/airsnip/mod.rs::pin_is_dialect_ledger_only_not_a_declared_button`),
+    // 这里**不**再钉第二份(档案 #2:同一事实两处表达必然漂移)。
+    assert!(
+        !ids.contains(&"pin"),
+        "airsnip 不该再声明贴图钮,实得 {ids:?}"
+    );
     assert!(
         !ids.contains(&"create_shortcut"),
         "airsnip 不该再有 create_shortcut,实得 {ids:?}"
@@ -687,9 +694,11 @@ fn row_scoped_actions_are_declared_on_the_spec_surface() {
         );
     }
     // 全局动作不许被顺手标成 Version(标了就是"给它塞一个没意义的版本参数")
+    // `pin` 不在名单里:它 2026-12-04 起不在声明面(机主「不要贴图按钮」),
+    // 动作不在声明面上,"作用面"就没有宾语可问。贴图若被加回声明面,
+    // 先红的是方言层那条钉子,轮不到这里。
     for id in [
         "shot",
-        "pin",
         "settings",
         "open_dir",
         "open_config_dir",

@@ -628,8 +628,8 @@ pub enum IdlePolicy {
 /// - `WindowAppears` → airsnip 的 **shot**(`airsnip.overlay`)与 **settings**(`airsnip.settings`),
 ///   两者类名均为上游源码实证(`prober.go:24-27`);投递前已在场不算证据。
 /// - `Unprovable` → airsnip 的 **pin**(贴图:剪贴板无位图时上游本就不建贴图窗,无外部事实可对账)。
-/// 曾有一版把 shot 也写成 Unprovable —— 那是主会话下任务书时**未查 `prober.go` 的误判**,
-/// 同日已回正。判据只认 hanxi 源码行号,不认任何人的口头结论(含本文件作者)。
+///   曾有一版把 shot 也写成 Unprovable —— 那是主会话下任务书时**未查 `prober.go` 的误判**,
+///   同日已回正。判据只认 hanxi 源码行号,不认任何人的口头结论(含本文件作者)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ProofClass {
     /// 等目标窗在场 = 成。实证 `airsnip/instance/instance.go:205-211` `Shot()` 投递后

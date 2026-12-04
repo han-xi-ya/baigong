@@ -34,3 +34,5 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 raw-window-handle = { workspace = true }
+# 托盘图标:解码内嵌 logo.png(bg-win32 只吃像素,不引解码器)
+png = { workspace = true }

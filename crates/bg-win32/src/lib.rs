@@ -1,11 +1,17 @@
 //! bg-win32 —— unsafe 只准出现在本 crate(REFACTOR §2 硬性纪律 1)。
 //! 对外一律纯 Rust 类型(isize 句柄/String/PathBuf),`windows` 类型不得泄漏出边界。
 //!
-//! 已接通:S4  primitives(process::spawn/jobobject、single_instance、dpapi、metrics);
+//! 已接通:S4 primitives(process::spawn/jobobject、single_instance、dpapi、metrics);
 //! 服务型执行面 spawn.rs(stdio 三管道 + 继承白名单 + 追加式 env + SW_HIDE 双旗);
 //! registry::system_uses_light_theme(主题探测)、shell::open_path 与 shell::open_url(ShellExecuteW 打开通道)、
-//! shortcut::create_desktop_shortcut(COM IShellLinkW 桌面快捷方式)与 clipboard::set_text 已实装;
-//! 波 0 待接线(tray/window/pipes/elevate 及 registry 其余读写函数的签名即边界,返回 [`error::Error::NotWired`])。
+//! shortcut::create_desktop_shortcut/create_shortcut_in(COM IShellLinkW 建链 + read_shortcut 回读)、
+//! clipboard::set_text、window(枚举/置前/layered/区域裁剪)、terminate(单目标强杀 + 拒杀名单)、
+//! msiexec/nsis/apppackage(安装通道参数与执行)、
+//! **tray(Shell_NotifyIcon 真图标:RGBA→HICON、菜单、退场 NIM_DELETE+DestroyIcon)**。
+//! 仍待接线(签名即边界,返回 [`error::Error::NotWired`]):
+//! pipes 三条命名管道信使(CreateNamedPipeW/CallNamedPipe/hidden spawn)、
+//! elevate(ShellExecuteW runas + GetTokenInformation)、
+//! registry 其余读写(set_string/get_string/delete_value/set_autostart)。
 
 pub mod apppackage;
 pub mod clipboard;

@@ -329,6 +329,7 @@ dependencies = [
  "bg-process",
  "bg-rpc",
  "bg-win32",
+ "png",
  "raw-window-handle",
  "serde",
  "serde_json",

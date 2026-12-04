@@ -93,15 +93,20 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         .union(Quirks::EXTERNAL_INSTANCES)
         .union(Quirks::SINGLE_INSTANCE_GLOBAL),
     // ---- 以下为本轮能力声明(T-C)+ 存储可观测性动作(TASKS-STORAGE §2 C),逐条注 hanxi 出处 ----
-    // 前三个是命令钮 = hanxi `engineCommand` 的 kind 表 shot|pin|settings
-    // (airsnip/service.go:411-421),RPC 面是 Shot(:444)/Pin(:454)/OpenWindow(:433)。
-    // **这三颗的 served 位(默认 Wired)今天是真的**:执行面 =
+    // 命令钮的**声明面** = hanxi `engineCommand` kind 表(shot|pin|settings,
+    // airsnip/service.go:411-421)里我们真的出钮的那两颗:**shot 与 settings**;
+    // RPC 面则是 Shot(:444)/Pin(:454)/OpenWindow(:433)三家。
+    // **pin(贴图)已从本模块声明面撤下**(2026-12-04 机主原话「不要贴图按钮」;与今天撤
+    // create_shortcut 同一条路子:**声明面收、能力面留** —— 命令号 40002、复探类名
+    // `airsnip.pin`、置前档都还在 `mod.rs` 的 `commands.table` 台账里,详见 actions 里那段撤下注)。
+    // **留下的这两颗的 served 位(默认 Wired)今天是真的**:执行面 =
     // `bg-app::bootstrap::hosted_action` 的命令钮分支 → `win_command_flow` → `Guard::send_command`,
     // 动词→命令 ID 的账在方言层(`airsnip/mod.rs` 的 `commands.table`),齐档判据由
     // `bootstrap::COMMAND_STATES` + `crates/bg-app/tests/airsnip_commands.rs` 钉住(D25,2026-12-04)。
-    // 文案取前端钮面:airsnip.ts:44「✂ 截图」、:57「📌 贴图」、:132「🛈 打开设置面板」,
-    // emoji 属表现层不带进来。钮序同 hanxi(AirSnipView.vue:8「设置面板 → 截图 → 贴图 → 退出」)
-    // 但百工侧把截图/贴图排前(主用动作),次序差异已在此留痕。
+    // 文案取前端钮面:airsnip.ts:44「✂ 截图」、:132「🛈 打开设置面板」(前端 :57 那颗「📌 贴图」
+    // 百工不再出钮,上游自己的 F3 与上游托盘入口照旧),emoji 属表现层不带进来。
+    // 钮序同 hanxi(AirSnipView.vue:8「设置面板 → 截图 → 贴图 → 退出」)但百工侧把截图排最前
+    // (主用动作),次序差异已在此留痕。
     // 后六个是 hanxi 服务面早就有、百工此前漏声明的存储/生命周期入口:
     // OpenDir、OpenConfigDir、OpenRepository、ImportLocal、SetActiveVersion、RemoveVersion
     // (逐条出处见各自条目注释)。
@@ -159,51 +164,17 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
             ],
             ..Default::default() // scope 默认 Module:截图作用于模块,不指名版本
         },
-        // 贴图:**无判据**(三颗命令钮里唯一连"外部事实"都没有的一颗)—— 判据出处 hanxi
-        // `prober.go:26-27` 原话「贴图（40002）无独立窗可对账（剪贴板无位图时上游本就不建
-        // 贴图窗，属正常语义），维持"尽力投递"口径」;执行形制 `instance.go:213-216` 的
-        // `Pin()` 只 postCmd **不回看**(与上面 Shot 的 `waitWin(WindowClassOverlay,…)`、
-        // 下面 ShowSettings 的 `waitWin(WindowClassSettings,…)` 正好对照);hanxi 因此刻意
-        // 不给它托盘入口(module.go:99-113 只供 launch/shot)。方言表里那个 `airsnip.pin`
-        // 类名只是事实台账,执行面**不会去复探**(闸在 `bg-app::bootstrap::proof_window_for`)。
-        // **话术升级(2026-12-04)**:不满足于通用的「已投递(无法确认送达)」,按 hanxi 的
-        // 回执口径把"**为什么**确认不了、以及没反应为什么可能是正常的"写进分态位 ——
-        // `service.go:515` 原文「已请求把剪贴板内容贴到屏幕（剪贴板无位图时上游不会创建贴图）」,
-        // `prober.go:27` 补一句「属正常语义」。百工侧这句拆成两半走既有的 `{line}\n{fact}` 装配
-        // (`bg-app::bootstrap::command_payload`:状态话术 + 事实句):"已请求、不宣布做成"由
-        // 事实句里逐字取的 `ProofClass::Unprovable.phrase()` 承担,**为什么确认不了**由分态位
-        // 承载(状态行同时是钮面 tooltip,写成"已请求…"会在点之前就说完成时,故取描述语气)。
-        // 不为此开第三个话术源:判据单源仍是 `proof_class`,引擎永远不替上游宣布"已贴图"
-        // (完成时禁例钉在 `crates/bg-app/tests/airsnip_commands.rs` 与 bootstrap 的三态回执测试)。
-        ToolAction {
-            id: "pin".into(),
-            label: "贴图".into(),
-            proof_class: ProofClass::Unprovable,
-            title_for: vec![
-                ("starting".into(), "启动中，请稍候…".into()),
-                (
-                    "running".into(),
-                    "把剪贴板内容钉在屏幕上（等价上游热键 F3 / 托盘「从剪贴板贴图」；剪贴板无位图时上游不会创建贴图，没反应可能只是剪贴板里没图）".into(),
-                ),
-                (
-                    "stopped".into(),
-                    "启动 AirSnip 并把剪贴板内容贴到屏幕（剪贴板无位图时上游不会创建贴图，没反应可能只是剪贴板里没图）".into(),
-                ),
-                (
-                    "absent".into(),
-                    "AirSnip 尚未安装，没有可贴图的实例（请先在版本管理下载或导入；上游自己的热键是 F3）".into(),
-                ),
-                (
-                    "external".into(),
-                    "检测到你自己启动的 AirSnip（非百工托管）：命令投给在场那个实例；它若以管理员运行而百工未提权，消息会被系统静默拦截，而剪贴板无位图时上游本就不建贴图窗（属正常语义）".into(),
-                ),
-                (
-                    "unconfirmed".into(),
-                    "现在无法确认 AirSnip 实例的状态，百工没有投递任何命令——按「刷新」把状态读新再点".into(),
-                ),
-            ],
-            ..Default::default() // scope 默认 Module
-        },
+        // 贴图(pin)**不在本模块的声明面上**(2026-12-04 机主原话「不要贴图按钮」)。
+        // 撤的是**本模块的声明**,不是引擎能力:上游命令号 40002、复探类名 `airsnip.pin`、
+        // 置前档 `pin: null` 全都留在 `airsnip/mod.rs` 的 `commands.table` 台账里
+        // —— 与上面 `create_shortcut` 那一撤同形(**声明面收,能力面留**,D24 口径)。
+        // 界面上不出这颗钮的判据 = 动作表里没有 id "pin"(`bg-app::host_view` 按动作表渲染);
+        // 方言表比声明面多动词**不再算漂移**,方向改写成"表 ⊇ 声明",判据见
+        // `airsnip/mod.rs` 的 `command_table_agrees_with_spec_actions`。
+        // 上游侧的贴图入口一个都没少:热键 F3、上游自己托盘的「从剪贴板贴图」照旧(hanxi
+        // `prober.go:26-27`「贴图（40002）无独立窗可对账……维持"尽力投递"口径」与
+        // `service.go:515`「已请求把剪贴板内容贴到屏幕（剪贴板无位图时上游不会创建贴图）」
+        // 那两条事实仍然成立,只是百工不再替它占一颗钮)。
         // 设置面板:等 `airsnip.settings` 在场(`instance/instance.go:218-232`
         // `ShowSettings()` 的 waitWin),且 hanxi 把 posted/focused 分成两态返回
         // (原注「posted 为真而 focused 为假是合法现状……调用方如实分说,不把它包装成成功」)

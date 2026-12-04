@@ -31,6 +31,9 @@ ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
 sha2 = "0.10"
 sha1 = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# 装配根把 UI 品牌资产(PNG)解码成托盘要的 RGBA 像素;slint→image 已链同一版本,
+# 体积上不新增第二个解码器。
+png = "0.18"
 
 raw-window-handle = "0.6"
 async-trait = "0.1"

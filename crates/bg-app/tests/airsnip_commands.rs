@@ -104,7 +104,25 @@ fn command_buttons_now_go_through_the_assembly_root() {
     rt.block_on(async {
         let verbs = dialect_verbs(&core, &mut sub).await;
         assert!(!verbs.is_empty(), "方言层必须仍给出命令表");
-        for verb in verbs {
+        // **台账 ≠ 声明面**(2026-12-04 机主撤下贴图):命令表照旧给三个动词,
+        // 但只有仍留在 spec 声明面上的那些才归装配根接管;撤了声明的必须原样落回
+        // 方言层的拒语 —— 分法从两侧读数(spec.actions ∩ commands.table),不写死动词名。
+        let spec = bg_modules::airsnip::spec();
+        let declared: Vec<String> = verbs
+            .iter()
+            .filter(|v| spec.actions.iter().any(|a| a.id == **v))
+            .cloned()
+            .collect();
+        let ledger_only: Vec<String> = verbs
+            .iter()
+            .filter(|v| !declared.contains(v))
+            .cloned()
+            .collect();
+        assert!(
+            !declared.is_empty(),
+            "命令表里的动词一个都不在声明面上 = 钮又全成空壳:{verbs:?}"
+        );
+        for verb in declared {
             let v = act(&core, &mut sub, "airsnip", &verb).await;
             let text = v["reason"]
                 .as_str()
@@ -129,6 +147,24 @@ fn command_buttons_now_go_through_the_assembly_root() {
                 assert!(!text.contains(banned), "{verb} 不许说「{banned}」:{text}");
             }
         }
+        // 撤了声明的动词:能力位闸门不放行 → 拿**方言层**那句"还没接上实现",
+        // 且回执里不许出现装配根的状态位(连接管都没有,多一个 state 就是假接管)。
+        assert_eq!(
+            ledger_only,
+            vec!["pin".to_string()],
+            "只有撤了声明的动词该落回方言层,实得 {ledger_only:?}(命令表 {verbs:?})"
+        );
+        for verb in ledger_only {
+            let v = act(&core, &mut sub, "airsnip", &verb).await;
+            assert!(
+                v["error"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("还没有接上实现"),
+                "{verb} 撤声明后必须拿方言层拒语:{v}"
+            );
+            assert!(v.get("state").is_none(), "{verb} 不该有装配根回执位:{v}");
+        }
     });
     let _ = std::fs::remove_dir_all(core.versions_root.parent().unwrap());
 }
@@ -148,8 +184,14 @@ fn served_bit_and_execution_agree_per_verb() {
         let spec: &Spec = bg_modules::airsnip::spec();
         let cap = bg_app::host_view::capabilities(spec, &core.data_root);
         let verbs = dialect_verbs(&core, &mut sub).await;
-        // ① 命令表里的每个动词:能力位 Wired(下发得到)+ 装配根接管(回执带 state 键)
-        for verb in verbs.clone() {
+        // 同上:分法读两侧数据(命令表 ∩ 声明面),不写死动词名
+        let declared: Vec<String> = verbs
+            .iter()
+            .filter(|v| spec.actions.iter().any(|a| a.id == **v))
+            .cloned()
+            .collect();
+        // ① 命令表里**仍在声明面上**的每个动词:能力位 Wired(下发得到)+ 装配根接管(回执带 state 键)
+        for verb in declared.clone() {
             let row = cap["actions"]
                 .as_array()
                 .unwrap()
@@ -195,8 +237,10 @@ fn served_bit_and_execution_agree_per_verb() {
                 "{verb} 不该进 MUTATING_ACTIONS:它会改的只是实例状态,由回执的 state_changed 说"
             );
         }
-        // ④ 状态词表齐档:执行面可能产出的每一档都得有 spec 句子(否则只能拿兜底拒语上屏)
-        for verb in &verbs {
+        // ④ 状态词表齐档:执行面可能产出的每一档都得有 spec 句子(否则只能拿兜底拒语上屏)。
+        // 只问**仍在声明面上**的动词:撤了声明的(如 2026-12-04 的 `pin`)根本没有
+        // "执行面能产出哪几档"这件事可言,拿它去 unwrap 声明条目就是假命题。
+        for verb in &declared {
             let a = spec.actions.iter().find(|x| x.id == *verb).unwrap();
             for state in bootstrap::COMMAND_STATES {
                 assert!(

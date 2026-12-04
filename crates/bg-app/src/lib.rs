@@ -38,4 +38,5 @@ pub mod settings;
 pub mod shortcut;
 pub mod shutdown;
 pub mod sizes;
+pub mod trayicon;
 pub mod traylink;
