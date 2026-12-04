@@ -1,6 +1,10 @@
 //! airsnip —— 截图工具(首个真集成)。
 //! 方言:上游无 CLI/无管道,命令走隐藏消息窗 WM_COMMAND(40001 截图/40002 贴图/
-//! 40003 设置);送达判据一律复探类名窗(overlay/settings/pin),不信 PostMessage 返回值。
+//! 40003 设置);**送达判据只认常驻窗**:设置面板复探 `airsnip.settings`,
+//! 截图/贴图无可靠外部事实(覆盖层瞬态且不可归因、贴图上游本就不保证建窗)→ 一律
+//! 落 `ProofClass::Unprovable`,话术停在「已投递(无法确认送达)」,不信 PostMessage 返回值,
+//! 也不把别人的窗记在自己账上(逐条实证见 `spec.rs` 的 actions 注释)。
+//! 投递执行面在装配根:`bg-app::bootstrap::win_command_flow`(D25,2026-12-04 接线)。
 //! 退出 = 对消息窗投 WM_CLOSE(逐字等价上游托盘「退出」),Guard::stop 的优雅通道。
 //! 事实源:hanxi internal/modules/airsnip(commands_windows.go,2026-12-03 真机复核)。
 
@@ -38,25 +42,30 @@ impl Module for AirSnip {
         Some(&spec::SPEC)
     }
 
+    /// 方言面只剩**台账**:命令 ID 表与复探类名。
+    ///
+    /// `commands.table` 自 D25(2026-12-04)起是**执行面的数据源**,不再是纯诊断键:
+    /// 装配根 `bg-app::bootstrap::win_command_of` 按 `ids[动词]` 取 WM_COMMAND 的 wparam,
+    /// 经 [`Guard::send_command`] 投给在场实例(`bg-artifact::spec::Messenger::WinCommand`
+    /// 的头注就把这条轴指给方言:「命令 ID 表在模块方言」)。
+    /// **这里只给事实,不给判据**:能否确认送达由 `spec.actions[].proof_class` 决定
+    /// (`proof_classes` 列出的是"若可回读该复探哪个类名";`shot`/`pin` 落 Unprovable,
+    /// 执行面因此压根不去复探 overlay/pin —— 判据单源见 `bg-artifact::spec::ProofClass`)。
     async fn rpc(
         &self,
         method: &str,
         args: Value,
     ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+        let _ = args;
         match method {
             "commands.table" => Ok(json!({
                 "ids": {"shot": CMD_SHOT, "pin": CMD_PIN, "settings": CMD_SETTINGS},
                 "proof_classes": {"shot": CLASS_OVERLAY, "pin": CLASS_PIN, "settings": CLASS_SETTINGS},
             })),
-            // Guard 注入在 bg-app 接线(引擎未就位前给边界回执,不假成功)。
-            // 话术是给机主看的中文:说清"哪一段没接上"与"现在能做什么",不留内部代号。
-            "shot" | "pin" | "settings" => {
-                let _ = args;
-                Ok(json!({
-                    "ok": false,
-                    "reason": "命令投递通道还没接上进程守卫，百工目前只能启动和停止 AirSnip（截图与贴图请先用上游热键 F1 / F3）",
-                }))
-            }
+            // 截图 / 贴图 / 打开设置面板**不在这里回话**:它们是装配根接的实投递
+            // (`bg-app::bootstrap::hosted_action` 的 `win_command_flow` 分支 → Guard 命令口),
+            // 引擎接不住才会落到本层 —— 那时拿到的就是下面这条"没有实现"的拒语,
+            // 与旧写法(三颗钮在方言层回"通道还没接上"的边界回执)是两种事实,不许混。
             // 没有任何实现的服务面(如 spec 声明了但引擎未接线的 import_local):
             // 回执必须**给人看的中文** + 可诊断的技术信息(方法名放括号里,便于查日志/报障)。
             // 旧文案是 `unknow airsnip dialect method: {other}`(半英文 + 拼写错误),
@@ -80,3 +89,76 @@ pub fn make_guard(key: String, install_dir: std::path::PathBuf) -> Guard {
 }
 
 crate::register_module!(spec::ENTRY, AirSnip);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bg_artifact::spec::{ActionSupport, ProofClass};
+
+    /// 方言命令表 ↔ spec 动作表**不许漂移**(D25 起这张表是执行面的数据源:装配根按
+    /// `ids[动词]` 取 WM_COMMAND 的 wparam,漂了就投错命令)。判据全部取自动作表本身
+    /// 与符号常量,测试里不另立 id 名单(档案 #27)。
+    #[tokio::test]
+    async fn command_table_agrees_with_spec_actions() {
+        let v = AirSnip::default()
+            .rpc("commands.table", Value::Null)
+            .await
+            .expect("commands.table 必须有实现");
+        let ids = v["ids"]
+            .as_object()
+            .expect("ids 必须是 动词 → 命令 ID 的映射");
+        let proofs = v["proof_classes"]
+            .as_object()
+            .expect("proof_classes 必须是 动词 → 复探类名 的映射");
+        assert_eq!(
+            ids.values().collect::<std::collections::HashSet<_>>().len(),
+            ids.len(),
+            "命令 ID 不许两个动词共用一个 wparam(投错动作比投不到更糟)"
+        );
+        for (verb, id) in ids {
+            let Some(a) = spec::SPEC.actions.iter().find(|a| a.id == *verb) else {
+                panic!("命令表动词 {verb} 不在 spec 动作表里(声明面与投递面分叉)");
+            };
+            assert_ne!(id.as_u64(), Some(0), "{verb} 的命令 ID 为 0");
+            assert_eq!(
+                a.served,
+                ActionSupport::Wired,
+                "{verb} 在命令表里 = 装配根接得住,能力位必须同步 Wired"
+            );
+            // 声明"可对账"(WindowAppears)的动作必须给出复探类名,否则判据无从落地;
+            // 反向不要求:Unprovable 的动作即便在表里有类名,执行面也不去复探。
+            if a.proof_class == ProofClass::WindowAppears {
+                assert!(
+                    proofs
+                        .get(verb)
+                        .and_then(|c| c.as_str())
+                        .is_some_and(|s| !s.is_empty()),
+                    "{verb} 声明 WindowAppears 却没有复探类名:判据是空头支票"
+                );
+            }
+        }
+        // 三颗钮的命令 ID 与类名逐字对上游实证(出处见本文件头注与 spec.rs)
+        assert_eq!(ids["shot"], serde_json::json!(CMD_SHOT));
+        assert_eq!(ids["pin"], serde_json::json!(CMD_PIN));
+        assert_eq!(ids["settings"], serde_json::json!(CMD_SETTINGS));
+        assert_eq!(proofs["settings"], serde_json::json!(CLASS_SETTINGS));
+    }
+
+    /// **边界回执已撤下**:shot/pin/settings 不再由方言层回一句"通道还没接上"。
+    /// 现在这三个动词落到本层就意味着装配根没接住(能力位被改回 Unwired / 方言表被删),
+    /// 那才是"还没接上实现"这句话该出现的唯一场合。
+    #[tokio::test]
+    async fn command_verbs_no_longer_answer_from_the_dialect() {
+        for verb in ["shot", "pin", "settings"] {
+            let err = AirSnip::default()
+                .rpc(verb, Value::Null)
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("{verb} 仍由方言层回执:D25 后投递归装配根"));
+            assert!(
+                err.to_string().contains("还没有接上实现"),
+                "{verb} 的拒语必须是可诊断的中文: {err}"
+            );
+        }
+    }
+}

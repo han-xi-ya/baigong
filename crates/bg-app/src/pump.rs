@@ -735,16 +735,15 @@ fn typed_hosted_call(name: &str, arg: &str) -> Option<HostedCommand> {
 }
 
 /// 动作的渲染槽位(下发键 `capabilities.actions[].slot` 的取值词汇表)。
-/// 值单源在 `crate::host_view::action_slot`(那里按 [`crate::host_view::BAND_SLOTS`]
-/// 与 `ToolAction::scope` 算出),这里只是泵这一侧的**同名常量**,避免两处写字面量:
-/// 字面量漂一个字 = 那颗钮静默消失(比"位置不对"更难发现)。
-/// 契约闸:`crates/bg-app/tests/ui_navigation.rs::slot_vocabulary_matches_host_view`。
-const SLOT_TOOLBAR: &str = "toolbar";
-const SLOT_ROW: &str = "row";
-const SLOT_BAND_INSTALL: &str = "band_install";
-const SLOT_BAND_DATA: &str = "band_data";
-const SLOT_BAND_SHORTCUT: &str = "band_shortcut";
-const SLOT_BAND_REPO: &str = "band_repo";
+/// **字面量单源在 `crate::host_view`**(那里按 `BAND_SLOTS`/`SLOT_TERMINATE` 与
+/// `ToolAction::scope` 算出);这里只做**同物别名**,泵不抄第二份字符串 ——
+/// 抄了就回到"字面量漂一个字 = 那颗钮静默消失"的老病(档案 #2)。
+const SLOT_TOOLBAR: &str = crate::host_view::SLOT_TOOLBAR;
+const SLOT_ROW: &str = crate::host_view::SLOT_ROW;
+const SLOT_BAND_INSTALL: &str = crate::host_view::SLOT_BAND_INSTALL;
+const SLOT_BAND_DATA: &str = crate::host_view::SLOT_BAND_DATA;
+const SLOT_BAND_SHORTCUT: &str = crate::host_view::SLOT_BAND_SHORTCUT;
+const SLOT_BAND_REPO: &str = crate::host_view::SLOT_BAND_REPO;
 
 /// 该动作 id 是否已被类型化命令面承接(判据 = 上面那张折叠表,不是新名单)。
 fn has_typed_hosted_call(id: &str) -> bool {
@@ -1452,6 +1451,27 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                     apply_terminate_reply(win, models, module, &value);
                     return;
                 }
+                // **改过事实的回执落屏后立即重拉总览**(红/绿两档同一个判据出口):
+                // 不重拉的后果是界面停在动作前的旧值(快捷方式仍"未创建"、体积仍是上一个
+                // 版本的数、刚被冷启动的实例还写着"已停止")。两条判据**共用一个出口**,
+                // 不分叉成两份名单(档案 #2/#27):
+                // - 静态名单 `crate::bootstrap::MUTATING_ACTIONS`:路由表与"要不要重拉"
+                //   共用的那一份(它该进 spec 声明面,五个落点写在那个字段的 TODO 里);
+                // - 动态位 `state_changed`:回执自己说"这一次真的改了场上事实"。
+                //   消息窗命令钮(截图/贴图/设置)走这一条 —— 只有**冷启动了实例**才需要重拉
+                //   (见 `bootstrap::win_command_flow`),纯投递不改状态,所以三颗钮没有进名单,
+                //   名单也没有为它们长出第三份。
+                // 为什么 `error` 档不参与:那条是"引擎根本没做成"(未安装/参数不合法/落位读不出),
+                // 场上事实没动;而 `ok:false` 的"已投递但无法确认"可能伴随一次成功的冷启动,必须读新。
+                // **hanxi 未实现,百工新增**:hanxi 的 create_shortcut 由前端
+                // `adapter.shortcut.create()` 之后自己 reload(`managedCommon.ts`),这里收成一条判据。
+                let reprobe = value
+                    .get("state_changed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                    || acted
+                        .as_deref()
+                        .is_some_and(|a| crate::bootstrap::MUTATING_ACTIONS.contains(&a));
                 if let Some(error) = value.get("error").and_then(|v| v.as_str()) {
                     // 失败回执若同时带存储观测键(引擎侧的动作失败本身就是那一位的事实,
                     // 见 bootstrap::hosted_action 的 create_shortcut 分支),就地并入页仓 ——
@@ -1465,6 +1485,11 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                         .and_then(|v| v.as_str())
                         .unwrap_or("模块未接受该操作");
                     message(win, models, module, reason, true);
+                    // 红色档也可能是"做了一半"的回执(命令钮:实例已冷启动、但复探没等到窗)
+                    // → 判据与绿色档同一个出口,不把界面留在动作前的旧状态上。
+                    if reprobe {
+                        submit_hosted_quiet(win, models, module);
+                    }
                 } else {
                     // **如实回执**:优先用回执自带的 `message`(引擎侧动作专属话术,如
                     // 「已请求打开安装目录（无法确认窗口出现）」、「已将 x 设为使用版本」),
@@ -1492,16 +1517,7 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                         Some(ph) => message(win, models, module, ph, false),
                         None => message(win, models, module, "操作已完成", false),
                     }
-                    // **改过磁盘事实的动作:回执落屏后立即重拉总览**。不重拉的后果是
-                    // 界面停在动作前的旧值(快捷方式仍"未创建"、体积仍是上一个版本的数),
-                    // 而引擎侧已按事件把体积缓存作废 → 这一次重拉就是廉价的新数。
-                    // 名单单源在 `crate::bootstrap::MUTATING_ACTIONS`(路由与重拉共用一份,
-                    // 分叉写两次必然漂移);**hanxi 未实现,百工新增**:hanxi 的
-                    // create_shortcut 由前端 `adapter.shortcut.create()` 之后自己 reload。
-                    if acted
-                        .as_deref()
-                        .is_some_and(|a| crate::bootstrap::MUTATING_ACTIONS.contains(&a))
-                    {
+                    if reprobe {
                         // quiet:重拉只为把事实读新,不抢回执条(见 submit_hosted_quiet 注)。
                         submit_hosted_quiet(win, models, module);
                     }

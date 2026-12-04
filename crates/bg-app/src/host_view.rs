@@ -217,11 +217,22 @@ pub fn repo_url_of(spec: &Spec) -> Option<String> {
 ///
 /// 判据链:动作能不能出现 = [`bg_artifact::spec::ToolAction::served`](能力位,单源);
 /// 出现在哪 = 本表 ∪ [`bg_artifact::spec::ActionScope`](行级/全局)。两条轴各有一处,不交叉。
+///
+/// 槽位名**只有这里有字面量**(见下面 `SLOT_*` 常量):泵与 UI 都只引用常量,不再抄第二份
+/// 字符串(2026-12-04 收口 —— 泵原先自带六个 `SLOT_*` 字面量,字面量漂一个字就是
+/// "那颗钮静默消失",比"位置不对"更难发现)。
+pub const SLOT_TOOLBAR: &str = "toolbar";
+pub const SLOT_ROW: &str = "row";
+pub const SLOT_BAND_INSTALL: &str = "band_install";
+pub const SLOT_BAND_DATA: &str = "band_data";
+pub const SLOT_BAND_SHORTCUT: &str = "band_shortcut";
+pub const SLOT_BAND_REPO: &str = "band_repo";
+
 pub const BAND_SLOTS: &[(&str, &str)] = &[
-    ("open_dir", "band_install"),
-    ("open_config_dir", "band_data"),
-    ("create_shortcut", "band_shortcut"),
-    ("open_repo", "band_repo"),
+    ("open_dir", SLOT_BAND_INSTALL),
+    ("open_config_dir", SLOT_BAND_DATA),
+    ("create_shortcut", SLOT_BAND_SHORTCUT),
+    ("open_repo", SLOT_BAND_REPO),
 ];
 
 /// 单条动作的能力位读数(**比较只写在这一处**):`Wired` = 有真 handler。
@@ -252,8 +263,8 @@ pub fn action_slot(a: &bg_artifact::spec::ToolAction) -> &'static str {
         return SLOT_TERMINATE;
     }
     match a.scope {
-        bg_artifact::spec::ActionScope::Version => "row",
-        bg_artifact::spec::ActionScope::Module => "toolbar",
+        bg_artifact::spec::ActionScope::Version => SLOT_ROW,
+        bg_artifact::spec::ActionScope::Module => SLOT_TOOLBAR,
     }
 }
 
@@ -300,8 +311,11 @@ pub fn repo_display(url: &str) -> (String, String) {
 /// - `proof_class`:送达判据档(serde 变体名,如 `"SyncReceipt"`);
 /// - `phrase`:[`bg_artifact::spec::ProofClass::phrase`] 通用回执话术——
 ///   「判据未回读之前,百工没有资格宣布成功」(spec.rs:687-693 头注,五条都不含"成功");
-/// - `title_for`:`[状态, 话术]` 有序对数组,分态钮面话术(hanxi 适配器 `titleFor(state)`
-///   闭包的数据化,airsnip.ts:29,49-66 实证)。
+/// - `title_for`:`[状态, 话术]` 有序对数组,分态话术(hanxi 适配器 `titleFor(state)`
+///   闭包的数据化,airsnip.ts:29,49-66 实证)。**D25 起执行面也是它的读者**:
+///   消息窗命令钮的回执按实例状态取这里的句子(`bootstrap::COMMAND_STATES` 列出执行面
+///   会产出的档,缺档时装配根只回"spec 未声明该档话术"而不借用「已投递」——
+///   见 `bootstrap::command_state_line`),话术因此一份声明两处用,不会两处各写一套。
 ///
 /// **能力位闸门(2026-12-04)**:`actions[]` 只下发 [`serviceable`] 为真的动作。
 /// 未接线(如 airsnip/flclash 的 `import_local`)的 id 从不进模型 —— 工具条与版本行
@@ -1202,16 +1216,28 @@ mod tests {
                 .any(|a| a.id == "import_local"),
             "flclash 仍在**声明面**留着这条动作(它是 hanxi 已有的服务面,台账不许丢)"
         );
-        // airsnip:shot = WindowAppears 且带分态话术(airsnip.ts:49-56 数据化)
+        // airsnip 的命令钮三颗:判据档与分态话术都原样下发(D25 接线轮的下游依赖)
         let cap = capabilities(gh_spec(), root);
-        let shot = cap["actions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|a| a["id"] == "shot")
-            .expect("airsnip 应有 shot 动作");
-        assert_eq!(shot["proof_class"], "WindowAppears");
-        assert_eq!(shot["phrase"], "已投递(等待目标窗出现确认)");
+        let row = |id: &str| -> serde_json::Value {
+            cap["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["id"] == id)
+                .unwrap_or_else(|| panic!("airsnip 应下发 {id} 动作"))
+                .clone()
+        };
+        // **可对账 / 不可对账在这一层就要看得出**:settings 带窗判据,shot/pin 不带
+        let settings = row("settings");
+        assert_eq!(settings["proof_class"], "WindowAppears");
+        assert_eq!(settings["phrase"], "已投递(等待目标窗出现确认)");
+        let shot = row("shot");
+        assert_eq!(
+            shot["proof_class"], "Unprovable",
+            "截图的覆盖层窗既不可归因也不可证否(spec.rs 的 shot 条目),判据档必须是 Unprovable"
+        );
+        assert_eq!(shot["phrase"], "已投递(无法确认送达)");
+        assert_eq!(row("pin")["proof_class"], "Unprovable");
         assert!(
             shot["title_for"].as_array().is_some_and(|v| !v.is_empty()),
             "airsnip shot 的分态话术不该在装配根被丢掉"
@@ -1221,6 +1247,26 @@ mod tests {
             pair[0].is_string() && pair[1].is_string(),
             "title_for 必须是 [状态, 话术] 对: {pair}"
         );
+        // 装配根会按状态取话术的档(`bootstrap::COMMAND_STATES`)必须已在下发面上,
+        // 否则点了钮只能拿到 phrase_for 的兜底句"已投递"—— 那是没投递分支上的假话。
+        for state in crate::bootstrap::COMMAND_STATES {
+            assert!(
+                shot["title_for"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p[0].as_str() == Some(*state)),
+                "shot 缺 {state} 档话术"
+            );
+            assert!(
+                settings["title_for"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p[0].as_str() == Some(*state)),
+                "settings 缺 {state} 档话术"
+            );
+        }
     }
 
     #[test]

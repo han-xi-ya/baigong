@@ -233,14 +233,17 @@ fn capability_fields_are_honest() {
     // 停代理断流量这条事实由 status 面的既有文案承载,不在 spec 里替 hanxi 编话
     assert!(s.quit_advisory.is_empty());
     // 动作表只留命令动词,与顶层能力字段(open_config_dir 类重复钮)不再双份入口
-    // (SpecCapabilities 回执 2026-12-04;T-A 按能力渲染判据)
+    // (SpecCapabilities 回执 2026-12-04;T-A 按能力渲染判据)。
+    // 2026-12-04 D23 追加的 `terminate_external` 不在这条纪律的射程内:它不是"hanxi 有过的
+    // 动词入口",而是"本模块允许挂引擎级强杀钮"的声明面(判据见 spec.rs 那条注),
+    // 它的摆位也不在通用工具条(单源 `bg_app::host_view::action_slot` → `SLOT_TERMINATE`)。
     let mut ids: Vec<&str> = s.actions.iter().map(|a| a.id.as_str()).collect();
     ids.sort_unstable();
     let n = ids.len();
     ids.dedup();
     assert_eq!(ids.len(), n, "action id 重复");
     assert!(s.actions.iter().all(|a| !a.label.is_empty()));
-    assert_eq!(ids, vec!["import_local"]);
+    assert_eq!(ids, vec!["import_local", "terminate_external"]);
     assert!(
         !ids.contains(&"open_config_dir"),
         "能力字段重复表达 = 双份入口事故"

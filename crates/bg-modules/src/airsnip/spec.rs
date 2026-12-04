@@ -95,6 +95,10 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // ---- 以下为本轮能力声明(T-C)+ 存储可观测性动作(TASKS-STORAGE §2 C),逐条注 hanxi 出处 ----
     // 前三个是命令钮 = hanxi `engineCommand` 的 kind 表 shot|pin|settings
     // (airsnip/service.go:411-421),RPC 面是 Shot(:444)/Pin(:454)/OpenWindow(:433)。
+    // **这三颗的 served 位(默认 Wired)今天是真的**:执行面 =
+    // `bg-app::bootstrap::hosted_action` 的命令钮分支 → `win_command_flow` → `Guard::send_command`,
+    // 动词→命令 ID 的账在方言层(`airsnip/mod.rs` 的 `commands.table`),齐档判据由
+    // `bootstrap::COMMAND_STATES` + `crates/bg-app/tests/airsnip_commands.rs` 钉住(D25,2026-12-04)。
     // 文案取前端钮面:airsnip.ts:44「✂ 截图」、:57「📌 贴图」、:132「🛈 打开设置面板」,
     // emoji 属表现层不带进来。钮序同 hanxi(AirSnipView.vue:8「设置面板 → 截图 → 贴图 → 退出」)
     // 但百工侧把截图/贴图排前(主用动作),次序差异已在此留痕。
@@ -107,15 +111,26 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // 原样保留,别的模块声明 `create_shortcut` 就能用 —— 字段带的「快捷」组按能力位渲染,
     // 没有该动作的模块整组不出现(判据见 bg-app::host_view::BAND_SLOTS)。
     actions: vec![
-        // 截图:投递后等 `airsnip.overlay` 顶层窗在场 = 送达判据
-        // (hanxi `airsnip/instance/instance.go:205-211` `Shot()` 的
+        // 截图:**判据档 = Unprovable**(2026-12-04 D25 接线轮的裁决,理由如下)。
+        // hanxi 侧确实有 overlay 可对账:`airsnip/instance/instance.go:205-211` `Shot()` 投递后
         // `waitWin(WindowClassOverlay, pid, overlayWait) != 0`,包注释 :200-204 明写
-        // 「PostMessage 返 true 只证明消息入队……不自证成功」)。
-        // 话术逐字取前端 `airsnip.ts:49-56` 的 titleFor 三档。
+        // 「PostMessage 返 true 只证明消息入队……不自证成功」。百工**看过这条实证后仍然不接**,
+        // 因为"覆盖层在场"这个外部事实**既不能证实也不能证否**本次投递:
+        // ① 不可证实 —— 覆盖层可能是用户自己的热键 F1 / 上游托盘点出来的(同一 pid 同一类名,
+        //    `waitWin` 分不出是谁唤起的),拿它说"百工投的截图生效了"是把别人的动作记在自己账上;
+        // ② 不可证否 —— 覆盖层是**瞬态窗**(框选完/按 Esc 就没了),3s 轮询完全可能落在
+        //    "出现过又消失"之后,于是"窗不在场"会被读成"没送达",对着正在冻结的屏幕报假失败。
+        // 判据要成立,必须"出现即送达、缺席即未送达"两头都站得住(settings 就站得住:
+        // 面板常驻到用户关它)。这一档两头都漏,所以按 `ProofClass::Unprovable` 的口径
+        // 落「已投递(无法确认送达)」,回执条**永远不许出现"已截图"这一类完成时**。
+        // 回切成本:把本条 `proof_class` 改成 `WindowAppears` 即启用 `airsnip.overlay` 复探,
+        // 执行面(`bg-app::bootstrap::win_command_flow`)已按判据档分流,不需要再改代码。
+        // 话术逐字取前端 `airsnip.ts:49-56` 的 titleFor 三档 + 百工侧补 absent/external/unconfirmed
+        // 三档(D25:装配根按实例状态取话术,`starting` 档仍是钮面 tooltip,见下方注释)。
         ToolAction {
             id: "shot".into(),
             label: "截图".into(),
-            proof_class: ProofClass::WindowAppears,
+            proof_class: ProofClass::Unprovable,
             title_for: vec![
                 ("starting".into(), "启动中，请稍候…".into()),
                 (
@@ -125,6 +140,18 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
                 (
                     "stopped".into(),
                     "启动 AirSnip 并立即截图（上游要求管理员权限，未提权时会给出提权指引）".into(),
+                ),
+                (
+                    "absent".into(),
+                    "AirSnip 尚未安装，没有可截图的实例（请先在版本管理下载或导入；上游自己的热键是 F1）".into(),
+                ),
+                (
+                    "external".into(),
+                    "检测到你自己启动的 AirSnip（非百工托管）：命令投给在场那个实例；它若以管理员运行而百工未提权，消息会被系统静默拦截".into(),
+                ),
+                (
+                    "unconfirmed".into(),
+                    "现在无法确认 AirSnip 实例的状态，百工没有投递任何命令——按「刷新」把状态读新再点".into(),
                 ),
             ],
             ..Default::default() // scope 默认 Module:截图作用于模块,不指名版本
@@ -149,6 +176,18 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
                     "stopped".into(),
                     "启动 AirSnip 并把剪贴板内容贴到屏幕（剪贴板无位图时上游不会创建贴图）".into(),
                 ),
+                (
+                    "absent".into(),
+                    "AirSnip 尚未安装，没有可贴图的实例（请先在版本管理下载或导入；上游自己的热键是 F3）".into(),
+                ),
+                (
+                    "external".into(),
+                    "检测到你自己启动的 AirSnip（非百工托管）：命令投给在场那个实例；它若以管理员运行而百工未提权，消息会被系统静默拦截".into(),
+                ),
+                (
+                    "unconfirmed".into(),
+                    "现在无法确认 AirSnip 实例的状态，百工没有投递任何命令——按「刷新」把状态读新再点".into(),
+                ),
             ],
             ..Default::default() // scope 默认 Module
         },
@@ -156,6 +195,11 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         // `ShowSettings()` 的 waitWin),且 hanxi 把 posted/focused 分成两态返回
         // (原注「posted 为真而 focused 为假是合法现状……调用方如实分说,不把它包装成成功」)
         // —— 这正是分态话术要承载的东西。话术照 airsnip.ts:135-140。
+        // **为什么这颗钮可以确认而截图不行**(判据两头都要站得住,见上面 shot 条目①②):
+        // 设置面板是**常驻窗**——出现即说明命令被处理了,3s 内不出现就说"没送达"也站得住。
+        // 执行侧还多一道归因闸:投递**前**该窗就在场(用户自己开过面板)时,百工不把它的在场
+        // 算作本次点击的证据,回执退回"已投递(无法确认送达)"档
+        // (`bg-app::bootstrap::win_command_flow` 的 `proof_before`)。
         ToolAction {
             id: "settings".into(),
             label: "打开设置面板".into(),
@@ -169,6 +213,18 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
                 (
                     "stopped".into(),
                     "启动 AirSnip 并打开设置面板（上游无主窗口，设置面板就是它的界面入口）".into(),
+                ),
+                (
+                    "absent".into(),
+                    "AirSnip 尚未安装，没有可打开的设置面板（请先在版本管理下载或导入）".into(),
+                ),
+                (
+                    "external".into(),
+                    "检测到你自己启动的 AirSnip（非百工托管）：设置命令投给在场那个实例；它若以管理员运行而百工未提权，消息会被系统静默拦截".into(),
+                ),
+                (
+                    "unconfirmed".into(),
+                    "现在无法确认 AirSnip 实例的状态，百工没有投递任何命令——按「刷新」把状态读新再点".into(),
                 ),
             ],
             ..Default::default() // scope 默认 Module

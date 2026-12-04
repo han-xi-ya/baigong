@@ -20,7 +20,8 @@ use bg_artifact::spec::{
 
 use crate::registry::CatalogEntry;
 
-pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| Spec {
+pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| {
+    Spec {
     id: "flclash",
     // 展示名照 hanxi 模块清单 `internal/modules/flclash/module.go:40`
     name_cn: "FlClash 代理",
@@ -153,10 +154,12 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // 在 flclash 上不是唤窗通道 —— 唤窗只允许 PID 直唤(mod.rs 方言判据)。
     // 无 ELEVATE:普通权限 CreateProcess 即可,模块内无 UAC/runas 代码(报告 §4)。
     quirks: Quirks::EXTERNAL_INSTANCES.union(Quirks::SINGLE_INSTANCE_GLOBAL),
-    // hanxi 无 spec.actions 声明面(钮/方法散在 service 层),以下 id 取其实证方法名。
+    // hanxi 无 spec.actions 声明面(钮/方法散在 service 层),`import_local` 取其实证方法名。
     // 只留真正的命令动词:打开数据目录/桌面快捷方式/上游仓库已由顶层字段
     // config_dir/shortcut_name/repo_url 承担(T-A 按能力渲染,双份入口=事故;
     // SpecCapabilities 回执 2026-12-04),启停/唤窗/设使用/卸载是引擎通用面。
+    // 列表里的 `terminate_external` **不是 hanxi 方法名**,是百工新增的引擎级入口声明
+    // (D23,判据与话术理由见它自己那条注)。
     actions: vec![
         // service.go:336-357 导入本机已有 FlClash 目录(黑名单整搬,版本取 PE FileVersion,
         // 失败退 imported-<sha256前12> 内容哈希,manager.go:369-427)——无顶层字段对应物。
@@ -176,6 +179,77 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
             // scope 不写 = Module(flclash 本轮没有行级动作;不替没验证过的判据编值)
             // 能力位:BG 侧导入链未落地(全仓 grep 不到 import_local 的 handler),同 airsnip 同档
             served: ActionSupport::Unwired,
+            ..Default::default()
+        },
+        // ── 结束外部实例(强杀,D23)──
+        // 这条**不是 hanxi 的方法名**(上方那句"以下 id 取其实证方法名"只管 import_local):
+        // 它是百工新增的引擎级入口声明,与 airsnip/openidea/frpc 走同一套平台能力
+        // (`bg-process::terminate` 编排 + `bg-win32::terminate` 引擎:单目标、身份令牌、
+        // 永久拒杀名单、审计),**引擎与泵零改动** —— id 判据单源
+        // `bg_app::host_view::TERMINATE_ACTION`、摆位单源 `host_view::action_slot`
+        // (命中该 id → `SLOT_TERMINATE`)、出场条件单源 `pump::apply_overview`
+        // (`status == "external"` ∧ pid 在场)。出处 `docs/refactor/DECISIONS.md` §6 D23。
+        // **flclash 该有这颗钮的判据**(三条):
+        // 1. `Quirks::EXTERNAL_INSTANCES` 已置位 ⇒ external 态在这一页真会出现
+        //    (hanxi `instance.go:16-26`、`service.go:94-113` 的进程名枚举甄别实证);
+        // 2. `process.exe = "FlClash.exe"` ⇒ 圈外候选 pid 靠进程名枚举拿到
+        //    (`bg-process::guard::external_pids` 取 `exe.file_name()`);
+        // 3. `has_main_window: true` + `quit_signal = WindowClose` ⇒ 优雅通道**有处可投**
+        //    (`bg_win32::terminate` 只对 `wpid == pid` 的自有窗投递;FlClash 驻托盘仍有顶层窗,
+        //    `TargetInfo::top_windows` 含隐藏窗),所以"先请它自行退出、宽限耗尽才强杀"是真话。
+        // **这条动作在 flclash 上尤其该有**:它同时置了 `SINGLE_INSTANCE_GLOBAL`,而单实例域是
+        // `%APPDATA%\com.follow\clash` 的**文件锁**(hanxi `lib/common/lock.dart` 实证、本文件
+        // `data_dir_shared_with_upstream` 那条注)—— 锁被机主自装的副本持有时,托管版新进程命中锁
+        // 直接 exit(0) 被误判成启动失败,而 hanxi 侧唯一的出口是那句
+        // `flclash.ts:88`「外部实例请在 FlClash 托盘退出」(只唤不杀)。这颗钮补的就是那半个出口。
+        // 话术不借用那句前端文案:它是 status/tooltip 面的既有话术,与本动作的宾语不同
+        // (档案 #32 的反向纪律同样成立:不许把别处的话术挪来冒充本动作的判据)。
+        // 判据档 = `SyncReceipt`(同一引擎,回执 `TerminateReport` 可回读),但 **`Ok` ≠ 成功**:
+        // 成败看 `stage` 与 `survivors`,`AlreadyGone` 要说"它本来就已经退了",故各档都不写
+        // "已杀掉/成功结束";"它现在还在不在"由回执后重拉总览再探一次确认(本 id 已在
+        // `bootstrap::MUTATING_ACTIONS`)。
+        ToolAction {
+            id: "terminate_external".into(),
+            label: "结束外部实例".into(),
+            proof_class: ProofClass::SyncReceipt,
+            // 真能服务:动词路由不看模块(`bootstrap::hosted_action` 的 `terminate_flow` 分支),
+            // `capabilities` 会下发它,泵按 external+pid 出钮 ⇒ Wired。
+            // scope 不写 = Module:结束的是"正在跑的那个实例",与装了哪个版本无关。
+            served: ActionSupport::Wired,
+            title_for: vec![
+                (
+                    "external".into(),
+                    "结束你自己启动的 FlClash 实例：先弹确认框逐字回显它的身份（进程名、完整路径、启动时间、PID），默认先请它自行退出、宽限耗尽才强杀。同名实例不止一个时确认框会列出其余 pid——本次只结束你选中的那一个，它的子孙只报告、不结束。命中永久拒杀名单的直接拒手并念出拒因，不给强行继续的机会。它一停，正在经手的代理流量会随之断开，实际走到哪一档以回执为准。".into(),
+                ),
+                (
+                    "running".into(),
+                    "这是百工自己启动的 FlClash 实例，请用「停止」；这颗钮只针对你自己启动的外部实例".into(),
+                ),
+                (
+                    "starting".into(),
+                    "百工自己的 FlClash 实例正在启动；这颗钮只针对你自己启动的外部实例".into(),
+                ),
+                (
+                    "quitting".into(),
+                    "百工自己的实例正在收口，这颗钮只针对你自己启动的外部实例".into(),
+                ),
+                (
+                    "stopped".into(),
+                    "现在没检测到 FlClash 的外部实例，没有可结束的目标（这颗钮本不该在场）——按「刷新」把状态读新".into(),
+                ),
+                (
+                    "absent".into(),
+                    "这一页报的是未安装，没探测到 FlClash 实例在场；你自己装的副本要先按「刷新」进状态表，才谈得上结束它".into(),
+                ),
+                (
+                    "unconfirmed".into(),
+                    "FlClash 的场上状态没探明，先按「刷新」重新扫描——看不清有没有目标就不该动手".into(),
+                ),
+                (
+                    "failed".into(),
+                    "这是百工启动实例的失败态，不是你自己开的外部实例；先按「刷新」把状态读新".into(),
+                ),
+            ],
             ..Default::default()
         },
     ],
@@ -245,6 +319,7 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // MSIX 包身份四元组已收进 InstallChannel::Msix 变体参数(契约轮 2026-12-04),
     // flclash 无涉。本构造子已列全字段,故不写 `..Default::default()` ——
     // clippy `useless_struct_pattern` 在闸门 `-D warnings` 下会炸。
+}
 });
 
 pub(crate) const ENTRY: CatalogEntry = CatalogEntry {

@@ -7,14 +7,16 @@
 
 use async_trait::async_trait;
 use bg_artifact::spec::{
-    AssetRule, IdlePolicy, InstallChannel, InstalledProof, Layout, Messenger, PortableZip,
-    ProcessRule, ProofClass, Quirks, RadarPolicy, Residue, Source, Spec, ToolAction, UpdateRule,
+    ActionSupport, AssetRule, IdlePolicy, InstallChannel, InstalledProof, Layout, Messenger,
+    PortableZip, ProcessRule, ProofClass, Quirks, RadarPolicy, Residue, Source, Spec, ToolAction,
+    UpdateRule,
 };
 
 use crate::registry::CatalogEntry;
 use crate::trait_::{Module, ModuleKind};
 
-pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| Spec {
+pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| {
+    Spec {
     id: "openidea",
     name_cn: "OpenIDEA",
     source: Source::Github {
@@ -75,27 +77,103 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     },
     quirks: Quirks::EXTERNAL_INSTANCES,
     // ---- 以下为本轮能力声明(T-C),逐条注 hanxi 出处 ----
-    // 唯一模块级动词 = 唤窗:RPC `OpenWindow`(openidea/service.go:413),
+    // hanxi 侧唯一模块级动词 = 唤窗:RPC `OpenWindow`(openidea/service.go:413),
     // 前端钮面 openidea.ts:79「🗔 打开窗口」(emoji 不带入)。
     // hanxi 侧它就是 control.primary(openidea.ts:6 注释「动词面:OpenWindow→control.primary」),
-    // 本模块没有 airsnip 那种模块自有第二动作,故列表只有一项。
+    // 本模块没有 airsnip 那种模块自有第二动作 —— 列表里的**第二项不是 hanxi 动词**,
+    // 而是百工新增的引擎级「结束外部实例」声明(见下面那条的判据注,D23)。
     // proof_class = `WindowAppears`:唤窗的成败判据就是"主窗可见/置前"——
     // service.go:424-442 的 external 与 running 两分支都以窗口为对象(信使 show+focus 回调),
     // 可对账,故不是 airsnip 贴图那种 `Unprovable`。
     // title_for 逐字取 openidea.ts:83 的三态分叉:
     //   running→「唤起窗口」/ starting→「启动中…」/ 其余→「启动 OpenIDEA 并打开窗口」
-    actions: vec![ToolAction {
-        id: "open_window".into(),
-        label: "打开窗口".into(),
-        proof_class: ProofClass::WindowAppears,
-        title_for: vec![
-            ("starting".into(), "启动中…".into()),
-            ("running".into(), "唤起窗口".into()),
-            ("stopped".into(), "启动 OpenIDEA 并打开窗口".into()),
-        ],
-        // scope 不写 = Module:唤窗作用于模块,不存在"某个版本的唤窗"
-        ..Default::default()
-    }],
+    actions: vec![
+        ToolAction {
+            id: "open_window".into(),
+            label: "打开窗口".into(),
+            proof_class: ProofClass::WindowAppears,
+            title_for: vec![
+                ("starting".into(), "启动中…".into()),
+                ("running".into(), "唤起窗口".into()),
+                ("stopped".into(), "启动 OpenIDEA 并打开窗口".into()),
+            ],
+            // scope 不写 = Module:唤窗作用于模块,不存在"某个版本的唤窗"
+            ..Default::default()
+        },
+        // ── 结束外部实例(强杀,D23)──
+        // 声明面新增,**引擎与泵零改动**:这颗钮是平台级能力(`bg-process::terminate` 编排 +
+        // `bg-win32::terminate` 引擎:单目标、身份令牌、永久拒杀名单、审计),三个单源位都在
+        // bg-app —— id 判据 `host_view::TERMINATE_ACTION`、摆位判据 `host_view::action_slot`
+        // (命中该 id → `SLOT_TERMINATE`,刻意不进通用工具条,免得变成"没外部实例也能点"的假钮)、
+        // 出场条件判据 `pump::apply_overview`(`status == "external"` ∧ pid 在场)。
+        // 出处:`docs/refactor/DECISIONS.md` §6 D23、`docs/refactor/TASKS-TERMINATE.md`。
+        // **openidea 该有这颗钮的三条判据**(逐条核对,不是"全都加";判据表与反例见
+        // `crates/bg-modules/tests/terminate_action.rs`):
+        // 1. `Quirks::EXTERNAL_INSTANCES` 已置位 ⇒ 这一页真会报 external 态,钮才有出场机会。
+        //    没置位却加声明 = 永远点不到的死钮(nanazip 正是反例:它刻意不置该位,理由写在
+        //    `crates/bg-modules/src/nanazip/spec.rs` 的 quirks 注里「置 true 等于声明一条
+        //    hanxi 没有的判据」)。
+        // 2. `process.exe = "openidea.exe"` ⇒ 圈外候选 pid 靠进程名枚举拿到
+        //    (`bg-process::guard::external_pids` 取 `exe.file_name()` 过 `pids_by_name`);
+        //    没声明 exe 就没有目标坐标。
+        // 3. `has_main_window: true` + `process.window_title_like = Some("OpenIDEA")` ⇒
+        //    优雅通道**有处可投**(引擎只对 `wpid == pid` 的自有窗投 WM_CLOSE),所以"先请它
+        //    自行退出、宽限耗尽才强杀"在 openidea 上是有据的承诺;同一条话术用在无窗的 frpc
+        //    上就成了假话(见 `crates/bg-modules/src/frpc/spec.rs` 那条的改写理由)。
+        // 判据档 = `SyncReceipt`(与 airsnip 同档,因为共用同一引擎):回执
+        // `TerminateReport{stage,ended,forced,skipped,survivors,failures}` 是可回读事实,
+        // 但 **`Ok` 不等于成功** —— `stage == AlreadyGone` 说的是"它本来就已经退了、百工没动它",
+        // `survivors` 非空说的是"没杀干净",两档各由 `host_view::terminate_receipt` 分述(中性档/
+        // 危险档),而"它现在还在不在"靠回执后重拉总览**再探一次**(本 id 已在
+        // `bootstrap::MUTATING_ACTIONS`,那条闸由 bg-app 的
+        // `mutating_actions_cover_every_sync_receipt_action` 扫全模块钉住)。
+        // 故下面任何一档都**不写"已杀掉/成功结束"**:那种措辞在 AlreadyGone 与 survivors
+        // 非空两种回执下都会变成谎话(档案 #32)。
+        ToolAction {
+            id: "terminate_external".into(),
+            label: "结束外部实例".into(),
+            proof_class: ProofClass::SyncReceipt,
+            // 真能服务才标 Wired:动词路由不看模块(`bootstrap::hosted_action` 有
+            // `terminate_flow` 分支),`capabilities` 会下发它,泵按 external+pid 出钮 ⇒ Wired。
+            // scope 不写 = Module:宾语是"正在跑的那个外部实例",与装了哪个版本无关。
+            served: ActionSupport::Wired,
+            title_for: vec![
+                (
+                    "external".into(),
+                    "结束你自己启动的 OpenIDEA 实例：先弹确认框逐字回显它的身份（进程名、完整路径、启动时间、PID），默认先请它自行退出、宽限耗尽才强杀。同名实例不止一个时确认框会列出其余 pid——本次只结束你选中的那一个，它的子孙只报告、不结束。命中永久拒杀名单的直接拒手并念出拒因，不给强行继续的机会。实际走到哪一档以回执为准。".into(),
+                ),
+                (
+                    "running".into(),
+                    "这是百工自己启动的 OpenIDEA 实例，请用「停止」；这颗钮只针对你自己启动的外部实例".into(),
+                ),
+                (
+                    "starting".into(),
+                    "百工自己的 OpenIDEA 实例正在启动；这颗钮只针对你自己启动的外部实例".into(),
+                ),
+                (
+                    "quitting".into(),
+                    "百工自己的实例正在收口，这颗钮只针对你自己启动的外部实例".into(),
+                ),
+                (
+                    "stopped".into(),
+                    "现在没检测到 OpenIDEA 的外部实例，没有可结束的目标（这颗钮本不该在场）——按「刷新」把状态读新".into(),
+                ),
+                (
+                    "absent".into(),
+                    "这一页报的是未安装，没探测到 OpenIDEA 实例在场；你自己启动的副本要先按「刷新」进状态表，才谈得上结束它".into(),
+                ),
+                (
+                    "unconfirmed".into(),
+                    "OpenIDEA 的场上状态没探明，先按「刷新」重新扫描——看不清有没有目标就不该动手".into(),
+                ),
+                (
+                    "failed".into(),
+                    "这是百工启动实例的失败态，不是你自己开的外部实例；先按「刷新」把状态读新".into(),
+                ),
+            ],
+            ..Default::default()
+        },
+    ],
     // **有**主窗口:service.go:409-412「OpenWindow 窗口唤起编排中枢:…external…插件回调
     // show+focus 外部主窗口;running 自有实例直接信使唤窗;stopped/failed…
     // (OpenIDEA 唯一启动语义即开窗)」;唤窗靠 CopyData 信使(process.messenger)+ 标题窗
@@ -153,6 +231,7 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // piik/service.go:848-850)。external 档那句「外部实例请在 OpenIDEA 内自行退出」
     // (openidea.ts:88-92)属**分态话术**,由方言层按 external 分档派生,不占本字段
     quit_advisory: String::new(),
+}
 });
 
 pub(crate) const ENTRY: CatalogEntry = CatalogEntry {

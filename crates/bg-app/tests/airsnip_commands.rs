@@ -1,0 +1,334 @@
+//! airsnip 命令钮(截图 / 贴图 / 打开设置面板)的接线测试(D25)。
+//!
+//! 分两层:
+//! - **离线层**(默认跑):装配根派发链 + 声明面判据。全程**零副作用**——
+//!   versions 根是临时空目录,`Tree::current_exe_dir()` 恒 None,流程在"未装"这一档就早退,
+//!   既不 EnumWindows 也不做进程名快照(早退点见 `bootstrap::win_command_flow`),
+//!   所以不会真起 airsnip、不会弹全屏框选、不会抢机主热键、不会开资源管理器
+//!   (任务书副作用红线 #32)。
+//! - **真机层**(`#[ignore]`):同一条 `dispatch → Guard::send_command` 链,以
+//!   `airsnip.settings` 窗出现为送达判据。**跑法**(需机主点头,先清掉在场实例):
+//!   `cargo test -p bg-app --test airsnip_commands -- --ignored --nocapture`
+//!
+//! 动词与命令 ID 一律从方言层的 `commands.table` 现读:本文件不写命令钮的字面量名单
+//! —— 名单会漂移(档案 #2/#27),而"哪些动词走消息窗"这本账只在方言层记一次。
+
+#![cfg(windows)]
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use bg_app::bootstrap;
+use bg_app::Core;
+use bg_artifact::spec::Spec;
+use bg_rpc::{Command, Event, HostedCommand, Router, Subscriber};
+
+/// 离线 Core:三根目录全在临时区;模块注册表用真表(判据要读真 spec)。
+fn offline_core(tag: &str) -> Arc<Core> {
+    let stem = std::env::temp_dir().join(format!("bgcmd_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stem);
+    Arc::new(Core {
+        runtime: tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+        router: Router::new(64).0,
+        registry: Arc::new(bg_modules::Registry::from_inventory()),
+        versions_root: stem.join("versions"),
+        data_root: stem.join("data"),
+        state_root: stem.join("state"),
+        guards: Arc::new(Mutex::new(Default::default())),
+        hosted_inflight: Mutex::new(Default::default()),
+        kill_tokens: Mutex::new(Default::default()),
+        radar_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    })
+}
+
+/// 非阻塞泵到该模块的下一条 `module:<id>` 回执(5s 上限:超时就是回路线断,不许挂死)。
+async fn recv_module(sub: &mut Subscriber, module: &str) -> serde_json::Value {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(Event::Reply { channel, json }) = sub.try_recv() {
+                if channel == format!("module:{module}") {
+                    return serde_json::from_str(&json).expect("回执必须是 JSON");
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("module:{module} 回执超时"))
+}
+
+/// 发一条方言动作并取回回执。
+async fn act(
+    core: &Arc<Core>,
+    sub: &mut Subscriber,
+    module: &str,
+    method: &str,
+) -> serde_json::Value {
+    bootstrap::dispatch(
+        core,
+        Command::Module {
+            module: module.into(),
+            method: method.into(),
+            args: serde_json::json!({}),
+        },
+    )
+    .await;
+    recv_module(sub, module).await
+}
+
+/// 方言层的命令表动词(数据键,不是写死的名单)。
+async fn dialect_verbs(core: &Arc<Core>, sub: &mut Subscriber) -> Vec<String> {
+    let v = act(core, sub, "airsnip", "commands.table").await;
+    let ids = v["ids"]
+        .as_object()
+        .unwrap_or_else(|| panic!("命令表读不出:{v}"));
+    ids.keys().cloned().collect()
+}
+
+/// **接线判据(任务书第 1 条)**:命令钮的回执不再来自方言层的边界拒语。
+/// 未安装这一档必须说"请先下载"、承认什么都没投递,且不许出现完成时。
+#[test]
+fn command_buttons_now_go_through_the_assembly_root() {
+    let core = offline_core("wire");
+    let mut sub = core.router.subscribe();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let verbs = dialect_verbs(&core, &mut sub).await;
+        assert!(!verbs.is_empty(), "方言层必须仍给出命令表");
+        for verb in verbs {
+            let v = act(&core, &mut sub, "airsnip", &verb).await;
+            let text = v["reason"]
+                .as_str()
+                .or_else(|| v["error"].as_str())
+                .or_else(|| v["message"].as_str())
+                .unwrap_or_else(|| panic!("{verb} 回执没有可上屏的句子:{v}"));
+            // ① 两条"没接线"话术都不许再出现:`还没有接上实现` = 装配根没接管,
+            //    `命令投递通道还没接上` = D25 之前那句边界回执。出现任一都说明钮还必败。
+            assert!(
+                !text.contains("还没有接上实现") && !text.contains("命令投递通道还没接上"),
+                "{verb} 仍拿边界回执:{text}"
+            );
+            // ② 空 versions 根 → 只能是"未装"这一档,且必须指名下一步
+            assert_eq!(v["state"], "absent", "{verb} 状态档不对:{v}");
+            assert!(text.contains("下载"), "{verb} 未装档必须指名下载:{text}");
+            // ③ 诚实位:什么都没投、场上事实没动
+            assert_eq!(v["ok"], serde_json::json!(false), "{verb}:{v}");
+            assert_eq!(v["posted"], serde_json::json!(false), "{verb}:{v}");
+            assert_eq!(v["state_changed"], serde_json::json!(false), "{verb}:{v}");
+            // ④ 完成时一律不许出现(任务书第 2 条)
+            for banned in ["已截图", "已贴图", "已确认送达", "成功"] {
+                assert!(!text.contains(banned), "{verb} 不许说「{banned}」:{text}");
+            }
+        }
+    });
+    let _ = std::fs::remove_dir_all(core.versions_root.parent().unwrap());
+}
+
+/// **渲染面与执行面同一个判据**(任务书第 3 条):能力位说"这颗钮能服务",装配根就必须
+/// 真接得住;能力位 Unwired 的动词,执行面必须仍落回方言层拒语。挡的是两种分叉:
+/// "为了出钮谎报 served"与"藏了钮但动词还能被调用"。
+#[test]
+fn served_bit_and_execution_agree_per_verb() {
+    let core = offline_core("served");
+    let mut sub = core.router.subscribe();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let spec: &Spec = bg_modules::airsnip::spec();
+        let cap = bg_app::host_view::capabilities(spec, &core.data_root);
+        let verbs = dialect_verbs(&core, &mut sub).await;
+        // ① 命令表里的每个动词:能力位 Wired(下发得到)+ 装配根接管(回执带 state 键)
+        for verb in verbs.clone() {
+            let row = cap["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["id"] == verb)
+                .unwrap_or_else(|| panic!("{verb} 未下发(能力位与接线不一致):{cap}"));
+            assert_eq!(
+                row["slot"], "toolbar",
+                "{verb} 应进工具条(摆位判据 = host_view::action_slot)"
+            );
+            assert!(bg_app::host_view::serviceable(spec, &verb), "{verb}");
+            // 可对账/不可对账在判据档上必须看得出来(与 bootstrap 的
+            // `proof_gate_follows_spec_not_dialect_table` 同一件事,从下发面再看一次)
+            let reconcilable = row["proof_class"] == "WindowAppears";
+            assert_eq!(
+                reconcilable,
+                row["phrase"] == "已投递(等待目标窗出现确认)",
+                "{verb} 判据档与话术不自洽:{row}"
+            );
+            let v = act(&core, &mut sub, "airsnip", &verb).await;
+            assert!(
+                v.get("state").is_some(),
+                "{verb} 没走装配根的命令流程(回执缺 state 位):{v}"
+            );
+        }
+        // ② 仍未接线的动词必须**继续**拿方言层拒语:接上三颗钮不等于把闸拆了
+        let stale = act(&core, &mut sub, "airsnip", "import_local").await;
+        assert!(
+            stale["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("还没有接上实现"),
+            "import_local 仍标 Unwired,执行面必须拒手:{stale}"
+        );
+        assert!(
+            !bg_app::host_view::serviceable(spec, "import_local"),
+            "import_local 的 served 位不许被顺手改成 Wired"
+        );
+        // ③ 名单没长出第三份:命令钮不进 MUTATING_ACTIONS(重拉由 state_changed 承载)
+        for verb in &verbs {
+            assert!(
+                !bootstrap::MUTATING_ACTIONS.contains(&verb.as_str()),
+                "{verb} 不该进 MUTATING_ACTIONS:它会改的只是实例状态,由回执的 state_changed 说"
+            );
+        }
+        // ④ 状态词表齐档:执行面可能产出的每一档都得有 spec 句子(否则只能拿兜底拒语上屏)
+        for verb in &verbs {
+            let a = spec.actions.iter().find(|x| x.id == *verb).unwrap();
+            for state in bootstrap::COMMAND_STATES {
+                assert!(
+                    a.title_for.iter().any(|(k, _)| k == state),
+                    "{verb} 缺 {state} 档话术:装配根会退回点名缺键的兜底句"
+                );
+            }
+        }
+    });
+    let _ = std::fs::remove_dir_all(core.versions_root.parent().unwrap());
+}
+
+// ────────────────────────── 真机层(默认不跑) ──────────────────────────
+
+/// 靶子 exe:与 `crates/bg-process/tests/airsnip_real.rs` 的 `SRC` 同一件
+/// (那份验引擎层闭环,这份验装配根链路;换机器时两处一起改)。
+const SRC: &str = r"E:\System\桌面\工具\hanxi\bin\hanxidata\versions\airsnip_0.14.0\airsnip.exe";
+const CLASS_HIDDEN: &str = "airsnip.hidden";
+const CLASS_SETTINGS: &str = "airsnip.settings";
+/// 落位目录的版本号:只为让 `Tree::installed_dirs` 认这个目录,不参与任何网络面。
+const FAKE_VERSION: &str = "9.9.9";
+
+/// 靶子目录的 RAII 收口(断言红时也要删,不在 %TEMP% 留 1.6MB 副本 — 坑见 airsnip_real)。
+struct TempRoot(PathBuf);
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// **真机端到端**:空跑一次「dispatch → 冷启动 airsnip → Guard 投 40003 → 复探
+/// `airsnip.settings` → 优雅停 → 进程零残留」,全程走装配根(与界面点同一条形制)。
+///
+/// 跑法:`cargo test -p bg-app --test airsnip_commands -- --ignored --nocapture`
+///
+/// 安全边界(逐条照 `airsnip_real.rs` 的实证口径):
+/// - 已有 airsnip 实例在场 → **直接跳过**:不与用户实例抢单实例交接、不代关用户的窗;
+/// - 只投**设置**这颗可对账的钮,不投截图(那会真弹全屏框选并抢 F1);
+/// - 副本落在临时目录、版本号伪装成 `9.9.9`,不碰机主的 `versions/airsnip` 账本;
+/// - 收口:关掉弹出来的设置面板 → `HostedCommand::Stop` 优雅停 → 断言零残留 → 删临时目录。
+#[ignore = "真起 airsnip 实例(冷启动 + 弹设置面板):cargo test -p bg-app --test airsnip_commands -- --ignored --nocapture"]
+#[test]
+fn settings_command_delivers_for_real_through_the_assembly_root() {
+    let src = PathBuf::from(SRC);
+    if !src.is_file() {
+        eprintln!("SKIP: airsnip 源件不在场({SRC})");
+        return;
+    }
+    if !bg_win32::window::windows_by_class(CLASS_HIDDEN, None).is_empty() {
+        eprintln!("SKIP: 已有 airsnip 实例在场 —— 自有链留待清场环境(绝不碰用户实例)");
+        return;
+    }
+    let stem = TempRoot(std::env::temp_dir().join(format!("bgcmd_real_{}", std::process::id())));
+    let dir = stem.0.join("versions").join("airsnip").join(FAKE_VERSION);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(&src, dir.join("airsnip.exe")).unwrap();
+
+    let core = Arc::new(Core {
+        runtime: tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+        router: Router::new(64).0,
+        registry: Arc::new(bg_modules::Registry::from_inventory()),
+        versions_root: stem.0.join("versions"),
+        data_root: stem.0.join("data"),
+        state_root: stem.0.join("state"),
+        guards: Arc::new(Mutex::new(Default::default())),
+        hosted_inflight: Mutex::new(Default::default()),
+        kill_tokens: Mutex::new(Default::default()),
+        radar_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    });
+    let mut sub = core.router.subscribe();
+    // 装配根的 dispatch 是 spawn 出去的(与 main 的派发循环同形),测试这边按订阅收回执
+    let send = |host: &Arc<Core>, cmd: Command| {
+        let inner = Arc::clone(host);
+        let handle = inner.runtime.handle().clone();
+        handle.spawn(async move {
+            bootstrap::dispatch(&inner, cmd).await;
+        });
+    };
+
+    core.runtime.block_on(async {
+        // 一次点击走完「拉起 + 打开设置面板」:回执必须自己说"这一趟启动过实例"
+        send(
+            &core,
+            Command::Module {
+                module: "airsnip".into(),
+                method: "settings".into(),
+                args: serde_json::json!({}),
+            },
+        );
+        let v = recv_module(&mut sub, "airsnip").await;
+        println!("REAL settings 回执:{v}");
+        let text = v["message"].as_str().unwrap_or_else(|| panic!("{v}"));
+        assert!(
+            v["state_changed"].as_bool() == Some(true),
+            "冷启动位没落地:{v}"
+        );
+        assert!(
+            v["confirmed"].as_bool() == Some(true),
+            "设置面板没等到(送达判据未回读):{text}"
+        );
+        assert!(text.contains(CLASS_SETTINGS), "回执要念得出判据窗:{text}");
+        assert!(!text.contains("成功"), "只报事实,不宣布成功:{text}");
+
+        // 收口 1:关掉弹出来的设置面板(关的是面板,不是实例)
+        for hwnd in bg_win32::window::windows_by_class(CLASS_SETTINGS, None) {
+            let _ = bg_win32::window::post_close(hwnd);
+        }
+        // 收口 2:优雅停自有实例(走 Hosted 通道,与界面那颗「停止」同一条路)
+        send(
+            &core,
+            Command::Hosted {
+                request_id: 9001,
+                module: "airsnip".into(),
+                call: HostedCommand::Stop,
+            },
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                if let Some(Event::HostedReply { reply, .. }) = sub.try_recv() {
+                    println!("REAL stop 回执:{}", reply.0);
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("停实例回执超时");
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    });
+
+    // 收口 3:残留判据取"在场口径"(与 airsnip_real 同一条:快照已逐个复核存活)
+    let residue = bg_win32::process::pids_by_name("airsnip.exe");
+    println!("REAL 残留名单={residue:?}");
+    assert!(residue.is_empty(), "airsnip 实例没退干净:{residue:?}");
+}

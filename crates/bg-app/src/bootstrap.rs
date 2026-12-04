@@ -74,7 +74,7 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) {
         } => {
             let reply = match HostedPermit::acquire(core, &module) {
                 Some(_permit) => dispatch_hosted(core, request_id, &module, &call).await,
-                None => Reply::err(format!("{module} 正在处理其他操作，请稍后重试")),
+                None => busy_note(module.as_str()),
             };
             // permit 已在 match 结束时释放；UI 收到回执即可立即刷新 Overview。
             core.router.emit(Event::HostedReply {
@@ -196,6 +196,13 @@ impl Drop for HostedPermit<'_> {
     }
 }
 
+/// 同模块互斥闸拒手的通用句(**单源**:此前 dispatch / set_active / uninstall 三处各抄
+/// 一遍同一句话,命令钮接上后是第四处 —— 收成一个函数,不再分叉)。
+/// 拒语必须说"稍后重试"而不是"失败":什么都没发生,重试就对了。
+fn busy_note(name: &str) -> Reply {
+    Reply::err(format!("{name} 正在处理其他操作，请稍后重试"))
+}
+
 /// 托管三件套:真引擎(bg-artifact Tree + fetch;进程走 Guard)。
 async fn dispatch_hosted(
     core: &Arc<Core>,
@@ -242,8 +249,28 @@ async fn dispatch_hosted(
 /// 会改变磁盘事实的引擎动作名单(回执后 pump 必须重拉总览,见 `pump` 的 `module:` 分支)。
 /// **单源在此**:路由表(`hosted_action` 的 match)与"要不要重拉"的判据共用一份名单,
 /// 分叉写两次一定漂移(新增会改事实的动作而不列这里 = 界面停在旧值)。
-/// TODO(与 `ToolAction::scope` 同一条债):这根轴(会不会改磁盘事实)也该进 spec 声明面,
-/// 现在留着是因为模块面还没铺开;新增动作时**必须同时**在这里登记。
+///
+/// # TODO(与 `ToolAction::scope` 同一条债,落点已定,本轮只欠搬)
+/// 这根轴(会不会改事实)属于**声明面**,该长成 `bg_artifact::spec::ToolAction` 上的一位:
+/// 建议 `pub mutates_facts: FactChange`(枚举 `Nothing | Ledger | Instance`,默认 `Nothing`,
+/// 带 `#[serde(default)]`,与 [`bg_artifact::spec::ToolAction::scope`] /
+/// [`bg_artifact::spec::ToolAction::served`] 同构 —— 那两位已经是"UI 与装配根共读一个键"的先例)。
+/// 搬运时要一起改的五个落点(逐个点名,免得下一轮重新找):
+/// 1. 本常量整体删除(它是第二份名单,不是判据源);
+/// 2. `bg-app::host_view::capabilities` 的 `actions[]` 加下发键 `mutates_facts`
+///    (与 `scope`/`slot`/`proof_class` 并列,判据仍单源在 spec);
+/// 3. `bg-app::pump::apply_event` 的 `module:` 分支:重拉判据改成
+///    "下发位为真 **或** 回执自带 `state_changed`"(`Ledger` 走静态位,
+///    `Instance` 那一档要看动态位:命令钮只有**真的冷启动了实例**才需要重拉,
+///    见 [`win_command_flow`] 的 `state_changed`;静态位与动态位是"可能改"与"这次改了"的
+///    关系,不是两份名单 —— 这也是本轮不给命令钮另立名单的理由);
+/// 4. 五份模块 spec 的动作表逐条补标(airsnip / flclash / frpc / openidea / nanazip,
+///    每条都要注 hanxi 出处,同 `scope` 那轮的规矩);
+/// 5. `crates/bg-app/tests/` 的接线测试把"声明面 ⇄ 重拉行为"钉成一条断言,防再分叉。
+///
+/// 本轮**没有**搬(改动面牵动 5 个模块 + UI 下发键),但**没有留下第三份名单**:
+/// 新增的三颗命令钮不进本常量,重拉由回执的 `state_changed` 承载。
+/// 新增**会改磁盘账本**的动作时仍**必须**在这里登记(在它搬进声明面之前,这是唯一入口)。
 pub const MUTATING_ACTIONS: &[&str] = &[
     "create_shortcut",
     "set_active",
@@ -350,7 +377,11 @@ async fn hosted_action(
                         "message": format!("落位目录不可判读，无法确认要结束的是哪个外部实例：{e}"),
                     })))
                 }
-                _ => None,
+                // 命令钮(截图/贴图/打开设置面板):落位根读不出来就不知道命令该投给谁,
+                // 话术与上面同源(点名"目录不可判读"),**不许**落回方言层拿"还没接上实现"
+                // 那一句 —— 那是"没接线"的事实,不是"目录读不出"的事实(档案 #2:两种事实
+                // 不许共用一句拒语,反过来也不许一句假原因盖住真原因)。
+                _ => command_read_refuse(core, spec, method, &e.to_string()).await,
             };
         }
     };
@@ -434,10 +465,7 @@ async fn hosted_action(
         }),
         "set_active" => {
             let Some(_permit) = HostedPermit::acquire(core, spec.id) else {
-                return Some(Reply::err(format!(
-                    "{} 正在处理其他操作，请稍后重试",
-                    spec.id
-                )));
+                return Some(busy_note(spec.name_cn));
             };
             // **不回落当前版本**(判据 = `ToolAction::scope`,见 `requires_version`)。
             Some(match version_or_refuse(spec, "set_active", args, tree) {
@@ -459,10 +487,7 @@ async fn hosted_action(
         }
         "uninstall" => {
             let Some(_permit) = HostedPermit::acquire(core, spec.id) else {
-                return Some(Reply::err(format!(
-                    "{} 正在处理其他操作，请稍后重试",
-                    spec.id
-                )));
+                return Some(busy_note(spec.name_cn));
             };
             // 同上:删目录是破坏性动作,没指名版本就没有执行资格。
             // UI 侧的卸载入口是版本行那颗钮(走 `HostedCommand::Uninstall{version}` +
@@ -476,7 +501,21 @@ async fn hosted_action(
                 }
             })
         }
-        _ => None,
+        // ── 消息窗命令钮(截图 / 贴图 / 打开设置面板;D25)──
+        // 上面的分支都是"引擎自己就能做完"的动词;走到这里的,去问方言层
+        // 「这条动词是不是你的 WM_COMMAND 命令」([`win_command_of`],判据 = messenger 档
+        // + 方言 `commands.table`,装配根零 id 名单)。认得 → [`win_command_flow`] 真投递;
+        // 不认得 → None,原样落方言层拒语。
+        // 为什么排在最后:同一动词两边都有实现时,引擎面优先(目录/账本类动作的判据
+        // 在装配根,不在方言),这条顺序与上面的能力位闸门合起来才是"点了会走到实现"。
+        _ => {
+            // `?` 而不是 `let...else { return None }`:两种写法都是"这条动词不归引擎管"
+            let cmd = win_command_of(core, spec, method).await?;
+            // 动词能走到这里 ⟹ `serviceable` 已过 ⟹ 它一定在动作表里;
+            // 取不到也只当"不归我管"拒手(动作表被并发改短是不可能路径),不 panic。
+            let action = spec.actions.iter().find(|a| a.id == method)?;
+            Some(win_command_flow(core, exe_dir, spec, action, cmd).await)
+        }
     }
 }
 
@@ -715,6 +754,378 @@ async fn terminate_flow(
         "message": text,
         "skipped_grace": matches!(mode, TerminateMode::Immediate),
     }))
+}
+
+/// 命令钮回执会按实例状态取 `ToolAction::title_for` 的话术;这一位是**流程能产出的状态集**
+/// (状态词表,不是动作 id 名单 —— 名单是本轮明令不许再立第三份的东西)。
+/// 词形与总览下发的 `status` 同源:判据 = [`instance_probe`] 的返回域 +
+/// `host_view::capabilities` 消费的状态键(`pump::apply_overview` 也读同一份词)。
+/// **`starting` 不在内**:`bg_process::Lifecycle` 没有"启动中"这一档(只有
+/// absent/stopped/running/external/unknown),在途拒绝走 [`busy_note`] 的通用句 ——
+/// 拿"启动中"去描述一次并发的卸载,是把话术表当成真的状态源(档案 #32 的镜像)。
+pub const COMMAND_STATES: &[&str] = &["absent", "stopped", "running", "external", "unconfirmed"];
+
+/// 投递之后等"可对账窗"出现的上限。
+/// 出处:`docs/refactor/UI-AIRSNIP.md:87`「投递 → `wait_for_class(proof, 3s)`;无判据动作如实标注」;
+/// hanxi 侧同类等待是 2s(`airsnip/instance/instance.go:32-38` 的 `settingsFocusWait`/`overlayWait`,
+/// 那边注释给了实证依据:热键到画面 124ms)。取任务书档 3s:冷启动后消息循环刚起、
+/// 面板首帧更慢,宁可多等一秒再对用户说"没出现"。
+const COMMAND_PROOF_WAIT_MS: u32 = 3000;
+
+/// 一条已接线的消息窗命令。**数据全在方言层,装配根零命令 id**:
+/// - `id` = WM_COMMAND 的 wparam(airsnip 40001/40002/40003,
+///   出处 hanxi `airsnip/commands_windows.go` + 上游 `src/app/mod.rs` 的 IDM_*);
+/// - `proof_window` = 方言给出的复探类名。**拿不拿去复探不由这里决定**,
+///   判据是 spec 的 `ToolAction::proof_class`(见 [`win_command_flow`]):
+///   方言层只知道"有没有这么个窗",能不能算送达是声明面的事。
+struct WinCommand {
+    id: u32,
+    proof_window: Option<String>,
+}
+
+/// 这条动词是不是本模块的"消息窗命令钮"?两条判据都是数据,没有 id 名单:
+/// 1. `spec.process.messenger == WinCommand` —— [`bg_artifact::spec::Messenger::WinCommand`]
+///    的头注就把这条轴指给方言:「airsnip/snipaste 类"模拟托盘菜单点击"协议,命令 ID 表在模块方言」;
+/// 2. 方言层的 `commands.table` 认得这个动词(键 = spec 动作 id,同一个词形两边共用,
+///    漂移由 `crates/bg-modules/src/airsnip/mod.rs` 的 `command_table_agrees_with_spec_actions` 钉住)。
+///
+/// 任一不过 → `None`:原样落 [`hosted_action`] 的路由表其余分支或方言层拒语
+/// (frpc/openidea/nanazip 三家没有 WinCommand 信使,一次 RPC 都不会多问)。
+async fn win_command_of(
+    core: &Arc<Core>,
+    spec: &'static bg_artifact::spec::Spec,
+    method: &str,
+) -> Option<WinCommand> {
+    if !matches!(
+        spec.process.messenger,
+        Some(bg_artifact::spec::Messenger::WinCommand)
+    ) {
+        return None;
+    }
+    let module = core.registry.get(spec.id)?;
+    let table = module
+        .rpc("commands.table", serde_json::Value::Null)
+        .await
+        .ok()?;
+    // 命令 ID 为 0 = 不是有效的 wparam(投 0 等于点了一个不存在的菜单项),宁可不接
+    let id = table
+        .get("ids")?
+        .get(method)?
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|v| *v != 0)?;
+    let proof_window = table
+        .get("proof_classes")
+        .and_then(|p| p.get(method))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .filter(|s| !s.is_empty());
+    Some(WinCommand { id, proof_window })
+}
+
+/// 落位目录**判读失败**时命令钮的拒语(其余动词返回 None = 不归引擎管)。
+/// 判据仍是 [`win_command_of`] 那两条数据(messenger 档 + 方言表),这里不挂 id 名单。
+async fn command_read_refuse(
+    core: &Arc<Core>,
+    spec: &'static bg_artifact::spec::Spec,
+    method: &str,
+    err: &str,
+) -> Option<Reply> {
+    win_command_of(core, spec, method).await.map(|_| {
+        Reply::err(format!(
+            "落位目录不可判读，无法确定命令要投给哪个实例：{err}"
+        ))
+    })
+}
+
+/// 取该状态在 spec 声明面的话术(**缺键不许回落到 `ToolAction::phrase_for`**):
+/// 那条回落会落到 `ProofClass::phrase()` 的「已投递(…)」—— 在"根本没投递"的分支上说
+/// 已投递,是把假话写进回执(档案 #32)。缺键就点名缺键:话是假不了,错也查得出来。
+pub fn command_state_line(action: &bg_artifact::spec::ToolAction, state: &str) -> String {
+    action
+        .title_for
+        .iter()
+        .find(|(k, _)| k == state)
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(|| {
+            tracing::warn!(
+                action = action.id.as_str(),
+                state,
+                "spec 未声明该档分态话术"
+            );
+            format!(
+                "百工没有执行「{}」：spec 未声明 {state} 状态下的话术",
+                action.label
+            )
+        })
+}
+
+/// [`command_receipt`] 的入参:投递这一步取到的**事实**,不带任何状态话术。
+struct DeliverFacts<'a> {
+    /// 方言给出且判据档认可要复探的窗类名;`None` = 这一档无外部事实(`Unprovable`)
+    proof: Option<&'a str>,
+    wait_ms: u32,
+    /// `Guard::send_command` 的返回:只证明消息**入队**,不证明上游做了
+    posted: bool,
+    /// 投递前该窗就已在场 → 它的在场不能归因于本次点击(归因闸)
+    present_before: bool,
+    confirmed: bool,
+    /// 确认送达后有没有真的把它置前(hanxi `instance.go:218-232` 的 posted/focused 两态)
+    brought: bool,
+}
+
+/// 投递结果 → 回执事实句 + 是否算"这一趟有了结论"(**纯函数**:不开窗、不碰进程,
+/// 五档字面由 `bootstrap` 的单测逐条钉住)。
+///
+/// 话术红线(`ProofClass` 头注 + `docs/refactor/UI-AIRSNIP.md:76`):
+/// - 无判据的动作只能落在「已投递(无法确认送达)」这一档,句子取自
+///   [`bg_artifact::spec::ProofClass::phrase`] 本身,不在这里另抄一份;
+/// - 判据未回读之前不许出现"已截图 / 已贴图 / 成功"这类完成时;
+/// - 回读到了也只说**看到的事实**(窗在场),不替上游宣布"截图已生成"。
+fn command_receipt(name: &str, f: &DeliverFacts<'_>) -> (String, bool) {
+    if !f.posted {
+        // 出处 hanxi `airsnip/service.go:426-430` 的 uipiAdvice(本仓改说百工自己的主语)
+        return (
+            format!(
+                "命令没有投出去:{name} 的消息窗不在场(实例已退出?),或百工与它的权限等级不同被系统拦截(UIPI 静默丢弃)。百工这边什么都没做。"
+            ),
+            false,
+        );
+    }
+    let Some(class) = f.proof else {
+        // Unprovable 档:话术逐字取判据档本身,不掺任何"上游照办了"的暗示
+        return (
+            format!(
+                "{}，百工没有可回读的外部事实来确认它真的做了(上游没反应时请用它自己的热键或托盘)",
+                bg_artifact::spec::ProofClass::Unprovable.phrase()
+            ),
+            true,
+        );
+    };
+    if f.confirmed {
+        let focus = if f.brought {
+            String::new()
+        } else {
+            // hanxi 原话口径:「posted 为真而 focused 为假是合法现状……如实分说,不包装成成功」
+            "；未能把它置前，请在任务栏查看".to_string()
+        };
+        return (
+            format!(
+                "已确认送达：{name} 的 {class} 窗口已出现（判据取外部事实，不是消息入队的返回值{focus}）"
+            ),
+            true,
+        );
+    }
+    if f.present_before {
+        return (
+            format!(
+                "{}（{class} 窗口在投递之前就在场，百工不拿它算作本次点击的证据）",
+                bg_artifact::spec::ProofClass::Unprovable.phrase()
+            ),
+            true,
+        );
+    }
+    (
+        format!(
+            "命令已入队，但 {}ms 内没有出现 {class} 窗口——无法确认送达（常见原因：实例以管理员运行而百工未提权、上游改版改掉了命令 ID，或窗口被立刻关掉）",
+            f.wait_ms
+        ),
+        false,
+    )
+}
+
+/// 这条动作**该不该复探窗、复探哪个类名**。判据单源 = spec 的 `proof_class`,
+/// **不是方言表里有没有类名**:airsnip 的 `commands.table` 同时给出 overlay/pin/settings
+/// 三个类名(hanxi `commands_windows.go:59-61` 的实证事实),但 shot/pin 声明为
+/// `Unprovable`(见 `airsnip/spec.rs` 两条裁决)→ 这里返回 None,执行侧一次 EnumWindows
+/// 都不做。反向也成立:声明 WindowAppears 而方言没给类名 → 没有事实可看,同样 None
+/// (回执退回"无法确认送达"档,而不是拿一个不存在的窗当证据)。
+fn proof_window_for(action: &bg_artifact::spec::ToolAction, cmd: &WinCommand) -> Option<String> {
+    (action.proof_class == bg_artifact::spec::ProofClass::WindowAppears)
+        .then(|| cmd.proof_window.clone())
+        .flatten()
+}
+
+/// 命令钮回执的**装配**(纯函数:状态话术 + 投递事实 → 上屏载荷)。
+/// 抽出来只为一件事:让"未运行 / 外部在场 / 已停止 / 判不了"这几档的字面**可以在不开窗、
+/// 不起进程的前提下被逐档钉住**(离线测试跑不到真投递,见
+/// `crates/bg-app/tests/airsnip_commands.rs` 头注的副作用红线)。
+/// - `facts = None` → 这一档**根本没投递**(未装 / 状态判不了):只发状态话术,
+///   `ok:false`(红档:点了没做事),且绝口不提"已投递";
+/// - `facts = Some(f)` → 投过了:状态话术 + [`command_receipt`] 的事实句,
+///   红绿由事实句自己说;
+/// - `state_changed` = 这一次真的冷启动过实例 → 泵按它重拉总览(判据见
+///   [`MUTATING_ACTIONS`] 的 TODO 第 3 条,它不进那份名单);
+/// - 载荷里的 `state` 是**这次点击看到的实例档(处置前)**,不是处置后:
+///   冷启动成功后它仍写 `stopped`,因为这句话回答的是"我在什么现场做的决定";
+///   处置后的事实归总览(由 `state_changed` 触发重拉),不让回执兼职当状态源(档案 #2)。
+fn command_payload(
+    name: &str,
+    action: &bg_artifact::spec::ToolAction,
+    state: &str,
+    started_now: bool,
+    facts: Option<&DeliverFacts<'_>>,
+) -> serde_json::Value {
+    let line = command_state_line(action, if started_now { "stopped" } else { state });
+    let Some(f) = facts else {
+        return serde_json::json!({
+            "ok": false,
+            "state": state,
+            "posted": false,
+            "confirmed": false,
+            "state_changed": false,
+            "reason": line,
+        });
+    };
+    let (fact, ok) = command_receipt(name, f);
+    let mut v = serde_json::json!({
+        "ok": ok,
+        "state": state,
+        "posted": f.posted,
+        "confirmed": f.confirmed,
+        "state_changed": started_now,
+    });
+    // 红档泵读 `reason`、绿档读 `message`(判据在 `pump::apply_event` 的 `module:` 分支),
+    // 同一个句子按自己的颜色走对应的键,不让泵去猜。
+    v[if ok { "message" } else { "reason" }] = serde_json::json!(format!("{line}\n{fact}"));
+    v
+}
+
+/// 「截图 / 贴图 / 打开设置面板」这类**消息窗命令钮**的执行面(D25 接线)。
+///
+/// 接线前的事实:装配根从没调用过 [`bg_process::Guard::send_command`],三颗钮只能拿到
+/// 方言层的边界回执 —— 而能力位写的是 Wired,于是"声明有钮、点了必败"。真机侧这条通道
+/// 早就验过(`crates/bg-process/tests/airsnip_real.rs` 的 `airsnip_owned_lifecycle`:
+/// spawn → hidden 消息窗 → 投 40003 → settings 窗出现 → 优雅停 → 零残留)。
+///
+/// 五种实例状态各有自己的回应,句子取自 spec 的 `ToolAction::title_for`([`COMMAND_STATES`]
+/// 是这里能产出的状态集,装配根不另写状态话术):
+/// - `absent` 未装 → 不投递,指名先下载(hanxi 断言口径 `airsnip/service_test.go:409`「必含『下载』」);
+/// - `stopped` 装了没跑 → **先冷启动再投递**,一次点击走完(hanxi `service.go:455-466`
+///   dispatch 的 stopped/failed 分支 → `ensureRunning` → command;钮面 stopped 档写的就是这句承诺);
+/// - `running` 自有实例 → 直投;
+/// - `external` 机主自己开的实例在场 → 同样投给"在场那个"(hanxi `instance/instance.go:186-198`
+///   `commandTarget()`:自有优先、否则取外部首个;`Messenger` 的头注同口径),但上下游主
+///   权限等级不同时消息会被 UIPI 静默丢,所以话术单列一档(hanxi 前端 banner 同形,
+///   `frontend/src/adapters/airsnip.ts:187-189`「可继续投去截图/贴图命令」+ 只唤不杀);
+/// - `unconfirmed` 判不了 → **什么都不投**。hanxi 在这一档会走"未运行"分支拉起实例,
+///   百工不拿拉起赌现场:状态说不清时先让机主刷新(与 `instance_probe` 把 Unknown 折进
+///   unconfirmed、不许谎报 absent 的同一条纪律)。
+///
+/// 送达判据在这里才真正生效:`proof_class == WindowAppears` 才复探窗,且加两道归因闸
+/// (投递前已在场就不算证据、置前失败另说一档);`Unprovable` 连窗都不去看,
+/// 回执停在「已投递(无法确认送达)」档 —— 截图/贴图因此永远不会出现"已截图/已贴图"。
+async fn win_command_flow(
+    core: &Arc<Core>,
+    exe_dir: Option<std::path::PathBuf>,
+    spec: &'static bg_artifact::spec::Spec,
+    action: &bg_artifact::spec::ToolAction,
+    cmd: WinCommand,
+) -> Reply {
+    let undelivered =
+        |state: &str| Reply::ok(&command_payload(spec.name_cn, action, state, false, None));
+    let Some(dir) = exe_dir else {
+        return undelivered("absent");
+    };
+    // 状态判据与总览/强杀**同一条链**(见 `instance_probe` 头注):界面徽标看到的档位
+    // 与这颗钮实际走的分支必须是同一个,否则"徽标说在跑、点击说没在跑"。
+    let (state, mut pid) = instance_probe(core, spec, Some(dir.clone())).await;
+    if state == "absent" || state == "unconfirmed" {
+        // 两档都不投递:未装没有目标,判不了不许拿拉起赌现场(逐条理由见本函数头注)
+        return undelivered(&state);
+    }
+    let mut started_now = false;
+    // 共享 Guard 表:自有实例的 pid 只在表里,投给"哪个实例"必须以它为准
+    let mut guard = core
+        .guards
+        .lock()
+        .unwrap()
+        .remove(spec.id)
+        .unwrap_or_else(|| {
+            bg_process::Guard::new(spec.id.into(), dir.clone(), spec.process.clone())
+        });
+    if state == "stopped" {
+        // 冷启动要独占(hanxi `s.holder.Enter()` 同形,`airsnip/service.go:437-441`):
+        // 并发点击在"全局单实例交接"下会多起一个自灭的进程,把表里的 own_pid 指到死 pid 上。
+        // 闸只罩**拉起**这一步(出块即释放):投递那一段最长要等 3s 消息窗 + 3s 复探窗,
+        // 把它也罩进去等于让一次点击冻结整个模块页(总览/刷新都会被挡)。
+        // running/external 两档本来就没什么可独占(纯投递幂等),不占闸 —— 否则页面
+        // 自动刷新就能把三颗钮挡在"正在处理其他操作"上。
+        let Some(_permit) = HostedPermit::acquire(core, spec.id) else {
+            core.guards.lock().unwrap().insert(spec.id.into(), guard);
+            return busy_note(spec.name_cn);
+        };
+        match guard.start().await {
+            Ok(p) => {
+                started_now = true;
+                pid = Some(p);
+            }
+            // 740(未提权拉起 requireAdministrator)的指引话术引擎已改写(`guard::map_spawn_error`)
+            Err(e) => {
+                core.guards.lock().unwrap().insert(spec.id.into(), guard);
+                return Reply::err(format!("{} 启动失败：{e}", spec.name_cn));
+            }
+        }
+    }
+    // 判据档分流(判据单源 = spec 的 `proof_class`,见 `proof_window_for` 头注):
+    // shot/pin 落 Unprovable → `proof` 恒 None,下面连一次 EnumWindows 都不会做
+    // (不为拿不准的窗白跑一趟,更不给自己造"看到了别人的窗"的借口)。
+    let proof = proof_window_for(action, &cmd);
+    let target = pid.unwrap_or(0); // 0 = 不限属主(bg_win32::window 的 pid=0 即"任一")
+    let cmd_id = cmd.id;
+    // 投递 + 复探都是 Win32 轮询(`send_command` 内部还要等消息窗在场,最多 3s),
+    // **不能占 dispatch 线程**:照 `observe_sizes` / `terminate_flow` 的 spawn_blocking 形制交出去。
+    // `proof` 与 `guard` 一起进去、一起回来:回执句子要念出复探的类名,不能在这一趟丢掉。
+    let delivered = tokio::task::spawn_blocking(move || {
+        let present_before = proof
+            .as_deref()
+            .is_some_and(|c| !bg_win32::window::windows_by_class(c, Some(target)).is_empty());
+        let posted = guard.send_command(cmd_id);
+        let mut confirmed = false;
+        let mut brought = false;
+        if posted && !present_before {
+            let found = proof
+                .as_deref()
+                .and_then(|c| bg_win32::window::wait_for_class(c, target, COMMAND_PROOF_WAIT_MS));
+            if found.is_some() {
+                confirmed = true;
+                // 置前只对"面板类"窗有意义(hanxi `ShowSettings` 的 focused 态);pid 判不了
+                // (0)时不去唤,免得白跑一趟 foreground 权
+                brought = target != 0 && bg_win32::window::focus_for_pid(target);
+            }
+        }
+        (guard, proof, posted, present_before, confirmed, brought)
+    })
+    .await;
+    let (guard, proof, posted, present_before, confirmed, brought) = match delivered {
+        Ok(v) => v,
+        Err(e) => {
+            // JoinError 只有两种来路:闭包 panic,或运行时收工(退出编排正在 kill_all_guards)。
+            // 这一趟 Guard 随任务一起散场、回不到借用表 —— 与 `with_guard` 把 Guard 跨 await
+            // 持在栈上被取消时是同一种暴露,不在这里另造一套回收通道(引擎层 `Guard` 的所有权
+            // 在装配根的表里,租约形状见 `HostedPermit` 的注)。回执因此**只说不知道**,
+            // 不假装"投递成功",也不假装"实例已死"。
+            tracing::warn!(%e, "命令投递任务崩散");
+            return Reply::err(format!(
+                "投递没有落地（执行线程被打断：{e}）。百工这边不知道它做没做成，请按「刷新」看现在的事实。"
+            ));
+        }
+    };
+    core.guards.lock().unwrap().insert(spec.id.into(), guard);
+    Reply::ok(&command_payload(
+        spec.name_cn,
+        action,
+        &state,
+        started_now,
+        Some(&DeliverFacts {
+            proof: proof.as_deref(),
+            wait_ms: COMMAND_PROOF_WAIT_MS,
+            posted,
+            present_before,
+            confirmed,
+            brought,
+        }),
+    ))
 }
 
 async fn hosted_overview(
@@ -1256,5 +1667,282 @@ mod tests {
         assert!(arg_version(&serde_json::json!({"version": 123})).is_none());
         assert!(arg_version(&serde_json::json!({"dir": "D:\\v\\0.14.0"})).is_none());
         assert!(arg_version(&serde_json::Value::Null).is_none());
+    }
+
+    /// **不可对账档的正面钉桩**(任务书 D25 第 2 条):截图/贴图走 `Unprovable`,
+    /// 回执只能是「已投递(无法确认送达)」那一档,永远不许出现完成时。
+    /// 测试名即判据名:`unprovable_receipt_never_claims_completion`。
+    #[test]
+    fn unprovable_receipt_never_claims_completion() {
+        let f = DeliverFacts {
+            proof: None, // Unprovable 档:装配根压根不去复探 overlay/pin
+            wait_ms: COMMAND_PROOF_WAIT_MS,
+            posted: true,
+            present_before: false,
+            confirmed: false,
+            brought: false,
+        };
+        let (text, ok) = command_receipt("AirSnip 截图", &f);
+        assert!(ok, "「已投递」就是这一档能说的全部事实,不必报红");
+        assert!(
+            text.starts_with(bg_artifact::spec::ProofClass::Unprovable.phrase()),
+            "句子必须取自判据档本身,不在这里另抄一份:{text}"
+        );
+        // 完成时一律不许出现(机主看到的回执条不能说"已截图/已贴图")
+        for banned in ["已截图", "已贴图", "已打开", "已确认", "成功"] {
+            assert!(!text.contains(banned), "无判据档不许说「{banned}」:{text}");
+        }
+    }
+
+    /// **可对账 / 不可对账的四种结局各说各的话**(判据 = spec 的 `proof_class`):
+    /// ① 窗出现 → 可确认;② 出现但没置前 → 仍算送达、另说一态(hanxi posted/focused 两态);
+    /// ③ 投递前窗就在场 → **不算本次点击的证据**;④ 等不到窗 → 红档说"无法确认"。
+    #[test]
+    fn window_proof_separates_confirmed_from_unattributable() {
+        let base = DeliverFacts {
+            proof: Some("airsnip.settings"),
+            wait_ms: COMMAND_PROOF_WAIT_MS,
+            posted: true,
+            present_before: false,
+            confirmed: true,
+            brought: true,
+        };
+        let (text, ok) = command_receipt("AirSnip 截图", &base);
+        assert!(
+            ok && text.contains("已确认送达") && text.contains("airsnip.settings"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("已成功") && !text.contains("已截图"),
+            "确认的是**窗在场**这个外部事实,不是替上游宣布动作完成:{text}"
+        );
+        assert!(
+            !text.contains("任务栏"),
+            "置前成功不许带上置前失败的附注:{text}"
+        );
+
+        // ② focused 为假是合法现状(hanxi instance.go:218-232 原注),要如实分说
+        let (t2, ok2) = command_receipt(
+            "AirSnip 截图",
+            &DeliverFacts {
+                brought: false,
+                ..base
+            },
+        );
+        assert!(ok2, "送达已确认,置前失败不是失败");
+        assert!(t2.contains("未能把它置前"), "{t2}");
+
+        // ③ 归因闸:窗本来就在 → 退回"无法确认",不许说已确认送达
+        let (t3, ok3) = command_receipt(
+            "AirSnip 截图",
+            &DeliverFacts {
+                present_before: true,
+                confirmed: false,
+                brought: false,
+                ..base
+            },
+        );
+        assert!(ok3, "已投递是真的,不必报红");
+        assert!(
+            t3.contains("无法确认送达") && t3.contains("投递之前"),
+            "窗在投递前就在场时必须说明不可归因:{t3}"
+        );
+        assert!(!t3.contains("已确认送达"), "{t3}");
+
+        // ④ 等不到窗:红档 + 点名判据窗,不许说"已打开"
+        let (t4, ok4) = command_receipt(
+            "AirSnip 截图",
+            &DeliverFacts {
+                confirmed: false,
+                brought: false,
+                ..base
+            },
+        );
+        assert!(!ok4, "可对账档等不到外部事实就不能算有结论");
+        assert!(
+            t4.contains("无法确认送达") && t4.contains("airsnip.settings"),
+            "{t4}"
+        );
+        assert!(!t4.contains("已打开") && !t4.contains("成功"), "{t4}");
+    }
+
+    /// 没投出去就说"没投出去":无判据档也不许出现「已投递」(hanxi uipiAdvice 同口径,
+    /// `airsnip/service.go:426-430`)。这一档最容易谎报 —— PostMessage 的返回值不可信。
+    #[test]
+    fn unposted_receipt_admits_nothing_was_sent() {
+        for proof in [None, Some("airsnip.settings")] {
+            let (text, ok) = command_receipt(
+                "AirSnip 截图",
+                &DeliverFacts {
+                    proof,
+                    wait_ms: COMMAND_PROOF_WAIT_MS,
+                    posted: false,
+                    present_before: false,
+                    confirmed: false,
+                    brought: false,
+                },
+            );
+            assert!(!ok, "消息没入队就是没做成");
+            assert!(!text.contains("已投递"), "没投出去不许说已投递:{text}");
+            assert!(
+                text.contains("UIPI") && text.contains("百工这边什么都没做"),
+                "{text}"
+            );
+        }
+    }
+
+    /// 状态话术缺档时的兜底**不许借用「已投递」**:未投递的分支说已投递是假话(档案 #32)。
+    /// 对照断言给出 `ToolAction::phrase_for` 的回落句,证明这条兜底不是多余的包装。
+    #[test]
+    fn missing_state_line_never_borrows_the_delivery_phrase() {
+        let a = bg_artifact::spec::ToolAction {
+            id: "probe-only".into(),
+            label: "探针动作".into(),
+            proof_class: bg_artifact::spec::ProofClass::Unprovable,
+            title_for: Vec::new(),
+            ..Default::default()
+        };
+        let line = command_state_line(&a, "absent");
+        assert!(!line.contains("已投递"), "{line}");
+        assert!(
+            line.contains("spec 未声明") && line.contains("探针动作"),
+            "{line}"
+        );
+        assert_eq!(a.phrase_for("absent"), "已投递(无法确认送达)");
+    }
+
+    /// **可对账与不可对账的分流判据 = spec 的 `proof_class`**,不是方言表里有没有类名:
+    /// airsnip 的 `commands.table` 同时列出 overlay/pin/settings 三个窗类
+    /// (hanxi `airsnip/commands_windows.go:59-61` 的事实台账),而 shot/pin 标了 Unprovable
+    /// → 执行侧**一个窗都不去看**;settings 标了 WindowAppears → 给出 settings 类名。
+    /// 测试名即判据名:`proof_gate_follows_spec_not_dialect_table`。
+    #[test]
+    fn proof_gate_follows_spec_not_dialect_table() {
+        let cmd = |window: Option<&str>| WinCommand {
+            id: 40003,
+            proof_window: window.map(str::to_string),
+        };
+        let win = bg_artifact::spec::ToolAction {
+            id: "w".into(),
+            label: "可对账".into(),
+            proof_class: bg_artifact::spec::ProofClass::WindowAppears,
+            ..Default::default()
+        };
+        let no = bg_artifact::spec::ToolAction {
+            proof_class: bg_artifact::spec::ProofClass::Unprovable,
+            ..win.clone()
+        };
+        // 声明可对账 + 方言有类名 → 复探
+        assert_eq!(
+            proof_window_for(&win, &cmd(Some("airsnip.settings"))).as_deref(),
+            Some("airsnip.settings")
+        );
+        // 声明不可对账 + 方言**有**类名 → 仍不复探(判据在声明面,不在事实表)
+        assert_eq!(proof_window_for(&no, &cmd(Some("airsnip.overlay"))), None);
+        // 声明可对账 + 方言没给类名 → 没有事实可看,退回无判据档(不拿不存在的窗当证据)
+        assert_eq!(proof_window_for(&win, &cmd(None)), None);
+        // 真实声明面的读数:airsnip 三颗钮的分流结果就是任务书要的那三档
+        let spec = bg_modules::airsnip::spec();
+        let table_cmd = |class: &str| WinCommand {
+            id: 40001,
+            proof_window: Some(class.to_string()),
+        };
+        for (verb, class) in [("shot", "airsnip.overlay"), ("pin", "airsnip.pin")] {
+            let a = spec.actions.iter().find(|x| x.id == verb).unwrap();
+            assert_eq!(
+                proof_window_for(a, &table_cmd(class)),
+                None,
+                "{verb} 不许复探:判据两头都站不住(见 spec.rs 的裁决注)"
+            );
+        }
+        let settings = spec.actions.iter().find(|x| x.id == "settings").unwrap();
+        assert_eq!(
+            proof_window_for(settings, &table_cmd("airsnip.settings")).as_deref(),
+            Some("airsnip.settings"),
+            "settings 是本轮唯一「可对账」的一颗"
+        );
+    }
+
+    /// **三态回执逐档钉死**(任务书验收点):未运行(absent)/ 已停止(stopped)/
+    /// 外部在场(external)/ 判不了(unconfirmed)各有自己的句子,且
+    /// - 没投递的两档只能报红、绝口不提"已投递";
+    /// - 投过的档把状态话术与事实句拼在一起,`state_changed` 只在真冷启动过的那一趟为真;
+    /// - 任何一档都不许出现"已截图 / 已贴图 / 成功"。
+    #[test]
+    fn every_command_state_has_its_own_honest_receipt() {
+        let spec = bg_modules::airsnip::spec();
+        let facts = DeliverFacts {
+            proof: None,
+            wait_ms: COMMAND_PROOF_WAIT_MS,
+            posted: true,
+            present_before: false,
+            confirmed: false,
+            brought: false,
+        };
+        for verb in ["shot", "pin", "settings"] {
+            let a = spec.actions.iter().find(|x| x.id == verb).unwrap();
+            for state in COMMAND_STATES {
+                let line = command_state_line(a, state);
+                assert!(
+                    !line.contains("已截图") && !line.contains("已贴图"),
+                    "{line}"
+                );
+                // 每档的状态话术都得是一句话,不能空着上屏
+                assert!(!line.trim().is_empty(), "{verb}/{state} 空话术");
+                // 未投递档的通用形状:红档、只发 reason、不改场上事实
+                let v = command_payload(spec.name_cn, a, state, false, None);
+                assert_eq!(
+                    v["ok"],
+                    serde_json::json!(false),
+                    "{verb}/{state} 没投递就不是成功"
+                );
+                assert_eq!(
+                    v["reason"],
+                    serde_json::json!(line),
+                    "{verb}/{state} 话术单源在 spec"
+                );
+                assert_eq!(
+                    v["state_changed"],
+                    serde_json::json!(false),
+                    "{verb}/{state}"
+                );
+                assert!(v.get("message").is_none(), "红档只发 reason,泵不必猜键");
+            }
+            // **投递只能发生在这三档**(absent/unconfirmed 两档流程根本走不到这里,
+            // 见 `win_command_flow` 的两处早退):回执 = 状态话术 + 事实句
+            for state in ["stopped", "running", "external"] {
+                let line = command_state_line(a, state);
+                let started = state == "stopped";
+                let d = command_payload(spec.name_cn, a, state, started, Some(&facts));
+                let text = d["message"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{verb}/{state}: {d}"));
+                assert!(text.contains(&line), "分态话术必须出现在回执里:{text}");
+                assert!(
+                    text.contains("无法确认送达"),
+                    "Unprovable 档的话术位:{text}"
+                );
+                assert!(!text.contains("已确认送达"), "{text}");
+                assert_eq!(
+                    d["state_changed"],
+                    serde_json::json!(started),
+                    "{verb}/{state}:只有真冷启动过实例才要重拉总览"
+                );
+            }
+            // 未装 / 判不了两档的正面要求:说不出"已投递",但要说清下一步
+            let absent = command_payload(spec.name_cn, a, "absent", false, None);
+            let msg = absent["reason"].as_str().unwrap();
+            assert!(
+                msg.contains("下载"),
+                "未装档必须指名下一步(hanxi service_test.go:409 口径):{msg}"
+            );
+            assert!(!msg.contains("已投递"), "没投递不许说已投递:{msg}");
+            let unc = command_payload(spec.name_cn, a, "unconfirmed", false, None);
+            let unc = unc["reason"].as_str().unwrap();
+            assert!(
+                unc.contains("没有投递") || unc.contains("无法确认"),
+                "判不了档要说什么都没做:{unc}"
+            );
+        }
     }
 }

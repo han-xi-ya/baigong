@@ -1,13 +1,15 @@
 //! frpc 的版本面:GitHub 通道 fatedier/frp;多实例 + 外部实例分档。
 
 use bg_artifact::spec::{
-    AssetRule, IdlePolicy, InstallChannel, InstalledProof, Layout, PortableZip, ProcessRule,
-    Quirks, QuitSignal, RadarPolicy, Residue, Source, SpawnFlags, Spec, UpdateRule,
+    ActionSupport, AssetRule, IdlePolicy, InstallChannel, InstalledProof, Layout, PortableZip,
+    ProcessRule, ProofClass, Quirks, QuitSignal, RadarPolicy, Residue, Source, SpawnFlags, Spec,
+    ToolAction, UpdateRule,
 };
 
 use crate::registry::CatalogEntry;
 
-pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| Spec {
+pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| {
+    Spec {
     id: "frpc",
     name_cn: "frp 联调",
     source: Source::Github {
@@ -64,11 +66,81 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // EXTERNAL_INSTANCES:frpc 常由用户自起,只唤不杀
     quirks: Quirks::EXTERNAL_INSTANCES,
     // ---- 以下为本轮能力声明(T-C),逐条注 hanxi 出处 ----
-    // 模块级**无自有命令**:hanxi frpc 的动作面全在项目级(StartProject service.go:402、
+    // 模块级**没有 hanxi 自有命令**:hanxi frpc 的动作面全在项目级(StartProject service.go:402、
     // StopProject :462、GetProjectLogs :497,前端 FrpcProjectsView.vue:321/:330 按项目调用),
-    // 模块层没有"一键 X"动词可声明 —— 空列表即"命令钮槽不渲染"(T-A 判据),
-    // 不是欠账:照 airsnip 那样硬凑一个模块级"启动"反而会绕过项目选择器。
-    actions: vec![],
+    // 模块层没有"一键 X"动词可声明 —— 动作表为空时"命令钮槽不渲染"(T-A 判据),
+    // 这不是欠账:照 airsnip 那样硬凑一个模块级"启动"反而会绕过项目选择器。
+    // 列表里今天唯一的这条**不是 hanxi 动词**,而是百工新增的引擎级入口「结束外部实例」
+    // (D23):它不属于"模块自有的动作面",而是"这个模块允不允许挂这颗钮"的声明,
+    // 所以加它不违反上面那条"不给 frpc 编模块级启动"的结论。
+    actions: vec![
+        // ── 结束外部实例(强杀,D23)──
+        // 与 airsnip 同一条平台级能力(`bg-process::terminate` 编排 + `bg-win32::terminate`
+        // 引擎:单目标、身份令牌、永久拒杀名单、审计),**引擎与泵零改动**:id 判据单源
+        // `bg_app::host_view::TERMINATE_ACTION`、摆位单源 `host_view::action_slot`
+        // (命中该 id → `SLOT_TERMINATE`)、出场条件单源 `pump::apply_overview`
+        // (`status == "external"` ∧ pid 在场)。出处 `docs/refactor/DECISIONS.md` §6 D23。
+        // **frpc 该有这颗钮的判据**:
+        // 1. `Quirks::EXTERNAL_INSTANCES` 已置位(本文件上方那条注:「frpc 常由用户自起,
+        //    只唤不杀」)⇒ 这一页会真出现 external 态,"只唤不杀"缺的那一半由这颗钮补上;
+        // 2. `process.exe = "frpc.exe"` ⇒ 圈外候选 pid 由进程名枚举拿到
+        //    (`bg-process::guard::external_pids` 取 `exe.file_name()`);
+        // 3. **无窗**(本文件实证:`spawn_flags = CREATE_NO_WINDOW | HIDE_WINDOW`、
+        //    `window_class`/`window_title_like` 皆 None、`has_main_window: false`)——
+        //    这条**不影响该不该有钮**(目标仍是"场上一个可定位的进程"),但**决定话术怎么写**:
+        //    引擎的优雅档只对 `wpid == pid` 的自有窗投 WM_CLOSE,投出 0 个窗时
+        //    `bg_win32::terminate::settle` 判 `ForceReason::NoWindow` →
+        //    `TerminateStage::ForcedNoWindow`(未消耗宽限)。所以对 frpc **绝不写**
+        //    "会先请它自行退出"这种做不到的承诺(airsnip/openidea 那句在 frpc 上是假话)。
+        // 判据档 = `SyncReceipt`(同一引擎,回执可回读),但 **`Ok` ≠ 成功**:成败看 `stage`
+        // 与 `survivors`,`AlreadyGone` 要说"它本来就已经退了",故各档都不写"已杀掉/成功结束"
+        // (档案 #32);"它现在还在不在"由回执后重拉总览再探一次确认(本 id 已在
+        // `bootstrap::MUTATING_ACTIONS`)。
+        ToolAction {
+            id: "terminate_external".into(),
+            label: "结束外部实例".into(),
+            proof_class: ProofClass::SyncReceipt,
+            // 真能服务:动词路由不看模块(`bootstrap::hosted_action` 的 `terminate_flow` 分支),
+            // `capabilities` 会下发它,泵按 external+pid 出钮 ⇒ Wired。
+            // scope 不写 = Module:结束的是"正在跑的那个实例",与装了哪个版本无关。
+            served: ActionSupport::Wired,
+            title_for: vec![
+                (
+                    "external".into(),
+                    "结束你自己启动的 frpc 进程：先弹确认框逐字回显它的身份（进程名、完整路径、启动时间、PID）。它是无窗口的命令行常驻进程，优雅退出信号没有窗口可投——所以默认档也是当场强杀、不消耗宽限，不会先请它自行退出。同名实例不止一个时确认框会列出其余 pid——本次只结束你选中的那一个，它的子孙只报告、不结束。命中永久拒杀名单的直接拒手并念出拒因，不给强行继续的机会。隧道会随它断开，实际走到哪一档以回执为准。".into(),
+                ),
+                (
+                    "running".into(),
+                    "这是百工自己启动的 frpc 实例，停它请走项目级的停止；这颗钮只针对你自己启动的外部实例".into(),
+                ),
+                (
+                    "starting".into(),
+                    "百工自己的 frpc 实例正在启动；这颗钮只针对你自己启动的外部实例".into(),
+                ),
+                (
+                    "quitting".into(),
+                    "百工自己的实例正在收口，这颗钮只针对你自己启动的外部实例".into(),
+                ),
+                (
+                    "stopped".into(),
+                    "现在没检测到 frpc 的外部实例，没有可结束的目标（这颗钮本不该在场）——按「刷新」把状态读新".into(),
+                ),
+                (
+                    "absent".into(),
+                    "这一页报的是未安装，没探测到 frpc 实例在场；你自己起的副本要先按「刷新」进状态表，才谈得上结束它".into(),
+                ),
+                (
+                    "unconfirmed".into(),
+                    "frpc 的场上状态没探明，先按「刷新」重新扫描——看不清有没有目标就不该动手".into(),
+                ),
+                (
+                    "failed".into(),
+                    "这是百工启动实例的失败态，不是你自己开的外部实例；先按「刷新」把状态读新".into(),
+                ),
+            ],
+            ..Default::default()
+        },
+    ],
     // 无窗口可唤:启动子进程时 CREATE_NO_WINDOW + HideWindow 明确不给控制台窗
     // (frpc/instance/child_windows.go:11「CREATE_NO_WINDOW 不为子进程分配新控制台窗口;
     // HideWindow 让窗口保持隐藏」、:13 常量、:17-19 赋值),process 里 window_class/
@@ -132,6 +204,7 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // (piik/service.go:848-850「优雅停 = 当场断播」),frpc 侧零话术串可依。
     // 按纪律不编文案 ⇒ 留空;若机主要求提示,先由方言侧定稿话术再回填本字段
     quit_advisory: String::new(),
+}
 });
 
 pub(crate) const ENTRY: CatalogEntry = CatalogEntry {

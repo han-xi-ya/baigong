@@ -109,24 +109,45 @@ pub fn dialect() -> i32 {
         println!("gate(dialect): 跳过(bg-modules/src 不存在)");
         return 0;
     };
+    // 预算闸的约束对象是**真参与编译的方言**。未注册的目录(暂停中的半成品,如 nanazip)
+    // 既不该让闸长期红并掩盖真问题,也不该被静默放过让债务消失 ——
+    // 所以拆两档:注册中且超预算 = 违规(硬失败);未注册且超预算 = 显式警告,
+    // 并点名"接线前必须收口"。判据来自 lib.rs 的 `pub mod <name>;`(编译真相)。
+    let lib = fs::read_to_string(modules.join("lib.rs")).unwrap_or_default();
     let mut over = 0usize;
+    let mut deferred = Vec::new();
     for e in rd.flatten() {
         let d = e.path();
         if !d.is_dir() {
             continue;
         }
+        let name = d
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let registered = lib.contains(&format!("pub mod {name};"));
         let modrs = d.join("mod.rs");
         if let Ok(text) = fs::read_to_string(&modrs) {
             let n = text.lines().count();
             if n > DIALECT_CAP {
                 let rel = modrs.strip_prefix(&root).unwrap_or(&modrs);
-                println!(
-                    "DIALECT OVER BUDGET: {}/mod.rs = {n} 行 (> {DIALECT_CAP})",
-                    rel.parent().unwrap_or(rel).display()
-                );
-                over += 1;
+                if registered {
+                    println!(
+                        "DIALECT OVER BUDGET: {}/mod.rs = {n} 行 (> {DIALECT_CAP})",
+                        rel.parent().unwrap_or(rel).display()
+                    );
+                    over += 1;
+                } else {
+                    deferred.push(format!("{} = {n} 行", rel.display()));
+                }
             }
         }
+    }
+    if !deferred.is_empty() {
+        println!(
+            "gate(dialect): 未注册目录超预算,不计违规但**接线前必须收口**:{}",
+            deferred.join("; ")
+        );
     }
     verdict("dialect", over, &format!("≤{DIALECT_CAP} 行"))
 }
