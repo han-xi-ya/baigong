@@ -33,9 +33,9 @@
 | JSON 存储 | `bg-kernel/src/jsonstore.rs` | 有临时文件与 rename、有读旧写新辅助函数 | 核验 Windows 覆盖、并发写、失败恢复；不是完整迁移向导 |
 | 日志 | `bg-kernel/src/logging.rs` | tracing 初始化，release 单文件追加 | 缺旧仓强制脱敏、按日轮转与保留期等价面 |
 | Win32 | `bg-win32/src/` | JobObject、进程、窗口、DPAPI、单实例、托盘等已有实现 | 每个业务入口仍需证明实际接线；不因文件存在认定全覆盖 |
-| 下载 | `bg-artifact/src/fetch.rs` | GitHub / 通用站点源、缓存、镜像和摘要路径已有代码 | `Channels/None` 当前返回未接线；站点源不等于已支持 Everything 专用页 |
+| 下载 | `bg-artifact/src/fetch.rs` | GitHub / 通用站点源、缓存、镜像和摘要路径已有代码 | `Channels/None` 当前返回未接线；站点源不等于已支持 Everything 专用页；**无用户强制取消**：只有 `timeout_connect` + `timeout_read` 空闲档（fetch.rs:551,564-565），一旦开跑只能到完成或超时；UI 侧也没有取消钮（`version-table.slint`/`hosted-console.slint` 内 `cancel/取消` 零命中）。仓内现有两处 cancel 语义都**不是**下载取消：强杀确认框的"取消 = 身份票作废"（`bootstrap.rs:646-650`）、MSIX 包通道 lease（`packagecache.rs:299-311`，形状可抄）。见 D33 / T02 |
 | 资产形态 | `bg-artifact/src/spec.rs`、`tree.rs`、`unpack.rs` | Spec 有多种枚举；Tree 主安装路径目前只接 ZIP | 裸 EXE、7z、MSI 管理提取、MSIX 部署、NSIS、RAR 按批准模块补齐 |
-| 安装事务 | `bg-artifact/src/tree.rs`、`journal.rs` | staging、落位、meta、恢复已有基础 | 并发 journal、提交中断、路径来源和卸载运行中版本需专门验收 |
+| 安装事务 | `bg-artifact/src/tree.rs`、`journal.rs` | staging、落位、meta、恢复已有基础 | 并发 journal、提交中断、路径来源和卸载运行中版本需专门验收；**"哪一步之后不可取消"尚未定义**（T02 表里已列"取消生效点和不可取消段"，但下载/解包段没有检查点，见 D33） |
 | 进程守卫 | `bg-process/src/guard.rs` | 自有/外部分档、Job、探活、WM_COMMAND、退出宽限 | 参数/env、stdin/日志、不同信使、接力进程、退出政策尚不可一概宣称支持 |
 | 信使编解码 | `bg-process/src/msghost.rs` | 两个函数仍为 `todo!("波0")` | T04；不得从 UI 暴露会 panic 的协议入口 |
 | RPC | `bg-rpc/src/{envelope,router,flow}.rs` | 命令、事件、广播、有限环形缓冲已有 | 关联 ID、过期回执、广播落后与可靠终态需明确契约 |

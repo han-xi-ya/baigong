@@ -91,6 +91,7 @@
 | N7 | （可选，B 方案）全局标签条：可关、上限 10、中键关闭、重启恢复 | `main.slint`、`pump.rs`、`state.slint` | 见决策点 D13/D14/D16 拍板后才排期 | 大 | N2 |
 | N8 | **两层导航（分组）**：侧栏单层平铺 → 六组折叠式两层（方案 A，见 §八） | `bg-modules/registry.rs`(GROUP_META 单源)、`navrail.slint`、`pump.rs`(8 个 nav 读写点 + 选中态改 id)、`state.slint`、`settings.rs`、`ui_navigation.rs` | 50 模块时一屏见底；折叠状态重启仍在；组内已装/在跑置顶；hidden 不进计数只由 Ctrl+K 穿透 | 中（0.5–1 人日；B 双栏另计 1.5–2 人日） | 无 |
 | N9 | **模块真图标**：首页卡片与组内行按模块显示厂商真图标，取材直接来自 hanxi 仓（见 §九） | `ui/ui_lib/slint/assets/apps/`(入库 PNG)、`ui_lib/src/lib.rs`(id→Image 表)、`module-card.slint`、`navrail.slint`、`pump.rs`(卡片/nav 注入)、`bg-modules/registry.rs`(icon 字段或 id 直用) | 认脸可用；缺图回落 generic 矢量**不伪造**；三家 `rt:` 厂商图标**不入库**；懒激活零触发 | 小（0.3–0.5 人日）；`rt:` 提取轨另计 1–2 人日 | 无（与 N8 同期最省） |
+| N10 | **悬停文字说明**：鼠标停在 nav 行上，浮出该模块一句话说明（见 §十） | `bg-modules/registry.rs`(`description` 字段)、四份 `spec.rs` 文案、`navrail.slint`(RailRow has-hover)、`state.slint`(`NavTip` global)、`main.slint`(顶层 `PopupWindow`)、`pump.rs`(文案注入 + 计时) | 悬停 300–500ms 出浮层、离开即收；**不抢焦点、不进 Tab 序**；不干扰 Ctrl+K/Esc；深浅两档各出图取证 | 小（0.5 人日） | 无（与 N8/N9 同期只动一次 RailRow） |
 
 ## 五、需要你拍板的决策点
 
@@ -229,3 +230,49 @@ category 不认识 → other 兜底组：只出现在二级列表，不占六个
 | N9 主体 | 从 hanxi 取 29 张（按百工范围筛掉 snipaste 等已砍项）→ 归一尺寸/透明检查 → 内嵌表 → `ModuleCard`/`NavItem` 加 `icon` 字段 → 卡片与组内行渲染 → 缺图回落 generic | **0.3–0.5 人日** |
 | N9-rt | `rt:` 三家运行期提取轨（PE 解析 + 内存缓存 + 门语义 + 回落） | **1–2 人日**，且属许可敏感面，动工前单独报一次口径 |
 | 状态 | **未开工**（机主本轮只要求记账）。与 N8 同期做最省：两层导航的组内行本来就要重排，图标位一起加，避免两次动 `NavItem` 契约 |
+
+## 十、悬停文字说明（N10）：只记账，未开工（2026-12-04）
+
+> 触发：机主「鼠标悬浮在某个菜单上的时候，要出现文字提示，好让别人知道这个模块是干嘛的。记账」。
+> 与 §八（装得下）、§九（认得出）凑成第三半：**说得清**。
+
+### 10.1 关键事实：这条在 hanxi 是 DOM 白送的，百工白拿不到
+
+| 侧 | 实现 | 证据 |
+|---|---|---|
+| hanxi | 原生 HTML `title` 属性 + 运行期模板串，WebView2/浏览器自带 OS tooltip | `AppNavRail.vue:158` `` :title="`${g.title}（${g.count} 个模块${g.hasRunning ? '，有模块运行中' : ''}）`" ``；`AppSidebar.vue:309` `` :title="`${s.title} · ${s.desc}`" ``；`AppNavRail.vue:208` `:title="n.title"` |
+| 百工 | **Slint 1.19 的 `Tooltip.text` 只吃 `@markdown("字面量")`，运行期拼的句子进不去**（已实测，报 "Expected string literal"）→ Tooltip 方案作废 | `navrail.slint:9-10`（文件头）与 `:65`（RailRow 注释）；`builtin_elements.rs:3682-3686` |
+
+作废后当时的替代是把整句挂 `accessible-description`（`navrail.slint:66-71`）—— **屏读能读到，鼠标悬停仍然什么都没有**。机主要补的正是视觉这一半，不是重复劳动。
+
+### 10.2 实现形状（四件，全有现成先例，不需要新造机制）
+
+| # | 件 | 现成先例 |
+|---|---|---|
+| 1 | `NavTip` global：`show / x / y / text` | `state.slint` 已有 `HostedState`/`SettingsState` 两档页面态（U1 偿债的落点） |
+| 2 | RailRow 的悬停位：`ta.has-hover` 已在用（选中/hover 底色就靠它，`navrail.slint:78`） | 现成，加一个回调/属性即可 |
+| 3 | 300–500ms 延时计时器：**drop 即停**的 RAII 定时器 `pump::OnceTimer` 已存在 | `pump.rs` OnceTimer（KeepAlive 教训的封装） |
+| 4 | 浮层容器：顶层 `PopupWindow`（不抢焦点、不阻塞） | 搜索面板与确认框都是 `PopupWindow`（`main.slint:150+`） |
+
+### 10.3 数据面缺口（实测）
+
+`CatalogEntry` 现有字段 = `id / name_cn / kind / wave / aliases / hidden / category`（`registry.rs:16-27`），**没有 description**。
+hanxi 侧有现成取材源：`internal/extapi/module.go:72` `ModuleInfo.Description` 与 `catalog.go:215`（注释写明「展示描述（与 ModuleInfo.Description 同源，模块中心卡片/搜索消费）」）→ 逐模块取一行文案即可，不新写口径。
+落地：`CatalogEntry` 加 `description: &'static str`，四份已注册 spec 各补一条；其余随模块接入逐条补（每模块 +1 行，与 `spec.rs` 同文件，不新增仪式）。
+
+### 10.4 判据与红线（动工时逐条钉，别只写"能显示"）
+
+1. **不抢焦点、不进 Tab 序**：浮层是纯呈现，`FocusScope` 不参与；现有 Tab 链（工作台 → 行 → 设置）不得多出一站。
+2. **不得干扰 `main.slint` rootkeys 的 Ctrl+K / Esc**：Esc 现在关弹层面板，浮层若吃键就把「Esc 回工作台」顶掉 —— 与 §三 N3「失活页四斩」同族坑。
+3. 悬停即收 + 计时器随行走 drop 即停：不得留常驻空转定时器（hanxi「切后台绝不空转」铁律的同一判据，见 §三表）。
+4. 文案单源：`description` 只在 `CatalogEntry` 一份，UI 侧不得再写第二份（档案 #2）。
+5. 配色走 Theme token（`surface_2`/`border_strong`/`text_1` 一档），深浅两档各出图；**取证必须按 #25 纪律临时改 `min-*` 再还原**，否则出图尺寸是假的。
+6. 首页卡片副标题可复用同一条 `description`（`module-card.slint` 现在卡片上显示的是 `category` 文本 :107）—— 一处数据两处消费，不做两份文案。
+
+### 10.5 工期与状态
+
+| 项 | 量 |
+|---|---|
+| N10 主体（字段 + 4 条文案 + NavTip + RailRow hover + PopupWindow + 计时器 + 闸与出图） | **0.5 人日** |
+| 其余模块文案 | 随模块接入逐条补，每模块 +1 行（不单独排期） |
+| 状态 | **未开工**（机主本轮只要求记账）。与 N8/N9 同期做最省：三者都落在 `RailRow`/`NavItem` 这一处，分开做要动三次同一契约 |
