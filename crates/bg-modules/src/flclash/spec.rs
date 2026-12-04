@@ -7,12 +7,14 @@
 //! 上游版本号在**资产名**里而不在 tag 语义里:tag 带 v(`v0.8.96`)、资产名不带
 //! (`FlClash-0.8.96-windows-amd64.zip`),两者去 v 后全等是收录闸门
 //! (hanxi `version/remote.go:49,51-52,175-184`)。百工引擎 `fetch::parse_releases_body`
-//! 取 `tag.trim_start_matches('v')` 为版本(bg-artifact/src/fetch.rs:210),
+//! 取 `tag.trim_start_matches('v')` 为归一化版本(原 tag 并存于 `Release::tag`;
+//! 行号会随扩字段漂移,此处按符号引用),
 //! `AssetRule::pick` 再要求该版本出现在资产名里 —— 组合即"tag 去 v == 资产版本"的
 //! 包含向表达;全等向的锚点判据现有 Spec 表达不了,见下方 TODO。
 
 use bg_artifact::spec::{
-    AssetRule, InstallChannel, Layout, PortableZip, ProcessRule, Quirks, RadarPolicy, Source, Spec, ToolAction,
+    AssetRule, IdlePolicy, InstallChannel, InstalledProof, Layout, PortableZip, ProcessRule,
+    ProofClass, Quirks, QuitSignal, RadarPolicy, ReadyProbe, Residue, Source, Spec, ToolAction,
     UpdateRule,
 };
 
@@ -30,7 +32,9 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     },
     // 唯一纳管形态(hanxi version/remote.go:46-49 的锚定正则
     // `^flclash-([0-9]+(?:\.[0-9]+)+)-windows-amd64\.zip$`,glob 化表达)。
-    // TODO(SpecCapabilities): 现有 AssetRule 表达不了 hanxi remote.go:49,51-52,175-184 的
+    // TODO(引擎子任务,已转主会话排队;SpecCapabilities 回执:AssetRule 增字段会破全仓
+    // 字面量,且 pick 属引擎执行面,须 fetch+pick 同步改,不归 T-C):
+    // 现有 AssetRule 表达不了 hanxi remote.go:49,51-52,175-184 的
     //   完整判据 —— ①版本段必须是从资产名捕获组切出的 2~4 段**纯数字**(plainVersionRe 规整),
     //   ②与 tag 去 v 后**全等**而非包含。glob `flclash-*-windows-amd64.zip` + pick 的
     //   contains(version) 会放行边界噪声名(如 `FlClash-0.8.96beta-windows-amd64.zip`)。
@@ -46,9 +50,20 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         // 导入兜底形态 `flclash_imported-<tag>`(manager.go:372)同前缀,一并被过滤器收纳。
         tree_prefix: "flclash_".into(),
         // 锚点 exe 必须在版本目录**根部**:hanxi checkLayout 直接 stat staging/FlClash.exe,
-        // 遇包装目录即判无效丢弃 staging(manager.go:23,301-313)——不配 fallback 剥层。
+        // 从不回看子目录,不符即判安装无效丢弃 staging(manager.go:23,304-313 原文注释 :306)。
         anchor: "FlClash.exe".into(),
+        // fallback 恒 None:本位由 anchor_at_root=true 压制(spec.rs Layout::anchor_at_root
+        // 注原文「填了也不生效,免得既禁剥壳又留后门」),留 None 只为读 spec 时少一个歧义。
         fallback: None,
+        // **必居根位显式化**(契约轮新增位,flclash 即该位的实证出处,字段注释逐字引
+        // manager.go:304-313):true = locate_anchor 只 stat 根一次,命中即用,不命中直接
+        // 拒装——单层包装收割与 fallback 一并禁用。以前靠 fallback:None 隐式表达不够硬
+        // (locate_anchor 的单层扫描曾是无条件先跑),包装目录里的合法 exe 也会被丢
+        // ——上游 zip 本即平铺布局,由锚点自检兜底(报告 §2)。
+        anchor_at_root: true,
+        // 必含件不加:hanxi checkLayout 只 stat 根部 FlClash.exe(manager.go:301-313),
+        // 对 flutter_windows.dll/data/ 零拒装判据(实测平铺布局由锚点自检兜底,报告 §2)
+        required: Vec::new(),
     },
     process: ProcessRule {
         // exe 名 = 进程名唯一稳定标识(hanxi instance/probe_windows.go:14、manager.go:23)
@@ -72,14 +87,62 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         messenger: None,
         // 数据不改道:配置与上游完全共享,见 Spec::config_dir 注释(hanxi service.go:33-42)
         data_relocate: None,
+        // 优雅停通道 = 家族基准"按自有 PID 全窗投 WM_CLOSE"(hanxi instance.go:95、
+        // 160-179 QuitHook 投递 + 2s 宽限 + Job 强杀兜底;postCloseByPID 的 `wpid==pid`
+        // 归属判断 = close_windows.go:23-30,TROUBLESHOOTING.md:1932 #127 正确写法)。
+        // 引擎执行面 bg-process::Guard::stop 的无类名档 graceful_close_by_pid 与此同语义,
+        // WindowClose 本位不填也是默认,写死只为可读。
+        quit_signal: QuitSignal::WindowClose,
+        // 宽限恒 None = 引擎默认 2s(bg_process::guard::GRACEFUL_QUIT_MS,其档位出处正是
+        // flclash instance.go:29)——基准源本人留 None 最诚实,方言侧禁止再造第二个常数。
+        grace_ms: None,
+        // 其余三位留默认:env 空=flclash 包内 Env 零命中(grep 实测;全仓注入实证在
+        // piik/recordly/ddnsgo/dbx,见 spec.rs::ProcessRule::env)、
+        // grace_ms 见上、spawn_flags 空=不设窗口旗(hanxi 原话
+        // `flclash/instance/instance.go:122`「刻意不设置 HideWindow 等窗口干预:FlClash 是
+        // GUI 子系统程序,既不产生…」与 `instance/messenger.go:28` 同文;
+        // CREATE_NO_WINDOW 是 piik/frpc 的 CLI 子进程面)。
+        // **就绪面有,且是单因子**:hanxi `flclash/service.go:434` 调 `engine.WaitReady(readyTimeout)`
+        // (常量 `:30` 20s,超时话术 `:439`),而 `instance/instance.go:206-208` 的原注
+        // 「WaitReady 阻塞等待 FlClash 实例就绪(**进程出现**),超时返回 false」——
+        // 判据只有进程因子,**没有端口因子**(FlClash 监听 7890 但 hanxi 从不拨测它)。
+        // 故 require_port 显式 false(= 放弃双因子,理由即这条实证),轮询取内核基准
+        // 150ms(`packages/go/supervisor/engine.go:19-20`「readyPollInterval…蓝本 ddnsgo/ocr
+        // 同值 150ms」,:423 消费)。拨测超时 400ms 在本档不参与判据(require_port=false)。
+        // 对照:airsnip 同为进程单因子但上限 15s(service.go:29),openidea 是**互斥体**
+        // 因子(instance.go:198)故现形状表达不了、留 None 并在 spec.rs 记缺口。
+        ready_probe: Some(ReadyProbe {
+            process_name: "FlClash.exe".into(),
+            require_port: false,
+            poll_ms: 150,
+            timeout_ms: 20_000,
+            dial_ms: 400,
+        }),
+        // **detached_ok = true**(纠正:本文件早期稿写 false 并称"hanxi『随 Hanxi 退出』
+        // 开关在 flclash 无同款设置",与源码不符)——完整开关链在案:
+        // `flclash/service.go:431` `Start(instance.StartOptions{… Detached: !s.store.GetFollowOnExit()})`、
+        // `:489` 仅开关为真才联动退出、`:521-528 GetFollowOnExit`「返回"随 Hanxi 退出一起关闭"
+        // 开关值(默认 false)」+ `:531-538 SetFollowOnExit`(下次启动生效)、
+        // `store.go:22` 的 JSON 键 followOnExit(指针型,缺省即 false);
+        // 执行侧 `instance/instance.go:50-51`「Detached 独立运行:解除 JobObject 退出联动
+        // (Hanxi 关闭完全不影响工具)」→ `:128` `DetachFromJob: opts.Detached` +
+        // 原注「"不随 Hanxi 关闭"开关 → SetAllowKillOnClose(false)」。
+        // 前端话术同族(`flclash.ts:133-134`「已开启:Hanxi 退出时一并关闭该工具」/
+        // 「已关闭:Hanxi 退出不影响该工具,继续独立运行(下次启动生效)」)。
+        // 填 false 等于把这条机主可见的产品事实抹掉,并让百工的 Job 变体
+        // (TASKS-PIIK.md §2 #11)在此模块永无授权。airsnip/openidea 同形,frpc 是唯一无此道的一家。
+        detached_ok: true,
+        ..Default::default()
     },
     update: UpdateRule {
         // stable-only:远程取列表第一个 !IsPre 条目为最新稳定版,预发布通道不点亮信号
         // (hanxi version/check_update.go:21-37);pre 直取 GitHub prerelease 布尔字段,
         // 不解析版本后缀(remote.go:55-60,168-170)。
         radar: RadarPolicy::StableOnly,
-        // 版本串无噪声需剔除:flclash 版本即纯数字点分,`v` 前缀已由引擎 fetch.rs:210
-        // trim_start_matches('v') 剥掉(hanxi check_update.go:44 的 TrimPrefix 是同效本底防御)
+        // 版本串无噪声需剔除:flclash 版本即纯数字点分,`v` 前缀已由引擎
+        // `fetch::parse_releases_body` 的 trim_start_matches('v') 剥掉(原 tag 保留在
+        // `Release::tag`,拼逐版链接用 `tag_had_v()` 判档,展示层不必自己补 v);
+        // hanxi check_update.go:44 的 TrimPrefix 是同效本底防御
         strip_suffixes: vec![],
     },
     // EXTERNAL_INSTANCES:托管版与用户自装 FlClash 同一份数据+同一把文件锁,启动前必须
@@ -90,18 +153,27 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // 在 flclash 上不是唤窗通道 —— 唤窗只允许 PID 直唤(mod.rs 方言判据)。
     // 无 ELEVATE:普通权限 CreateProcess 即可,模块内无 UAC/runas 代码(报告 §4)。
     quirks: Quirks::EXTERNAL_INSTANCES.union(Quirks::SINGLE_INSTANCE_GLOBAL),
-    // hanxi 无 spec.actions 声明面(钮/方法散在 service 层),以下 id 取其实证方法名;
-    // 启停/唤窗/设使用/卸载/打开位置是引擎通用面,不进模块动作表。
+    // hanxi 无 spec.actions 声明面(钮/方法散在 service 层),以下 id 取其实证方法名。
+    // 只留真正的命令动词:打开数据目录/桌面快捷方式/上游仓库已由顶层字段
+    // config_dir/shortcut_name/repo_url 承担(T-A 按能力渲染,双份入口=事故;
+    // SpecCapabilities 回执 2026-12-04),启停/唤窗/设使用/卸载是引擎通用面。
     actions: vec![
-        // service.go:371-384 打开 %APPDATA%\com.follow\clash(未创建时给报错文案)
-        ToolAction { id: "open_config_dir".into(), label: "打开数据目录".into() },
         // service.go:336-357 导入本机已有 FlClash 目录(黑名单整搬,版本取 PE FileVersion,
-        // 失败退 imported-<sha256前12> 内容哈希,manager.go:369-427)
-        ToolAction { id: "import_local".into(), label: "导入本机 FlClash".into() },
-        // service.go:542-552 桌面快捷方式,名称固定
-        ToolAction { id: "create_shortcut".into(), label: "桌面快捷方式".into() },
-        // service.go:556-573 打开上游仓库页
-        ToolAction { id: "open_repo".into(), label: "上游仓库".into() },
+        // 失败退 imported-<sha256前12> 内容哈希,manager.go:369-427)——无顶层字段对应物。
+        // 判据档 = **SyncReceipt**:导入由百工侧自己复制落账,不经消息队列、不受 UIPI 影响,
+        // `service.go:336-344` 同步返回 `(FlClashVersionInfo, error)`——运行中直接以 error
+        // 回绝(「FlClash 正在运行，请先退出再导入」),成功即版本目录出现新条目
+        // (manager.go:369-427)。这类动作**不许写"无法确认送达"**:那是对已成功的事实撒谎
+        // (与 airsnip 贴图的反向纪律,ProofClass 头注两条各表)。
+        ToolAction {
+            id: "import_local".into(),
+            label: "导入本机 FlClash".into(),
+            proof_class: ProofClass::SyncReceipt,
+            // 分态话术位留空:hanxi 侧导入没有 titleFor 型钮面,只有
+            // `flclash.ts:123` 的 uninstallRunningHint「请先退出 FlClash」——
+            // 那是**卸载**的运行中守卫话术,不属于本动作,不挪用(前端无实证 = 不编)
+            title_for: Vec::new(),
+        },
     ],
     // 有自有主窗口:订阅/节点配置全部在 FlClash 窗内完成,百工不内嵌操作面
     // (hanxi module.go:15-16 模块注释明言)
@@ -118,11 +190,56 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     repo_url: "https://github.com/chen08209/FlClash".into(),
     // hanxi CreateDesktopShortcut 调用点字面量 "FlClash"(service.go:542-552)
     shortcut_name: "FlClash".into(),
-    // 便携 zip 解包落位,无安装器/注册表/服务/自启写入(报告 §2/§4 全目录 grep 零命中);
-    // 卸载 = 只删版本目录(Tree.Remove rename 隔离,hanxi manager.go:264-270 +
-    // packages/go/artifact/tree.go:344-346),与 Package 通道无涉。
-    install_channel: InstallChannel::PortableZip(PortableZip::default()),
-    // package_identity:MSIX 预留,flclash 无涉(默认全空)
+    // 便携解包通道(同 airsnip/frpc/openidea 显式四元组写法):下载 zip → UnpackZip →
+    // 锚点 FlClash.exe 落位 versions/flclash/flclash_<ver>/,卸载 = 只删该目录
+    // (hanxi service.go:286-306 RemoveVersion + manager.go:264-270 Tree.Remove rename 隔离;
+    // %APPDATA%\com.follow\clash 订阅数据与注册表/快捷方式一律不动,报告 §6——
+    // residue=DirOnly 正是"绝不清用户数据"的契约表达,mod.rs uninstall.policy 引用它)。
+    // requires_elevation=false 说的是**装这一步**(解包不碰系统,hanxi 全模块无 UAC/runas);
+    // hosts_process=true:锚点 exe 就是 JobObject 托管进程(hanxi instance.go 全链实证)。
+    install_channel: InstallChannel::PortableZip(PortableZip {
+        proof: InstalledProof::DirAnchor,
+        hosts_process: true,
+        requires_elevation: false,
+        residue: Residue::DirOnly,
+    }),
+    // 空闲退出**恒禁止**是载网红线,显式写死不吃默认值(hanxi service.go:116-119
+    // 「shouldIdleQuit 固化代理不因空闲自动退出的产品约束;生产代码不启动空闲巡检」;
+    // 引擎 IdlePolicy 文档以本模块为恒不退先例,SpecCapabilities 契约轮 2026-12-04 落地)。
+    idle_policy: IdlePolicy::Never,
+    // Never 档无意义(不巡检),false 只为可读性
+    idle_requires_window_closed: false,
+    // 无功能下限闸:hanxi flclash 的 remote.go 无 minHostedVersion 型常量(全仓唯一实证
+    // 是 piik remote.go:44-48)。注意 **v0.8.85 起才有官方 digest**(remote.go:156-160)
+    // **不是**下限事实——min_version 语义是"装了也起不来",旧版装得上跑得动,只是摘要档
+    // 按 releaseinfo::digest_grade 降级为 `digest_kind=none` 呈现、不剔出列表(对照 hanxi
+    // remote.go:186-188 硬闸门 = 报告 §8.1 点名的双刃剑,百工走分级不跟抄)。
+    min_version: None,
+    // **进雷达**:hanxi 实现了可选契约 extapi.UpdateChecker(module.go:95-100 →
+    // check_update.go:25-52,stable-only 口径已落 update.radar),不退订
+    radar_opt_out: false,
+    // 数据目录与上游**完全共享**(本字段最硬的一个 true):配置与文件锁都在
+    // `%APPDATA%\com.follow\clash`,托管实例、机主自装副本、各版本目录读同一份
+    // (hanxi `flclash/service.go:33-35` `dataDirName = "com.follow/clash"` 的 PE 拼接实证、
+    // `:39-40`「配置数据在 %APPDATA% 用户目录,各版本共享」、`:370-371` OpenConfigDir 注释
+    // 「用户数据目录(订阅配置 config.yaml、profiles 与数据库所在)」;
+    // 单实例文件锁同域 → 见 process.mutex 注与 `instance/messenger.go:5-12`)。
+    // 正因如此 Quirks::EXTERNAL_INSTANCES 是启动前必做的甄别(锁被外部副本持有 →
+    // 新进程命中锁秒退被误判启动失败),谎报 false 会同时骗过接管告示与外部甄别。
+    data_dir_shared_with_upstream: true,
+    // 卸载确认框附注,逐字取前端 `flclash.ts:44-45` description 的工具侧半句
+    // (整句「该版本隔离目录将被删除，不可恢复。\n（%APPDATA% 下的代理配置不受影响，
+    // 后续版本继续共用）」;前半句属引擎通用文案,与 residue=DirOnly 配套,故不重复)
+    uninstall_advisory: "（%APPDATA% 下的代理配置不受影响，后续版本继续共用）".into(),
+    // 退出告示留空:hanxi flclash **未实现 QuitAdvisory**(全仓实现者只有
+    // piik/service.go:848-871、dbx/service.go:531-536、gonavi/service.go:517-521 三家)。
+    // 如实记账:停代理确实会断掉正在走的流量,且 `flclash.ts:88` 有 external 分叉话术
+    // (「外部实例请在 FlClash 托盘退出」)、`:95` 有外部实例告警行,但那些是 **status/tooltip**
+    // 面的既有文案,不是"执行前必须先说的后果预告";百工侧不替 hanxi 编一句新的
+    // (该说的内容由方言层按 flclash/mod.rs 的实测话术走 statusLine 通道,不进 spec)
+    quit_advisory: String::new(),
+    // 未列字段走 ..Default::default();MSIX 包身份四元组已收进 InstallChannel::Msix
+    // 变体参数(契约轮 2026-12-04),flclash 无涉
     ..Default::default()
 });
 

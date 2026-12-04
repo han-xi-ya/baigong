@@ -13,6 +13,7 @@ pub mod registry;
 pub mod trait_;
 
 pub mod airsnip;
+pub mod flclash;
 pub mod frpc;
 pub mod openidea;
 

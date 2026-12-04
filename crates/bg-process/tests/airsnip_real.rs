@@ -21,6 +21,17 @@ const CLASS_HIDDEN: &str = "airsnip.hidden";
 const CLASS_SETTINGS: &str = "airsnip.settings";
 const CMD_SETTINGS: u32 = 40003;
 
+
+/// 靶子目录的 RAII 收口:用例**panic 也要删**掉那份 airsnip 副本。
+/// 原来只在断言全绿后 `remove_dir_all`,于是一批红就在 `%TEMP%` 留一批 1.6MB 垃圾
+/// (2026-12-04 这次回归的现场攒了 5 个 `baigong_airsnip_it_*`,只能手清)。
+struct OwnedTempDir(PathBuf);
+impl Drop for OwnedTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn rule() -> ProcessRule {
     ProcessRule {
         exe: "airsnip.exe".into(),
@@ -30,6 +41,13 @@ fn rule() -> ProcessRule {
         mutex: None,
         messenger: Some(Messenger::WinCommand),
         data_relocate: None,
+        // 本轮 ProcessRule 扩了 7 个带默认值的监督面字段(bg-artifact/src/spec.rs:
+        // env/grace_ms/ready_probe/quit_signal/settle_timeout_ms/detached_ok/spawn_flags),
+        // 本夹具只测外部甄别/信使/优雅停,一律取默认:env 空 = 继承父环境、
+        // grace_ms None = 引擎默认 2s(airsnip/instance/instance.go:30 实证同档)、
+        // quit_signal WindowClose = 家族基准(本文件的 stop 用例正走这条档)。
+        // 刻意不逐字段抄字面量:再扩字段时不必回改测试(功能更新法)。
+        ..Default::default()
     }
 }
 
@@ -184,9 +202,34 @@ fn airsnip_owned_lifecycle() {
         }
         g.stop().await.unwrap();
         assert!(!bg_win32::process::is_alive(pid), "优雅停失效");
+        // **残留判据是"在场口径"**:`pids_by_name` 现对每个候选复核存活(bg-win32/src/process.rs
+        // 的 `Liveness`)。修前这里是自相矛盾的红:`is_alive(pid)` 已 false,名单里却还躺着它。
+        // 不许放宽:不加 sleep/重试去"等残影散",也不许容忍名单里"看起来已退"的条目。
+        //
+        // 一次运行就把两种解释分开的三个数(候选 pid / 父 pid / is_alive),各指一层修法:
+        // - 候选非空而名单为空 → 撞上的是"正在被终结、表项还没摘"的自有 pid = 快照洞,
+        //   已由枚举层的存活复核堵住(process.rs 函数文档记了本机实测);
+        // - 名单非空且 ppid == 自有 pid → 是我方子孙没被 Job 带走:S4 兜底破了,
+        //   该修 spawn/assign 时序或作业覆盖(bg-win32::jobobject / Guard::start),**不是**修枚举;
+        // - 名单非空且 ppid != 自有 pid → 场上真有一个圈外同名实例,断言红得有道理。
+        let candidates = bg_win32::process::snapshot_pids_by_name("airsnip_it.exe");
+        for &p in &candidates {
+            println!(
+                "OWN: 快照候选 pid={p} 自有={pid} 父={:?} is_alive={} start_time={:?}",
+                bg_win32::process::parent_pid(p),
+                bg_win32::process::is_alive(p),
+                bg_win32::process::start_time(p)
+            );
+        }
+        let residue = bg_win32::process::pids_by_name("airsnip_it.exe");
+        println!("OWN: 在场名单={residue:?}(裸候选 {candidates:?},自有 {pid})");
         assert!(
-            bg_win32::process::pids_by_name("airsnip_it.exe").is_empty(),
-            "残留"
+            residue.iter().all(|&p| p != pid),
+            "名单把刚停的自有 pid={pid} 当成在场进程(存活复核失效):{residue:?}"
+        );
+        assert!(
+            residue.is_empty(),
+            "残留(在场口径下非空即真在场):{residue:?} 候选={candidates:?}"
         );
     });
     let _ = std::fs::remove_dir_all(&dir);

@@ -1,4 +1,6 @@
-//! 窗口工具:枚举/标题、唤窗(activate)、分层窗样式(轮盘)、命中域、截图、WM_COPYDATA。
+//! 窗口工具:枚举/标题、唤窗(activate)、分层窗样式(轮盘)、命中域、截图、WM_COPYDATA;
+//! 按 PID 收敛的三件套(`windows_for_pid` 枚举 / `focus_for_pid` 唤窗 /
+//! `graceful_close_by_pid` 投 WM_CLOSE)是类名不可预测程序(Flutter/Tauri/Electron)的唯一优雅通道。
 
 use crate::{Error, Result};
 
@@ -12,7 +14,9 @@ pub struct TopWindow {
     pub pid: u32,
 }
 
-/// 枚举全部顶层可见窗口(唤窗匹配与外部实例分档的数据源)。排除本进程。
+/// 枚举全部顶层可见窗口(外部实例分档的数据源)。排除本进程。
+/// 唤窗/按窗收敛**不用**本函数:它按 pid 反查会漏掉自有窗与隐藏消息窗,
+/// 走 [`windows_for_pid`](同 hanxi 判据)与 [`graceful_close_by_pid`]。
 #[cfg(windows)]
 pub fn enum_top_windows() -> Result<Vec<TopWindow>> {
     use std::cell::RefCell;
@@ -655,6 +659,9 @@ pub fn post_command(_class: &str, _pid: u32, _cmd_id: u32, _ready_wait_ms: u32) 
 }
 
 /// 优雅关闭某 pid 的消息窗:等窗在场,投 WM_CLOSE(pid==0 绝不投——外部实例纪律)。
+/// **仅适用于类名可预测的上游**(airsnip.hidden / snipaste 系);类名不可预测的
+/// Flutter/Tauri/Electron 走 [`graceful_close_by_pid`] —— 只有按类名这一档时,
+/// 类名缺失的上游会被引擎直接硬杀(本仓 TROUBLESHOOTING.md #23)。
 #[cfg(windows)]
 pub fn graceful_close_by_class(class: &str, pid: u32, ready_wait_ms: u32) -> bool {
     if pid == 0 {
@@ -682,46 +689,197 @@ pub fn graceful_close_by_class(_class: &str, _pid: u32, _ready_wait_ms: u32) -> 
     false
 }
 
-/// 置前该 pid 的可聚焦顶层窗:找有标题可见窗 → IsIconic 恢复 → SwitchToThisWindow
-/// (绕前台锁的借权路径,hanxi winfocus 同法)。
+/// 按 pid 收敛的顶层窗枚举内核(`focusable_only` 决定是否套"可见 + 标题非空"判据)。
+/// 归属判断 `wpid == pid` 是唯一身份锚:按进程名/类名广播曾把机主自启实例一并关掉
+/// (hanxi docs/TROUBLESHOOTING.md:1925 #148,穷举认定 18 处正确写法皆是此形制)。
+/// 属主 pid 取不到的窗跳过(hanxi winfocus_windows.go:52-55 `r == 0` 同判据)。
 #[cfg(windows)]
-pub fn focus_for_pid(pid: u32) -> bool {
-    use std::cell::Cell;
+fn pid_windows(pid: u32, focusable_only: bool) -> Vec<TopWindow> {
+    use std::cell::RefCell;
     use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        ShowWindow, SwitchToThisWindow, SW_RESTORE,
+        EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+        IsWindowVisible,
     };
 
-    thread_local! {
-        static HIT: Cell<isize> = const { Cell::new(0) };
-        static WANT_PID: Cell<u32> = const { Cell::new(0) };
+    struct Ctx {
+        pid: u32,
+        focusable_only: bool,
+        out: RefCell<Vec<TopWindow>>,
     }
 
-    unsafe extern "system" fn cb(hwnd: HWND, _lp: LPARAM) -> windows::core::BOOL {
-        let want = WANT_PID.with(|w| w.get());
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> windows::core::BOOL {
+        let ctx = unsafe { &*(lparam.0 as *const Ctx) };
         unsafe {
             let mut wpid = 0u32;
-            GetWindowThreadProcessId(hwnd, Some(&mut wpid));
-            if wpid != want || !IsWindowVisible(hwnd).as_bool() || GetWindowTextLengthW(hwnd) <= 0 {
+            if GetWindowThreadProcessId(hwnd, Some(&mut wpid)) == 0 || wpid != ctx.pid {
                 return true.into();
             }
+            let len = GetWindowTextLengthW(hwnd);
+            // 最小化窗 WS_VISIBLE 恒真,故"可见"判据天然**含最小化**
+            // (hanxi winfocus_windows.go:79-88 focusableTopWindow 注释:这正是唤窗
+            // 必须配 IsIconic 恢复的原因,旧"Visible==0 才恢复"判据永不触发)
+            if ctx.focusable_only && (!IsWindowVisible(hwnd).as_bool() || len <= 0) {
+                return true.into();
+            }
+            let mut title = String::new();
+            if len > 0 {
+                let mut buf = vec![0u16; (len + 1) as usize];
+                let n = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
+                title = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
+            }
+            ctx.out.borrow_mut().push(TopWindow {
+                hwnd: hwnd.0 as isize,
+                title,
+                pid: wpid,
+            });
         }
-        HIT.with(|h| h.set(hwnd.0 as isize));
-        false.into() // 命中即停
+        true.into()
     }
 
-    HIT.with(|h| h.set(0));
-    WANT_PID.with(|w| w.set(pid));
+    let ctx = Ctx {
+        pid,
+        focusable_only,
+        out: RefCell::new(Vec::new()),
+    };
     unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM(0));
-        let h = HIT.with(|x| x.get());
-        if h == 0 {
-            return false;
+        let _ = EnumWindows(Some(cb), LPARAM(&ctx as *const Ctx as isize));
+    }
+    ctx.out.into_inner()
+}
+
+/// 某 pid 的可聚焦顶层窗(判据逐字对齐 hanxi:`focusableTopWindow` = 可见 + 标题非空,
+/// **含最小化**;hanxi internal/platform/windows/winfocus_windows.go:79-88,
+/// 在窗探测同口径见 :150-163 `HasFocusableTopWindowForPIDs` —— 唤窗与"有没有窗可唤"
+/// 两问共用一判,不再各写一套)。返回序 = EnumWindows 的 z-order(首元素最靠前)。
+///
+/// 与 [`enum_top_windows`] 的分工:那条是全局分档数据源且**排除本进程**;本条按 pid
+/// 收敛、不排除自己(hanxi postCloseByPID / 唤窗都不排除自有窗)。
+/// `pid == 0` 恒返回空:0 不是可管辖归属(外部实例纪律的拒绝面)。
+#[cfg(windows)]
+pub fn windows_for_pid(pid: u32) -> Vec<TopWindow> {
+    if pid == 0 {
+        return Vec::new();
+    }
+    pid_windows(pid, true)
+}
+
+#[cfg(not(windows))]
+pub fn windows_for_pid(_pid: u32) -> Vec<TopWindow> {
+    Vec::new()
+}
+
+/// 优雅关闭某 pid 的**全部**顶层窗:逐个 PostMessage(WM_CLOSE),返回投出的窗数。
+/// 判据出处 hanxi flclash internal/modules/flclash/instance/close_windows.go:23-30
+/// (`postCloseByPID`:只有 `wpid == pid` 一条归属判断,**不过滤可见性/标题** ——
+/// 消息窗、隐藏辅助窗也要收到退出信号;按名广播是 #148 认定过的错法)。
+/// Flutter/Tauri/Electron 的窗口类名不可预测(hanxi 同文件 :21-22 注、
+/// docs/refactor/spec-draft-c.md:28 对 Electron 通用类 `Chrome_WidgetWin_1` 的
+/// 同一结论),故类名缺失时本条是唯一优雅通道。
+///
+/// 纪律:返回 >0 只证明入队(UIPI 下低权限投高权限会静默丢),送达判据必须是
+/// "进程在宽限内真的退了"——宽限与 JobObject 强杀兜底在 bg-process::Guard::stop。
+/// `pid == 0` 直接返回 0 绝不投(hanxi ownPID() 非受管即交回 0 → 静默无操作,
+/// close_windows 调用点 instance.go:99-101)。
+#[cfg(windows)]
+pub fn graceful_close_by_pid(pid: u32) -> usize {
+    if pid == 0 {
+        return 0;
+    }
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+
+    // 先收齐窗列表再投递:不在 EnumWindows 回调里发消息(避免借道重入)
+    let targets = pid_windows(pid, false);
+    let mut posted = 0usize;
+    for w in targets {
+        let ok = unsafe {
+            PostMessageW(
+                Some(HWND(w.hwnd as *mut core::ffi::c_void)),
+                WM_CLOSE,
+                WPARAM(0),
+                LPARAM(0),
+            )
+            .is_ok()
+        };
+        if ok {
+            posted += 1;
         }
-        let hw = HWND(h as *mut core::ffi::c_void);
+    }
+    posted
+}
+
+#[cfg(not(windows))]
+pub fn graceful_close_by_pid(_pid: u32) -> usize {
+    0
+}
+
+/// 借前台特权置前(逐字同 hanxi internal/platform/windows/foreground.go:29-53):
+/// AttachThreadInput 把本线程与当前前台窗线程的输入队列互绑 → SetForegroundWindow +
+/// BringWindowToTop → **用完必解绑**(输入队列长期共享是副作用)。裸
+/// SetForegroundWindow 在调用方处于后台(托盘常驻/用户刚在别处敲键盘)时会被
+/// ForegroundLockTimeout 拒绝:窗画出来了但拿不到焦点,Esc 与失焦收起全失灵。
+/// false = SetForegroundWindow 返回 FALSE(仅诊断信息,不当控制流,hanxi :46-52
+/// 同一口径);调用方可用 SwitchToThisWindow 无权限要求兜底。
+#[cfg(windows)]
+pub fn set_foreground_force(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+    };
+
+    let h = HWND(hwnd as *mut core::ffi::c_void);
+    unsafe {
+        let fg = GetForegroundWindow();
+        let mut fg_tid = 0u32;
+        if !fg.is_invalid() {
+            GetWindowThreadProcessId(fg, Some(&mut fg_tid));
+        }
+        let cur_tid = GetCurrentThreadId();
+        let attached =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+
+        let set = SetForegroundWindow(h).as_bool();
+        let _ = BringWindowToTop(h);
+
+        if attached {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+        set
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_foreground_force(_hwnd: isize) -> bool {
+    false
+}
+
+/// 置前该 pid 的可聚焦顶层窗(三要素收口,hanxi winfocus_windows.go:11-21 病灶档案;
+/// FlClash 先例后来成家族模板 TROUBLESHOOTING.md:589 LiteMonitor 整体改走、
+/// :644 ddns-go 沿用):可见+标题过滤([`windows_for_pid`]) → IsIconic 才 SW_RESTORE
+/// (不误伤最大化布局)→ [`set_foreground_force`] 借权置前,借权失败仍
+/// SwitchToThisWindow 兜底并视同唤回(hanxi :107-110 同处理)。
+/// 只动第一个命中窗即停:多窗应用唤"哪个"由上游 z-order 决定,不自作主张
+/// (hanxi :90-92 注;逐个置前的 FocusAllTopWindowsForPIDs 是 rustdesk 类多会话窗
+/// 专用口,hanxi 明确"单主窗应用勿用",本仓暂无需求,不另开口)。
+#[cfg(windows)]
+pub fn focus_for_pid(pid: u32) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, ShowWindow, SwitchToThisWindow, SW_RESTORE,
+    };
+
+    let Some(hit) = windows_for_pid(pid).into_iter().next() else {
+        return false;
+    };
+    let hw = HWND(hit.hwnd as *mut core::ffi::c_void);
+    unsafe {
         if IsIconic(hw).as_bool() {
             let _ = ShowWindow(hw, SW_RESTORE);
+        }
+        if set_foreground_force(hit.hwnd) {
+            return true;
         }
         SwitchToThisWindow(hw, true);
     }

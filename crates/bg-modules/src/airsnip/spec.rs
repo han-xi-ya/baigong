@@ -3,7 +3,9 @@
 //! 清单(hanxi 实证 740)→ ELEVATE 怪癖位;External 分档(用户常自启,只唤不杀)。
 
 use bg_artifact::spec::{
-    AssetRule, Layout, Messenger, ProcessRule, Quirks, RadarPolicy, Source, Spec, UpdateRule,
+    AssetRule, IdlePolicy, InstallChannel, InstalledProof, Layout, Messenger, PortableZip,
+    ProcessRule, ProofClass, Quirks, RadarPolicy, ReadyProbe, Residue, Source, SpawnFlags, Spec,
+    ToolAction, UpdateRule,
 };
 
 use crate::registry::CatalogEntry;
@@ -24,6 +26,12 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         tree_prefix: String::new(),
         anchor: "airsnip.exe".into(),
         fallback: None,
+        // hanxi airsnip 无多必含件判据(version/manager 只按锚点定位,不拒装),
+        // 留空 = 只认 anchor;真要多件自检须先按上游真实包中央目录实测(事故 #146)
+        required: Vec::new(),
+        // 允许"根目录或单层包装目录"两档定位:hanxi airsnip/version/manager.go:382 原文
+        // 「%s 必须位于根目录或单层包装目录」⇒ 不是 flclash 那种恒在根的硬判据
+        anchor_at_root: false,
     },
     process: ProcessRule {
         exe: "airsnip.exe".into(),
@@ -35,6 +43,43 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         mutex: None,
         messenger: Some(Messenger::WinCommand),
         data_relocate: None,
+        // 监督面逐位按 hanxi 实证表态:env/grace_ms/quit_signal 三条**取默认档**(依据在后),
+        // ready_probe/spawn_flags/detached_ok 三条**显式写值**(源码里有正面证据):
+        // env 空 = airsnip 包内 `Env` 零命中(grep 实测),继承父环境
+        //   ——注意:**不是**"全仓只 piik 注入",recordly/ddnsgo/dbx 三家有例,
+        //   清单与内核 append 契约见 bg-artifact/src/spec.rs::ProcessRule::env;
+        // grace_ms None = 家族基准 2s(airsnip/instance/instance.go:30,同 flclash:29、
+        //   openidea:30 一档,留 None 即吃 bg_process::guard::GRACEFUL_QUIT_MS 默认);
+        // quit_signal WindowClose = 家族基准(内核按自有 PID 投 WM_CLOSE,百工执行面
+        //   `bg-process::Guard::stop` 同语义;airsnip 的**信使退出通道**另由上面的 messenger 表达,
+        //   接线时由 bg-process 决定优先级,不在这里替引擎改序);
+        // **就绪面有,单因子=进程在场**(纠正早期稿"GUI 模块无就绪面"的说法):
+        // `airsnip/service.go:29` `readyTimeout = 15 * time.Second`「冷启动就绪上限(进程出现;
+        // 未提权时 spawn 直得 740,不占满本窗口)」→ `:537` `engine.WaitReady(readyTimeout)`
+        // → `instance/instance.go:282-284`「WaitReady 阻塞等待 AirSnip 实例就绪(进程出现)」;
+        // 超时话术 service.go:541「等待 AirSnip 就绪超时…请确认该版本安装完整后重试」。
+        // 端口因子不存在(截图工具无监听口)⇒ require_port:false;轮询取内核基准 150ms
+        // (packages/go/supervisor/engine.go:19-20、:423)。
+        ready_probe: Some(ReadyProbe {
+            process_name: "airsnip.exe".into(),
+            require_port: false,
+            poll_ms: 150,
+            timeout_ms: 15_000,
+            dial_ms: 400,
+        }),
+        spawn_flags: SpawnFlags::empty(),
+        // **detached_ok = true**(纠正:本文件旧注释与 T-C 早期稿都写作 false,称
+        // "JobObject 恒兜底、无同款开关",与 hanxi 源码不符):airsnip 有完整的
+        // "随 Hanxi 退出"开关链 —— `airsnip/service.go:531`
+        // `Start(... Detached: !s.store.GetFollowOnExit())`、`:593` 仅当开关为真才联动关、
+        // `:650-651 GetFollowOnExit`「返回"随 Hanxi 退出一起关闭"开关值(默认 false)」
+        // 并有 SetFollowOnExit 写口。即**该机主的工具默认就不随宿主死**,
+        // 填 false 会把这条产品事实抹掉,百工侧的 Job 变体(TASKS-PIIK.md §2 #11)
+        // 也就永远等不到该模块的授权。openidea/flclash 同形(各自 spec 内注),
+        // frpc 是唯一无此道的一家(全模块 Detached/FollowOnExit 零命中,
+        // 停止走 instance/instance.go:233-239 的 job.Terminate(1) 立即终止)。
+        detached_ok: true,
+        ..Default::default()
     },
     update: UpdateRule {
         radar: RadarPolicy::StableOnly,
@@ -46,6 +91,118 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     quirks: Quirks::ELEVATE
         .union(Quirks::EXTERNAL_INSTANCES)
         .union(Quirks::SINGLE_INSTANCE_GLOBAL),
+    // ---- 以下为本轮能力声明(T-C),逐条注 hanxi 出处 ----
+    // 三个命令钮 = hanxi `engineCommand` 的 kind 表 shot|pin|settings
+    // (airsnip/service.go:411-421),RPC 面是 Shot(:444)/Pin(:454)/OpenWindow(:433)。
+    // 文案取前端钮面:airsnip.ts:44「✂ 截图」、:57「📌 贴图」、:132「🛈 打开设置面板」,
+    // emoji 属表现层不带进来。钮序同 hanxi(AirSnipView.vue:8「设置面板 → 截图 → 贴图 → 退出」)
+    // 但百工侧把截图/贴图排前(主用动作),次序差异已在此留痕。
+    actions: vec![
+        // 截图:投递后等 `airsnip.overlay` 顶层窗在场 = 送达判据
+        // (hanxi `airsnip/instance/instance.go:205-211` `Shot()` 的
+        // `waitWin(WindowClassOverlay, pid, overlayWait) != 0`,包注释 :200-204 明写
+        // 「PostMessage 返 true 只证明消息入队……不自证成功」)。
+        // 话术逐字取前端 `airsnip.ts:49-56` 的 titleFor 三档。
+        ToolAction {
+            id: "shot".into(),
+            label: "截图".into(),
+            proof_class: ProofClass::WindowAppears,
+            title_for: vec![
+                ("starting".into(), "启动中，请稍候…".into()),
+                (
+                    "stopped".into(),
+                    "启动 AirSnip 并立即截图（上游要求管理员权限，未提权时会给出提权指引）".into(),
+                ),
+            ],
+        },
+        // 贴图:**无判据** —— `instance/instance.go:213-216` 的 `Pin()` 只 postCmd 不回看,
+        // `prober.go:22-27` 原话「贴图(40002)无独立窗可对账(剪贴板无位图时上游本就不建
+        // 贴图窗,属正常语义),维持"尽力投递"口径」;hanxi 因此刻意不给它托盘入口
+        // (module.go:99-113 只供 launch/shot)。话术必须落「已投递(无法确认送达)」,
+        // 而分态位仍照前端 airsnip.ts:60-66 填(那句"剪贴板无位图时上游不会创建贴图"
+        // 正是无判据的根因,必须留在钮上而不是被话术吃掉)。
+        ToolAction {
+            id: "pin".into(),
+            label: "贴图".into(),
+            proof_class: ProofClass::Unprovable,
+            title_for: vec![
+                ("starting".into(), "启动中，请稍候…".into()),
+                (
+                    "stopped".into(),
+                    "启动 AirSnip 并把剪贴板内容贴到屏幕（剪贴板无位图时上游不会创建贴图）".into(),
+                ),
+            ],
+        },
+        // 设置面板:等 `airsnip.settings` 在场(`instance/instance.go:218-232`
+        // `ShowSettings()` 的 waitWin),且 hanxi 把 posted/focused 分成两态返回
+        // (原注「posted 为真而 focused 为假是合法现状……调用方如实分说,不把它包装成成功」)
+        // —— 这正是分态话术要承载的东西。话术照 airsnip.ts:135-140。
+        ToolAction {
+            id: "settings".into(),
+            label: "打开设置面板".into(),
+            proof_class: ProofClass::WindowAppears,
+            title_for: vec![
+                ("starting".into(), "启动中…".into()),
+                (
+                    "stopped".into(),
+                    "启动 AirSnip 并打开设置面板（上游无主窗口，设置面板就是它的界面入口）".into(),
+                ),
+            ],
+        },
+    ],
+    // 无主窗口:hanxi service.go:430 原文「OpenWindow 打开上游设置面板(AirSnip 无主窗口,
+    // 托盘左键=设置面板;上游"第二实例唤起已有实例"路径是其自身未实现的死代码,不能当信使用)」,
+    // 前端同口径 AirSnipView.vue:6-8。唤窗钮因此不出,改由 actions 里的 settings 承担。
+    has_main_window: false,
+    // 无 stdout 面:hanxi 全仓只有 frpc(instance/instance.go:167)与 piik(:179)接了
+    // StdoutPipe,airsnip/instance 里没有任何输出管道 —— 日志区对它直接不渲染(UI-AIRSNIP G8)。
+    has_stdout_log: false,
+    // %APPDATA%\airsnip:instance/config.go:34-35 `configDirName = "airsnip"`、
+    // :44「configDir 上游配置目录(%APPDATA%\airsnip),不可用时返回空串」、
+    // service.go:376「OpenConfigDir 打开上游配置目录 %APPDATA%\airsnip(config.toml 所在处)」;
+    // 前端 airsnip.ts:209-211 的「📂 打开配置目录」同目标。**不随 exe 目录走**(config.go:19-20)
+    config_dir: "%APPDATA%\\airsnip".into(),
+    // version/remote.go:24-25 repoOwner="bd-dxg"/repoName="airsnip" + :36 RepoURL()
+    // 拼成 https://github.com/bd-dxg/airsnip;前端 AirSnipView.vue:61 展示的仓库链接同值
+    repo_url: "https://github.com/bd-dxg/airsnip".into(),
+    // service.go:682 `CreateDesktopShortcut("AirSnip 轻截", exe, filepath.Dir(exe))` ——
+    // 桌面文件名就是这个中文串(与 name_cn 同值但独立声明:改显示名不该顺手改掉用户桌面的钮)
+    shortcut_name: "AirSnip 轻截".into(),
+    // 便携解包通道:下载 zip → 解包 → 锚点 airsnip.exe 落位 versions/airsnip/<ver>/,
+    // 卸载 = 删该目录(service.go:287 RemoveVersion),配置留 %APPDATA% 不动。
+    // requires_elevation=false 说的是**装这一步**:解包不碰系统;运行期要管理员是
+    // quirks 里的 ELEVATE(exe 清单),两条轴不合并。
+    install_channel: InstallChannel::PortableZip(PortableZip {
+        proof: InstalledProof::DirAnchor,
+        hosts_process: true,
+        requires_elevation: false,
+        residue: Residue::DirOnly,
+    }),
+    // 不退闲:hanxi airsnip 全文无 `shouldIdleQuit`/`idleQuitAfter`(实测零命中),
+    // 且它是热键常驻工具 —— 闲退等于把用户的 F1 入口关掉(同 piik/flclash 的常驻前提,
+    // flclash/service.go:116-119 同族裁决)。idle_requires_window_closed 随之无意义
+    idle_policy: IdlePolicy::Never,
+    idle_requires_window_closed: false,
+    // 无下限闸:hanxi airsnip 的 remote.go 无 minHostedVersion(全仓唯一实证是 piik 1.1.0,
+    // piik/version/remote.go:44-48),各版资产形态一致,没有"装了也起不来"的历史坑
+    min_version: None,
+    // **进雷达**:airsnip 实现了可选契约 `extapi.UpdateChecker`
+    // (module.go:115-119「CheckUpdate 实现 extapi.UpdateChecker 可选契约:宿主更新感知
+    // 调度器直调」),与 piik「刻意不挂」正相反,故不退订
+    radar_opt_out: false,
+    // **共享数据目录=true**:hanxi airsnip/instance/config.go:24-27「两条如实的边界」原文
+    // 「配置文件是上游的**全局单文件**,改写同样作用于用户自己独立安装/外部启动的
+    // AirSnip(它们读同一份 config.toml)——这不是 Hanxi 越界,是上游把配置做成了全局态;
+    // 决策已确认接受该连带效果」。谎报成 false 等于让用户以为百工只动自己那份
+    data_dir_shared_with_upstream: true,
+    // 卸载确认框的常驻附注,逐字取自 hanxi 串(airsnip.ts:101 description 后半句):
+    // 「该版本隔离目录（含 airsnip.exe 与随包文档）将被删除，不可恢复。
+    //  截图保存目录与设置不受影响（配置在 %APPDATA%\airsnip）。」
+    // 前半句属引擎通用文案(与 residue=DirOnly 配套),这里只留工具侧安抚句
+    uninstall_advisory: "截图保存目录与设置不受影响（配置在 %APPDATA%\\airsnip）".into(),
+    // 退出无外部可见后果:hanxi 全仓只有 piik 实现 QuitAdvisory(airsnip service.go 无此道),
+    // 截图工具退出不影响任何第三方 → 空串 = 确认框不渲染附注
+    quit_advisory: String::new(),
 });
 
 pub(crate) const ENTRY: CatalogEntry = CatalogEntry {
