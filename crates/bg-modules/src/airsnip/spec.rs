@@ -318,6 +318,20 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         // 不是"投递了就算成"—— 话术因此按 stage 分五档写(见 `host_view::terminate_receipt`)。
         // **摆位不在 toolbar**:见 `bg-app::host_view::SLOT_TERMINATE`;也不带版本
         // (scope 默认 Module —— 结束的是"正在跑的那个实例",与装的是哪个版本无关)。
+        //
+        // **2026-12-04 追加(本轮收尾,机主点名)**:external 档补齐另外三家都有的三条披露,
+        // 状态键补到八档 —— **同一功能不许三种说法**。措辞逐字取
+        // `openidea/spec.rs` 的 `terminate_external`(模板),只在两处按 airsnip 的事实改写:
+        // ① airsnip 的 `process.window_class = "airsnip.hidden"` ⇒ `top_windows` 数得到它
+        //    (`bg-win32::terminate` 只对 `wpid == pid` 的窗投 WM_CLOSE),
+        //    "默认先请它自行退出、宽限耗尽才强杀"在这家是**真话**,不许像 frpc 那样改写;
+        // ② 后果附注按上游实证:hanxi `airsnip/service.go:549-550` 原文「贴图/覆盖层随同进程
+        //    一并收口」⇒ 强杀同样会带走屏幕上在场的贴图与 F1/F3 热键。
+        //    (这与 `quit_advisory=""` 不冲突:那一位说的是**对第三方软件**的可见后果,
+        //    见本文件上方 quit_advisory 的注;机主自己屏幕上的贴图不是第三方。)
+        // 状态键不许少档:漏档会回落到 `ProofClass::phrase()` 的「已执行(后端同步回执)」,
+        // 那是"什么都没做却像做了"(档案 #32),判据同 `bg-modules/tests/terminate_action.rs`
+        // 的 `other_states_never_promise_a_target`(它把 airsnip 算在 ALL_COMPILED 里)。
         ToolAction {
             id: "terminate_external".into(),
             label: "结束外部实例".into(),
@@ -325,15 +339,35 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
             title_for: vec![
                 (
                     "external".into(),
-                    "结束你自己启动的 AirSnip 实例（先弹确认框核对身份，默认先优雅后退而强杀）".into(),
+                    "结束你自己启动的 AirSnip 实例：先弹确认框逐字回显它的身份（进程名、完整路径、启动时间、PID），默认先请它自行退出、宽限耗尽才强杀。同名实例不止一个时确认框会列出其余 pid——本次只结束你选中的那一个，它的子孙只报告、不结束。命中永久拒杀名单的直接拒手并念出拒因，不给强行继续的机会。它一停，屏幕上在场的贴图会随它一起消失、上游热键 F1/F3 也随之失效，实际走到哪一档以回执为准。".into(),
                 ),
                 (
                     "running".into(),
-                    "这是百工自己启动的实例，请用「停止」；这颗钮只针对你自己开的外部实例".into(),
+                    "这是百工自己启动的 AirSnip 实例，请用「停止」；这颗钮只针对你自己启动的外部实例".into(),
+                ),
+                (
+                    "starting".into(),
+                    "百工自己的 AirSnip 实例正在启动；这颗钮只针对你自己启动的外部实例".into(),
+                ),
+                (
+                    "quitting".into(),
+                    "百工自己的实例正在收口，这颗钮只针对你自己启动的外部实例".into(),
                 ),
                 (
                     "stopped".into(),
-                    "现在没有外部实例在场，没有可结束的目标".into(),
+                    "现在没检测到 AirSnip 的外部实例，没有可结束的目标（这颗钮本不该在场）——按「刷新」把状态读新".into(),
+                ),
+                (
+                    "absent".into(),
+                    "这一页报的是未安装，没探测到 AirSnip 实例在场；你自己启动的副本要先按「刷新」进状态表，才谈得上结束它".into(),
+                ),
+                (
+                    "unconfirmed".into(),
+                    "AirSnip 的场上状态没探明，先按「刷新」重新扫描——看不清有没有目标就不该动手".into(),
+                ),
+                (
+                    "failed".into(),
+                    "这是百工启动实例的失败态，不是你自己开的外部实例；先按「刷新」把状态读新".into(),
                 ),
             ],
             // served 不写 = Wired:`bootstrap::hosted_action` 有 terminate_flow 这条 handler

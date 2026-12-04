@@ -933,6 +933,9 @@ fn main() {
     // ── 外部实例强杀:钮的出场条件 → 身份框 → 两档确认 → 三色回执 → 「不再问」──
     terminate_scenarios();
 
+    // ── D23 铺面后的下发闸:新三家声明的 terminate 钮真的长到界面上(见函数头注)──
+    terminate_button_reaches_all_declaring_modules();
+
     println!(
         "ui_navigation: routing, theme persistence, search, clipboard feedback, \
          correlated actions, duplicate suppression, failures, confirmation, \
@@ -1220,4 +1223,218 @@ fn terminate_scenarios() {
     assert_eq!(ui2.confirm_kind(), 0);
     let args = ui2.take_module_cmd(host_view::TERMINATE_ACTION);
     assert_eq!(args["stage"], "cancel", "取消必须销毁身份令牌");
+}
+
+/// **声明 → 下发 → 出钮的端到端闸**(机主 2026-12-04 追加第 2 条;D23 铺到
+/// openidea/frpc/flclash 之后补的半边)。
+///
+/// 为什么必须有这一条:`bg-modules/tests/terminate_action.rs` 只能钉到**输入闸** ——
+/// 摆位单源 `host_view::action_slot`、下发单源 `host_view::capabilities`、出钮条件单源
+/// `pump::apply_overview` 三件都在 bg-app,而依赖方向闸门(`xtask gate` 的边表)不许
+/// bg-modules 反向引 bg-app。于是那轮交付证明的是"声明面正确",没有证明
+/// **"用户真能看到这颗钮"** —— 后者只有 bg-app 侧测得到。这条就是那把闸。
+///
+/// 模块集合取**注册表目录**(不写模块名名单,档案 #27),逐个字跑完整后半截:
+/// 真 spec → `capabilities` 下发 → 载荷灌进泵 → `HostedState.terminate`。正反两面都钉:
+/// - 声明了 `host_view::TERMINATE_ACTION` 的模块:槽位行在场(**没被 `served`/`scope` 滤掉**)、
+///   `external` ∧ pid 在场 ⇒ 能力位非空(钮实例化)、`stopped` 场 ⇒ 能力位必须为空、
+///   这颗钮**不进** toolbar/row 任何一份列表(摆位单源)、八档话术随下发面齐档、
+///   external 档三条披露(只结束选中的那一个 / 子孙只报告 / 以回执为准)在场;
+/// - 未声明的模块:同样灌 external+pid ⇒ 能力位仍为空(没声明就长不出钮,反方向的漏)。
+///
+/// 有窗/无窗的话术真伪**按 `Spec` 数据判**,不在测试里认模块名:判据是
+/// `bg-win32::terminate::settle` 只对 `wpid == pid` 的窗投优雅信号,投出 0 个窗即落
+/// `TerminateStage::ForcedNoWindow`(未消耗宽限)⇒ 无窗模块不许承诺"先请它自行退出",
+/// 有窗模块反过来不许写"没有窗口可投/当场强杀"(那句在它们身上是假话)。
+/// 这条判据形状与 `bg-modules/tests/terminate_action.rs::has_window_channel` 同源;
+/// 两处各写一份是**依赖方向**逼的(共享它就得让 bg-modules 引 bg-app),不是第二套规矩。
+fn terminate_button_reaches_all_declaring_modules() {
+    use bg_app::host_view;
+    let has_window_channel = |s: &bg_artifact::spec::Spec| -> bool {
+        s.has_main_window
+            || s.process.window_class.is_some()
+            || s.process.window_title_like.is_some()
+    };
+    let registry = bg_modules::Registry::from_inventory();
+    let (mut declaring, mut silent) = (0usize, 0usize);
+    for entry in registry.catalog() {
+        let Some(spec) = registry.get(entry.id).and_then(|m| m.spec()) else {
+            continue; // 无 spec 的在册条目没有动作面,谈不上这颗钮
+        };
+        let cap = bg_app::host_view::capabilities(spec, &std::path::PathBuf::from("D:\\d"));
+        let rows = cap["actions"].as_array().cloned().unwrap_or_default();
+        let row = rows
+            .iter()
+            .find(|a| a["slot"] == host_view::SLOT_TERMINATE)
+            .cloned();
+        let mut ui = Ui::new(8);
+        ui.command("open", spec.id, "");
+        let opened = ui.take(HostedCommand::Overview);
+        let feed = |ui: &mut Ui, req: &Request, status: &str, pid: serde_json::Value| {
+            ui.reply(
+                req,
+                serde_json::json!({
+                    "status": status, "installed": [], "releases": [],
+                    "actions": rows, "pid": pid,
+                }),
+            );
+        };
+        let Some(row) = row else {
+            // ① 没声明 ⇒ 下发面上不许有这一槽,泵也不许给出钮 id
+            assert!(
+                !spec
+                    .actions
+                    .iter()
+                    .any(|a| a.id == host_view::TERMINATE_ACTION),
+                "{} 声明了 terminate 却没下发:能力位与路由表分叉(served 被改成 Unwired?)",
+                spec.id
+            );
+            feed(&mut ui, &opened, "external", serde_json::json!(4321));
+            assert_eq!(
+                ui.terminate_cap(),
+                "",
+                "{} 没声明这颗钮,界面不许长出它",
+                spec.id
+            );
+            silent += 1;
+            // `continue` 而不是 `return`:let-else 块里的 return 会**终止整个测试函数**,
+            // 后面还没走的模块与末尾的覆盖面断言就静默没跑(那正是这条闸要防的形态)。
+            continue;
+        };
+        declaring += 1;
+        // ② 在场且没被过滤:id 对得上、作用面按模块(宾语是"场上那个实例",与版本无关)
+        assert_eq!(row["id"], host_view::TERMINATE_ACTION, "{}", spec.id);
+        assert_eq!(
+            row["scope"], "module",
+            "{} 的 terminate 若标成 Version 就会被摆进行内而丢掉出钮条件:{row}",
+            spec.id
+        );
+        assert!(
+            bg_app::host_view::serviceable(spec, host_view::TERMINATE_ACTION),
+            "{} 的 terminate 必须 served=Wired(装配根有 terminate_flow 这条 handler)",
+            spec.id
+        );
+
+        // ③ 出钮条件的两半:非 external 场必须空,external+pid 才非空
+        feed(&mut ui, &opened, "stopped", serde_json::Value::Null);
+        assert_eq!(
+            ui.terminate_cap(),
+            "",
+            "{}:非 external 场不许出这颗钮(否则就成了没目标也能点的假钮)",
+            spec.id
+        );
+        ui.command("refresh", spec.id, "");
+        let again = ui.take(HostedCommand::Overview);
+        feed(&mut ui, &again, "external", serde_json::json!(4321));
+        assert_eq!(
+            ui.terminate_cap(),
+            host_view::TERMINATE_ACTION,
+            "{}:外部实例在场却没长出钮 —— 声明面到界面这一截断了",
+            spec.id
+        );
+        // ④ 摆位单源:它只走那一颗专用钮,不进通用列表(两处都出 = 两套入口)
+        assert!(
+            !ui.toolbar_ids()
+                .iter()
+                .any(|x| x == host_view::TERMINATE_ACTION),
+            "{}:terminate 混进了工具条列表:{:?}",
+            spec.id,
+            ui.toolbar_ids()
+        );
+        assert!(
+            !ui.row_action_ids()
+                .iter()
+                .any(|x| x == host_view::TERMINATE_ACTION),
+            "{}:terminate 混进了版本行列表:{:?}",
+            spec.id,
+            ui.row_action_ids()
+        );
+
+        // ⑤ 话术随下发面齐档(缺档会回落到「已执行(后端同步回执)」= 什么都没做却像做了)
+        let text_for = |state: &str| -> String {
+            row["title_for"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{} 的 terminate 没下发 title_for:{row}", spec.id))
+                .iter()
+                .find(|p| p[0].as_str() == Some(state))
+                .and_then(|p| p[1].as_str())
+                .unwrap_or_else(|| panic!("{} 的 terminate 缺「{state}」档话术:{row}", spec.id))
+                .to_string()
+        };
+        let ext = text_for("external");
+        for must in [
+            "本次只结束你选中的那一个",
+            "同名实例不止一个时确认框会列出其余 pid",
+            "子孙只报告、不结束",
+            "永久拒杀名单",
+            "不给强行继续",
+            "先弹确认框",
+            "完整路径",
+            "以回执为准",
+        ] {
+            assert!(
+                ext.contains(must),
+                "{} 的 external 档缺披露「{must}」(同一功能不许三种说法):{ext}",
+                spec.id
+            );
+        }
+        for state in [
+            "running",
+            "starting",
+            "quitting",
+            "stopped",
+            "absent",
+            "unconfirmed",
+            "failed",
+        ] {
+            let t = text_for(state);
+            assert!(
+                !t.contains("先弹确认框"),
+                "{} 的 {state} 档许诺了一条只有在场才成立的确认流程:{t}",
+                spec.id
+            );
+            assert!(
+                ["这颗钮只针对", "按「刷新」", "没有可结束的目标"]
+                    .iter()
+                    .any(|m| t.contains(m)),
+                "{} 的 {state} 档既没说清宾语也没指向刷新:{t}",
+                spec.id
+            );
+        }
+        // ⑥ 有窗/无窗两面的真伪(判据 = spec 数据)
+        if has_window_channel(spec) {
+            assert!(
+                ext.contains("默认先请它自行退出") && ext.contains("宽限耗尽才强杀"),
+                "{} 有可投的窗却没把「先礼后兵」的顺序说清:{ext}",
+                spec.id
+            );
+            assert!(
+                !ext.contains("没有窗口可投") && !ext.contains("当场强杀"),
+                "{} 有窗却说没有优雅通道,是把可退的说成必杀的:{ext}",
+                spec.id
+            );
+        } else {
+            assert!(
+                !ext.contains("默认先请它自行退出"),
+                "{} 是无窗模块,承诺了做不到的优雅退出:{ext}",
+                spec.id
+            );
+            assert!(
+                ext.contains("没有窗口可投") && ext.contains("当场强杀"),
+                "{} 无窗模块必须把「默认档实为强杀、不消耗宽限」说出口:{ext}",
+                spec.id
+            );
+        }
+    }
+    // 在册的四个托管模块(airsnip/openidea/frpc/flclash)都该走到"声明了"这一支;
+    // 数量变了说明模块表动了 —— 这条闸的覆盖面要跟着人核对,不许静默缩水。
+    assert_eq!(
+        declaring + silent,
+        4,
+        "在册托管模块数变了(现判出 {declaring} 个有钮 + {silent} 个无钮):按边表核对新模块的分档"
+    );
+    assert!(
+        declaring >= 3,
+        "新三家的 terminate 声明有一个没进下发面(现 {declaring})"
+    );
 }

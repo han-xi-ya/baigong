@@ -60,12 +60,17 @@ fn airsnip_actions_declare_the_hanzi_storage_surface() {
                 "{} 有空话术",
                 a.id
             );
-            // 家族状态词表(stopped/starting/running/stopping/external/failed)+ 百工侧
-            // 总览独有的 absent/unconfirmed(hosted_overview 的 status 键),不认的词一律拒
+            // 家族状态词表 + 百工侧总览独有的 absent/unconfirmed,不认的词一律拒。
+            // 词表两处各有出处:`stopping`/`quitting` 属过渡态(`pump::status_tone` 把
+            // starting/quitting 一起判成蓝档,`pump::apply_overview` 的 None 分支也认 quitting;
+            // hanxi `airsnip/instance/prober.go:31-32` 的家族词是 stopping,百工侧
+            // 强杀那颗钮的收口态用 quitting —— 见 `bg-modules/src/{airsnip,openidea,frpc,flclash}/spec.rs`
+            // 的 terminate_external),两者都算在册词,不许在这一份白名单里被漏掉。
             assert!(
                 matches!(
                     state.as_str(),
                     "absent"
+                        | "quitting"
                         | "stopped"
                         | "starting"
                         | "running"
