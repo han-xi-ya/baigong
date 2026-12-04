@@ -282,3 +282,10 @@
 1. 每次提交后跑 `git status --short --untracked-files=all`,**未跟踪项必须为 0**(明确 gitignore 的产物除外);
 2. 用 `git ls-tree -r HEAD` 对照每个 `src/lib.rs` 里的 `pub mod X;`,断言 `X.rs` 或 `X/mod.rs` 在树里 —— 这条脚本化检查直接抓"模块声明在库、文件不在库"。
 **纪律**:① **闸跑在工作树上,结论却当成仓库状态汇报,是本项目最容易犯的一类假信心**;任何"已入库/可复现"的表述必须来自 `git` 的视角而不是文件系统的视角;② 多代理并行写入的文件若被记录器判为 unrecorded,**不许默认丢弃**,必须逐文件确认归属后显式入库;③ 新代理/新工具链落地后,第一次交付就做"干净克隆能构建"的验证,别等到有 1,834 行悬空。
+
+## #31 · windows crate 的 feature 需求要看**函数级 `#[cfg]`**,不是 manifest 连带链
+
+**症状**:`bg-win32/src/spawn.rs` 报 `unresolved import ... Storage::FileSystem::WriteFile`,而 `Cargo.toml` 里 `Win32_Storage_FileSystem` 明明已开。主会话据此推断"还需要 `Win32_System_IO`"并加上;子任务反过来用 **manifest 的 feature 连带链**(`Win32_Storage_FileSystem = ["Win32_Storage"]`,不连带 IO)论证"那条是多余的、可以删"。**两边都在推,谁都没看符号本体。**
+**实证**(唯一权威):`windows-0.62.2/src/Windows/Win32/Storage/FileSystem/mod.rs:2870` 是 `#[cfg(feature = "Win32_System_IO")]`,2872 行才是 `WriteFile` 本体。即该 feature 决定"这个函数有没有被生成",与 feature 之间的连带关系无关。主会话方向对、子任务的"多余"结论错,而它随后自己 grep 到函数头并纠正 —— 纠正方式正确。
+**修法**:`Win32_System_Pipes` + `Win32_Storage_FileSystem` + `Win32_System_IO` 三条并列,并在 Cargo.toml 注释写明第三条的理由(函数级 cfg),避免后人再按 manifest 推断把它"优化"掉。
+**纪律**:① 断言某个 Win32 符号是否可用,**grep 符号本体头上的 `#[cfg]`**,不要读 feature 连带链去推 —— 后者只回答"开 A 会不会自动开 B",不回答"B 没开时这个符号存不存在";② 同一件事上主会话与子任务各有一次推断时,**当场用一条命令取证**(本例 = 一次 grep),不要靠谁的结论更响;③ "带着它编译过了"不等于"它不需要",也不等于"它必要"——必要性的判据是符号级 cfg,充分性的判据才是编译。
