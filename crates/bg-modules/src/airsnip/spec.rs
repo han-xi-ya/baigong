@@ -111,26 +111,29 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // 原样保留,别的模块声明 `create_shortcut` 就能用 —— 字段带的「快捷」组按能力位渲染,
     // 没有该动作的模块整组不出现(判据见 bg-app::host_view::BAND_SLOTS)。
     actions: vec![
-        // 截图:**判据档 = Unprovable**(2026-12-04 D25 接线轮的裁决,理由如下)。
-        // hanxi 侧确实有 overlay 可对账:`airsnip/instance/instance.go:205-211` `Shot()` 投递后
+        // 截图:**判据档 = WindowAppears**,复探类名 `airsnip.overlay`。
+        // 判据出处(hanxi 源码实证):`airsnip/instance/prober.go:24-27` 原文「送达判据一律取外部
+        // 事实而非返回值:**截图等 `airsnip.overlay` 顶层窗在场**、设置面板等 `airsnip.settings`
+        // 在场(两者类名均为上游源码实证),窗不在场就报失败并由 service 给出提权/复探指引——
+        // 不自证成功」;执行形制 `airsnip/instance/instance.go:205-211` `Shot()` 投递后
         // `waitWin(WindowClassOverlay, pid, overlayWait) != 0`,包注释 :200-204 明写
-        // 「PostMessage 返 true 只证明消息入队……不自证成功」。百工**看过这条实证后仍然不接**,
-        // 因为"覆盖层在场"这个外部事实**既不能证实也不能证否**本次投递:
-        // ① 不可证实 —— 覆盖层可能是用户自己的热键 F1 / 上游托盘点出来的(同一 pid 同一类名,
-        //    `waitWin` 分不出是谁唤起的),拿它说"百工投的截图生效了"是把别人的动作记在自己账上;
-        // ② 不可证否 —— 覆盖层是**瞬态窗**(框选完/按 Esc 就没了),3s 轮询完全可能落在
-        //    "出现过又消失"之后,于是"窗不在场"会被读成"没送达",对着正在冻结的屏幕报假失败。
-        // 判据要成立,必须"出现即送达、缺席即未送达"两头都站得住(settings 就站得住:
-        // 面板常驻到用户关它)。这一档两头都漏,所以按 `ProofClass::Unprovable` 的口径
-        // 落「已投递(无法确认送达)」,回执条**永远不许出现"已截图"这一类完成时**。
-        // 回切成本:把本条 `proof_class` 改成 `WindowAppears` 即启用 `airsnip.overlay` 复探,
-        // 执行面(`bg-app::bootstrap::win_command_flow`)已按判据档分流,不需要再改代码。
+        // 「PostMessage 返 true 只证明消息入队……不自证成功」。
+        // **本条曾被写错(2026-12-04 D25 接线轮)**:任务书把「覆盖层是瞬态窗、可能是别人唤起的」
+        // 读成"两头都漏",据此判 Unprovable;实为 hanxi 与仓内文档(`UI-AIRSNIP.md:76`、`:102(T6)`、
+        // `ACCEPTANCE.md:160`「复探 overlay/pin/settings」)相反的说法。现以 hanxi `prober.go:24-27`
+        // 为准回正,两条顾虑由执行面的既有闸口分别接住,不为此另造判据:
+        // ① 不可归因(用户自己的热键 F1 / 托盘点出来的同一 pid 同一类名)→ **投递前该窗已在场就不算
+        //    本次点击的证据**(`bg-app::bootstrap::win_command_flow` 的 `present_before`,与 settings
+        //    共用同一段代码,回执退回「已投递(无法确认送达)」档);
+        // ② 瞬态窗"出现过又消失"→ 缺席那一头**从不宣布失败**,只说"3s 内没有出现 airsnip.overlay
+        //    窗口——无法确认送达",并把"窗口被立刻关掉"列为常见原因之一(见 `command_receipt` 的④档)。
+        // 回执确认的永远只是**窗在场**这个外部事实,不是"已截图":完成时("已截图")在任何档都不许出现。
         // 话术逐字取前端 `airsnip.ts:49-56` 的 titleFor 三档 + 百工侧补 absent/external/unconfirmed
         // 三档(D25:装配根按实例状态取话术,`starting` 档仍是钮面 tooltip,见下方注释)。
         ToolAction {
             id: "shot".into(),
             label: "截图".into(),
-            proof_class: ProofClass::Unprovable,
+            proof_class: ProofClass::WindowAppears,
             title_for: vec![
                 ("starting".into(), "启动中，请稍候…".into()),
                 (
@@ -156,12 +159,22 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
             ],
             ..Default::default() // scope 默认 Module:截图作用于模块,不指名版本
         },
-        // 贴图:**无判据** —— `instance/instance.go:213-216` 的 `Pin()` 只 postCmd 不回看,
-        // `prober.go:22-27` 原话「贴图(40002)无独立窗可对账(剪贴板无位图时上游本就不建
-        // 贴图窗,属正常语义),维持"尽力投递"口径」;hanxi 因此刻意不给它托盘入口
-        // (module.go:99-113 只供 launch/shot)。话术必须落「已投递(无法确认送达)」,
-        // 而分态位仍照前端 airsnip.ts:60-66 填(那句"剪贴板无位图时上游不会创建贴图"
-        // 正是无判据的根因,必须留在钮上而不是被话术吃掉)。
+        // 贴图:**无判据**(三颗命令钮里唯一连"外部事实"都没有的一颗)—— 判据出处 hanxi
+        // `prober.go:26-27` 原话「贴图（40002）无独立窗可对账（剪贴板无位图时上游本就不建
+        // 贴图窗，属正常语义），维持"尽力投递"口径」;执行形制 `instance.go:213-216` 的
+        // `Pin()` 只 postCmd **不回看**(与上面 Shot 的 `waitWin(WindowClassOverlay,…)`、
+        // 下面 ShowSettings 的 `waitWin(WindowClassSettings,…)` 正好对照);hanxi 因此刻意
+        // 不给它托盘入口(module.go:99-113 只供 launch/shot)。方言表里那个 `airsnip.pin`
+        // 类名只是事实台账,执行面**不会去复探**(闸在 `bg-app::bootstrap::proof_window_for`)。
+        // **话术升级(2026-12-04)**:不满足于通用的「已投递(无法确认送达)」,按 hanxi 的
+        // 回执口径把"**为什么**确认不了、以及没反应为什么可能是正常的"写进分态位 ——
+        // `service.go:515` 原文「已请求把剪贴板内容贴到屏幕（剪贴板无位图时上游不会创建贴图）」,
+        // `prober.go:27` 补一句「属正常语义」。百工侧这句拆成两半走既有的 `{line}\n{fact}` 装配
+        // (`bg-app::bootstrap::command_payload`:状态话术 + 事实句):"已请求、不宣布做成"由
+        // 事实句里逐字取的 `ProofClass::Unprovable.phrase()` 承担,**为什么确认不了**由分态位
+        // 承载(状态行同时是钮面 tooltip,写成"已请求…"会在点之前就说完成时,故取描述语气)。
+        // 不为此开第三个话术源:判据单源仍是 `proof_class`,引擎永远不替上游宣布"已贴图"
+        // (完成时禁例钉在 `crates/bg-app/tests/airsnip_commands.rs` 与 bootstrap 的三态回执测试)。
         ToolAction {
             id: "pin".into(),
             label: "贴图".into(),
@@ -170,11 +183,11 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
                 ("starting".into(), "启动中，请稍候…".into()),
                 (
                     "running".into(),
-                    "把剪贴板内容钉在屏幕上（等价上游热键 F3 / 托盘「从剪贴板贴图」）".into(),
+                    "把剪贴板内容钉在屏幕上（等价上游热键 F3 / 托盘「从剪贴板贴图」；剪贴板无位图时上游不会创建贴图，没反应可能只是剪贴板里没图）".into(),
                 ),
                 (
                     "stopped".into(),
-                    "启动 AirSnip 并把剪贴板内容贴到屏幕（剪贴板无位图时上游不会创建贴图）".into(),
+                    "启动 AirSnip 并把剪贴板内容贴到屏幕（剪贴板无位图时上游不会创建贴图，没反应可能只是剪贴板里没图）".into(),
                 ),
                 (
                     "absent".into(),
@@ -182,7 +195,7 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
                 ),
                 (
                     "external".into(),
-                    "检测到你自己启动的 AirSnip（非百工托管）：命令投给在场那个实例；它若以管理员运行而百工未提权，消息会被系统静默拦截".into(),
+                    "检测到你自己启动的 AirSnip（非百工托管）：命令投给在场那个实例；它若以管理员运行而百工未提权，消息会被系统静默拦截，而剪贴板无位图时上游本就不建贴图窗（属正常语义）".into(),
                 ),
                 (
                     "unconfirmed".into(),
@@ -195,11 +208,11 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         // `ShowSettings()` 的 waitWin),且 hanxi 把 posted/focused 分成两态返回
         // (原注「posted 为真而 focused 为假是合法现状……调用方如实分说,不把它包装成成功」)
         // —— 这正是分态话术要承载的东西。话术照 airsnip.ts:135-140。
-        // **为什么这颗钮可以确认而截图不行**(判据两头都要站得住,见上面 shot 条目①②):
-        // 设置面板是**常驻窗**——出现即说明命令被处理了,3s 内不出现就说"没送达"也站得住。
-        // 执行侧还多一道归因闸:投递**前**该窗就在场(用户自己开过面板)时,百工不把它的在场
-        // 算作本次点击的证据,回执退回"已投递(无法确认送达)"档
-        // (`bg-app::bootstrap::win_command_flow` 的 `proof_before`)。
+        // **这颗钮与截图同档(`WindowAppears`)但窗的脾性不同**:设置面板是**常驻窗**——出现即说明
+        // 命令被处理了,3s 内不出现说"没送达"站得住;overlay 是**瞬态窗**,缺席那一头只说"无法确认"
+        // 不说失败(逐条见上面 shot 条目的①②)。两者的复探与归因走**同一段代码**:投递**前**该窗
+        // 就在场(用户自己开过面板/自己按过 F1)时,百工不把它的在场算作本次点击的证据,
+        // 回执退回"已投递(无法确认送达)"档(`bg-app::bootstrap::win_command_flow` 的 `present_before`)。
         ToolAction {
             id: "settings".into(),
             label: "打开设置面板".into(),

@@ -790,6 +790,17 @@ pub fn terminate_error_text(err: &bg_win32::terminate::TerminateError) -> String
 ///
 /// **不许把 Ok 一律当成功**:`AlreadyGone` 要说"它本来就已经退了"(中性档),
 /// `survivors`/`failures` 非空要说"没杀干净"(危险档),即便引擎回的是 Ok。
+///
+/// **两档窗数不是一回事**(真机 2026-12-04 的 airsnip 回执:`top_windows: 0`、
+/// `posted_windows: 3`、`stage: ExitedGracefully`、`waited_ms: 7`):
+/// - `info.top_windows` 取 [`bg_win32::window::windows_for_pid`] = **可见 + 标题非空**的过滤档
+///   (与唤窗同一判据,`crates/bg-win32/src/window.rs:751-758`),给"有没有窗可唤"用;
+/// - `report.posted_windows` 取 `graceful_close_by_pid` → `pid_windows(pid, false)` =
+///   **不过滤可见性/标题**(`window.rs:772-778`,判据出处 hanxi flclash
+///   `instance/close_windows.go:23-30`:消息窗、隐藏辅助窗也要收到退出信号)。
+///
+/// 所以隐藏消息窗型的程序(airsnip 的 `airsnip.hidden`)可以"探测到 0 个"却投中 3 个。
+/// **`top_windows` 只能用于展示,不参与"要不要等宽限"的决定**(见 [`grace_skipped`])。
 pub fn terminate_receipt(
     info: &TargetInfo,
     report: &bg_win32::terminate::TerminateReport,
@@ -826,7 +837,8 @@ pub fn terminate_receipt(
         ),
         S::ForcedNoWindow => (
             format!(
-                "{target}{path} 没有自己的顶层窗口，优雅退出没处可投 → 已强杀结束（未消耗宽限）。"
+                "{target}{path} 的优雅退出信号一个都没投出去（投中 {} 个窗口，探测到顶层窗 {} 个）→ 已强杀结束（没消耗宽限）。它可能确实没有自有窗口，也可能是百工与它完整性不同、投递被系统拦下——两档窗数的过滤口径不同，见函数头注。",
+                report.posted_windows, info.top_windows
             ),
             3,
         ),
@@ -887,6 +899,63 @@ pub fn terminate_receipt(
         tone = 1;
     }
     (lines.join("\n"), tone)
+}
+
+/// 这趟**有没有跳过优雅宽限**。判据只取回执里的事实:用户点的档位(`mode`)与内核
+/// 实际走到的终态(`stage`),终态里代表"没等宽限"的只有 `ForcedImmediate`(Immediate 档)
+/// 与 `ForcedNoWindow`(一个窗都没投出去,`bg-win32::terminate::next_step` 的
+/// `posted_windows == 0` 分支,照 hanxi `packages/go/supervisor/engine.go:286-293`)。
+///
+/// **绝不允许由 `TargetInfo.top_windows` 推导**(真机 2026-12-04:airsnip `top_windows: 0`
+/// 而 `posted_windows: 3`、7ms 优雅退出 —— 探测走"可见+标题"过滤、投递不过滤,
+/// 两个数不是同一个问题)。拿 0 个顶层窗去决定"不必等宽限",等于把一件 7 毫秒就能
+/// 自己退干净的事硬杀成 TerminateProcess,正是本项目"把没做成说成做成"的反面:
+/// **把本可优雅的说成必须暴力**。测试
+/// `crates/bg-app/src/host_view.rs` 的 `grace_skip_never_keys_on_top_window_count` 钉住它。
+pub fn grace_skipped(report: &bg_win32::terminate::TerminateReport) -> bool {
+    use bg_win32::terminate::TerminateMode as M;
+    use bg_win32::terminate::TerminateStage as S;
+    matches!(report.mode, M::Immediate)
+        || matches!(report.stage, S::ForcedImmediate | S::ForcedNoWindow)
+}
+
+/// 回执末行「策略：…」的括号段:mode 标签之外,**宽限是被谁跳过的**要说得出口。
+/// `ForcedNoWindow` 下 mode 标签仍是 `graceful_then_force` —— 只念标签会让用户以为
+/// 百工等满了宽限,而实际是投递结果(0 个窗)让它直接落到强杀。
+pub fn terminate_policy_note(report: &bg_win32::terminate::TerminateReport) -> String {
+    use bg_win32::terminate::TerminateStage as S;
+    if !report.stage.forced() {
+        return "（未动用强杀）".to_string();
+    }
+    match report.stage {
+        S::ForcedNoWindow => format!(
+            "（走了强杀分支：优雅信令一个都没投出去，没等宽限；实际投递 {} 个窗口）",
+            report.posted_windows
+        ),
+        S::ForcedAfterGrace => format!("（走了强杀分支：宽限 {}ms 耗尽）", report.waited_ms),
+        _ => "（走了强杀分支）".to_string(),
+    }
+}
+
+/// 「策略」整行 + 载荷位 `skipped_grace` 的**唯一装配点**:句子与布尔位必须出自同一次判定,
+/// 不在装配根另算一遍(那会出现"话术说没杀干净、位上说跳过宽限"的两种账)。
+///
+/// `info` 在这里**只用于展示性核对**:它的 `top_windows` 是"可见+有标题"那一档的探测数,
+/// 与投递档的 `posted_windows` 不是一个量(见 [`terminate_receipt`] 头注的真机形状:
+/// `top_windows: 0` / `posted_windows: 3` / 7ms 优雅退出)。
+/// **谁拿 `info.top_windows == 0` 去决定跳过宽限,就把隐藏消息窗型的程序(airsnip)硬杀了** ——
+/// `grace_skip_never_keys_on_top_window_count` 会在这种写法下红。
+pub fn terminate_policy(
+    info: &TargetInfo,
+    report: &bg_win32::terminate::TerminateReport,
+) -> (String, bool) {
+    let _ = info; // 窗数不参与本判定;这一位留着是为了让判据的**入参形状**说明它不该被用
+    let line = format!(
+        "策略：{}{}",
+        report.mode.label(),
+        terminate_policy_note(report)
+    );
+    (line, grace_skipped(report))
 }
 
 #[cfg(test)]
@@ -1227,17 +1296,34 @@ mod tests {
                 .unwrap_or_else(|| panic!("airsnip 应下发 {id} 动作"))
                 .clone()
         };
-        // **可对账 / 不可对账在这一层就要看得出**:settings 带窗判据,shot/pin 不带
+        // **可对账 / 不可对账在这一层就要看得出**:shot/settings 带窗判据,pin 不带
+        // (判据出处 hanxi `airsnip/instance/prober.go:24-27`,2026-12-04 回正:
+        // 截图等 `airsnip.overlay` 在场、设置面板等 `airsnip.settings` 在场,贴图无独立窗可对账)
         let settings = row("settings");
         assert_eq!(settings["proof_class"], "WindowAppears");
         assert_eq!(settings["phrase"], "已投递(等待目标窗出现确认)");
         let shot = row("shot");
         assert_eq!(
-            shot["proof_class"], "Unprovable",
-            "截图的覆盖层窗既不可归因也不可证否(spec.rs 的 shot 条目),判据档必须是 Unprovable"
+            shot["proof_class"], "WindowAppears",
+            "截图的送达判据就是 overlay 窗在场(spec.rs 的 shot 条目引 prober.go:24-27)"
         );
-        assert_eq!(shot["phrase"], "已投递(无法确认送达)");
+        assert_eq!(shot["phrase"], "已投递(等待目标窗出现确认)");
         assert_eq!(row("pin")["proof_class"], "Unprovable");
+        assert_eq!(row("pin")["phrase"], "已投递(无法确认送达)");
+        // pin 的分态位必须自带"为什么确认不了"(hanxi `service.go:515` 的口径):
+        // 通用回执只说无法确认,不说明"没反应可能本就正常",信息量不够
+        assert!(
+            bg_modules::airsnip::spec()
+                .actions
+                .iter()
+                .find(|a| a.id == "pin")
+                .unwrap()
+                .title_for
+                .iter()
+                .filter(|(s, _)| s == "running" || s == "stopped" || s == "external")
+                .all(|(_, text)| text.contains("剪贴板无位图")),
+            "贴图每个会投递的档都得解释它为什么确认不了"
+        );
         assert!(
             shot["title_for"].as_array().is_some_and(|v| !v.is_empty()),
             "airsnip shot 的分态话术不该在装配根被丢掉"
@@ -1800,13 +1886,21 @@ mod tests {
         );
         assert_eq!(tone, 3);
 
+        // ForcedNoWindow 的成因必须落在**投递结果**上,不许写成"它没有顶层窗口"
+        // (那是探测档的数,与投递档不是一条判据)
         let (nowin, _) = terminate_receipt(
             &info,
             &fake_report(S::ForcedNoWindow, &[4321], &[4321], &[], &[]),
         );
         assert!(
-            nowin.contains("没有自己的顶层窗口") && nowin.contains("强杀"),
+            nowin.contains("一个都没投出去")
+                && nowin.contains("强杀")
+                && nowin.contains("投中 0 个"),
             "{nowin}"
+        );
+        assert!(
+            !nowin.contains("没有自己的顶层窗口"),
+            "不许拿探测窗数当强杀成因:{nowin}"
         );
 
         let (after, _) = terminate_receipt(
@@ -1868,6 +1962,73 @@ mod tests {
             "{partial}"
         );
         assert_eq!(tone, 1);
+    }
+
+    /// **跳过宽限的判据不得来自 `top_windows`**(真机 2026-12-04 的 airsnip 回执:
+    /// `top_windows: 0`、`posted_windows: 3`、`stage: ExitedGracefully`、`waited_ms: 7`)。
+    ///
+    /// 两条窗数不是一条判据:探测档 `windows_for_pid` 过滤"可见+有标题",投递档
+    /// `graceful_close_by_pid` 不过滤(隐藏消息窗也要收到 WM_CLOSE)。谁要是写
+    /// `info.top_windows == 0 → 跳过宽限`,对 airsnip 这类"只有隐藏消息窗"的程序就是
+    /// **把 7ms 能优雅退出的进程硬杀**——本测试在这种写法下必须红。
+    #[test]
+    fn grace_skip_never_keys_on_top_window_count() {
+        use bg_win32::terminate::TerminateStage as S;
+        // 真机形状:探测说"没有可见顶层窗",投递却投中了 3 个,7ms 就自己退了
+        let mut info = fake_target(4321, "airsnip.exe", Some("d:\\bg\\airsnip.exe"));
+        info.top_windows = 0;
+        let mut graceful = fake_report(S::ExitedGracefully, &[4321], &[], &[], &[]);
+        graceful.posted_windows = 3;
+        graceful.waited_ms = 7;
+        assert_eq!(info.top_windows, 0, "靶子就是「零可见窗」那一档");
+        assert!(
+            !grace_skipped(&graceful),
+            "top_windows=0 而 posted_windows=3 时宽限没有被跳过,判据取投递结果"
+        );
+        // 装配点也吃 info(窗数就在手边),这条断言挡的就是"顺手拿 top_windows 决定"的写法
+        let (line, skipped) = terminate_policy(&info, &graceful);
+        assert!(!skipped, "零可见窗 + 投中 3 个 = 没跳过宽限:{line}");
+        assert!(
+            line.contains("graceful_then_force") && line.contains("（未动用强杀）"),
+            "{line}"
+        );
+        let (text, _) = terminate_receipt(&info, &graceful);
+        assert!(
+            text.contains("没有强杀") && !text.contains("没处可投"),
+            "回执不许拿探测窗数编出「没处可投」:{text}"
+        );
+
+        // 反证:真没投出去一个(posted_windows=0 → ForcedNoWindow)才算跳过宽限,
+        // 且成因说的是**投递结果**,不是窗数
+        let mut starved = fake_report(S::ForcedNoWindow, &[4321], &[4321], &[], &[]);
+        starved.posted_windows = 0;
+        starved.waited_ms = 0;
+        assert!(grace_skipped(&starved), "一个都没投出去就是没等宽限");
+        // 与上面同一个 info(top_windows 仍是 0)推出**相反**结论:差异全在投递结果上
+        let (line, skipped) = terminate_policy(&info, &starved);
+        assert!(skipped, "posted_windows=0 才算跳过宽限:{line}");
+        assert!(
+            line.contains("一个都没投出去") && line.contains("投递 0 个"),
+            "跳过宽限要说清是被投递结果跳过的:{line}"
+        );
+
+        // 同一份 info(top_windows 仍是 0)在 Immediate 档下才算"按用户要求跳过"——
+        // 判据来自 mode/stage,与窗数无关:两个 case 的窗数一样,结论却相反
+        let mut immediate = fake_report(S::ForcedImmediate, &[4321], &[4321], &[], &[]);
+        immediate.mode = bg_win32::terminate::TerminateMode::Immediate;
+        immediate.posted_windows = 0;
+        assert!(grace_skipped(&immediate));
+        assert_eq!(terminate_policy_note(&immediate), "（走了强杀分支）");
+        // 宽限耗尽的强杀**不算跳过**:等满了才动手,话术要把这段时间念出来
+        let mut exhausted = fake_report(S::ForcedAfterGrace, &[4321], &[4321], &[], &[]);
+        exhausted.posted_windows = 3;
+        exhausted.waited_ms = 2000;
+        assert!(!grace_skipped(&exhausted), "等满宽限后强杀不是跳过宽限");
+        assert!(
+            terminate_policy_note(&exhausted).contains("宽限 2000ms 耗尽"),
+            "{:}",
+            terminate_policy_note(&exhausted)
+        );
     }
 
     /// 分流判据:拒杀名单与"看不清身份"都不出确认框;只有可杀 + 没勾过才 Ask。

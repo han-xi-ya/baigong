@@ -1,9 +1,13 @@
 //! airsnip —— 截图工具(首个真集成)。
 //! 方言:上游无 CLI/无管道,命令走隐藏消息窗 WM_COMMAND(40001 截图/40002 贴图/
-//! 40003 设置);**送达判据只认常驻窗**:设置面板复探 `airsnip.settings`,
-//! 截图/贴图无可靠外部事实(覆盖层瞬态且不可归因、贴图上游本就不保证建窗)→ 一律
-//! 落 `ProofClass::Unprovable`,话术停在「已投递(无法确认送达)」,不信 PostMessage 返回值,
-//! 也不把别人的窗记在自己账上(逐条实证见 `spec.rs` 的 actions 注释)。
+//! 40003 设置);**送达判据 = 上游窗口的外部事实**:截图复探 `airsnip.overlay`、
+//! 设置面板复探 `airsnip.settings`,**只有贴图无判据**(剪贴板无位图时上游本就不建贴图窗,
+//! 属正常语义)→ 落 `ProofClass::Unprovable`,话术停在「已投递(无法确认送达)」。
+//! 判据逐字出处 hanxi `airsnip/instance/prober.go:24-27`「送达判据一律取外部事实而非返回值:
+//! 截图等 airsnip.overlay 顶层窗在场、设置面板等 airsnip.settings 在场……贴图(40002)无独立窗
+//! 可对账……维持"尽力投递"口径」;逐条裁决见 `spec.rs` 的 actions 注释。
+//! 两条纪律照旧:不信 PostMessage 返回值(UIPI 会静默丢),也不把别人唤起的窗记在自己账上
+//! (归因闸 `bg-app::bootstrap::win_command_flow` 的 `present_before`)。
 //! 投递执行面在装配根:`bg-app::bootstrap::win_command_flow`(D25,2026-12-04 接线)。
 //! 退出 = 对消息窗投 WM_CLOSE(逐字等价上游托盘「退出」),Guard::stop 的优雅通道。
 //! 事实源:hanxi internal/modules/airsnip(commands_windows.go,2026-12-03 真机复核)。
@@ -42,15 +46,22 @@ impl Module for AirSnip {
         Some(&spec::SPEC)
     }
 
-    /// 方言面只剩**台账**:命令 ID 表与复探类名。
+    /// 方言面只剩**台账**:命令 ID 表、复探类名、置前目标。
     ///
     /// `commands.table` 自 D25(2026-12-04)起是**执行面的数据源**,不再是纯诊断键:
     /// 装配根 `bg-app::bootstrap::win_command_of` 按 `ids[动词]` 取 WM_COMMAND 的 wparam,
     /// 经 [`Guard::send_command`] 投给在场实例(`bg-artifact::spec::Messenger::WinCommand`
     /// 的头注就把这条轴指给方言:「命令 ID 表在模块方言」)。
     /// **这里只给事实,不给判据**:能否确认送达由 `spec.actions[].proof_class` 决定
-    /// (`proof_classes` 列出的是"若可回读该复探哪个类名";`shot`/`pin` 落 Unprovable,
-    /// 执行面因此压根不去复探 overlay/pin —— 判据单源见 `bg-artifact::spec::ProofClass`)。
+    /// (`proof_classes` 列出的是"若可回读该复探哪个类名";`pin` 落 Unprovable,
+    /// 执行面因此压根不去复探它 —— 判据单源见 `bg-artifact::spec::ProofClass`)。
+    /// `focus_windows` 是**逐动词的窗口事实**,不是送达判据的一轴:确认到窗在场之后,
+    /// 该不该把那个窗唤到前台、以及回执能不能提"任务栏",取决于上游这一颗有没有
+    /// "可聚焦主窗"的概念。判据出处 hanxi `airsnip/service.go:509` 原话
+    /// 「focused 仅对 settings 有意义:截图/贴图本就没有"可聚焦主窗"概念」——
+    /// hanxi 把它放在**动词分派**里(不在共享内核),百工跟着它的形状走:
+    /// settings 给类名,shot/pin 给 null(装配根据此跳过 `focus_for_pid`,
+    /// 见 `bg-app::bootstrap::win_command_flow` 的 `brought`)。
     async fn rpc(
         &self,
         method: &str,
@@ -61,6 +72,7 @@ impl Module for AirSnip {
             "commands.table" => Ok(json!({
                 "ids": {"shot": CMD_SHOT, "pin": CMD_PIN, "settings": CMD_SETTINGS},
                 "proof_classes": {"shot": CLASS_OVERLAY, "pin": CLASS_PIN, "settings": CLASS_SETTINGS},
+                "focus_windows": {"shot": null, "pin": null, "settings": CLASS_SETTINGS},
             })),
             // 截图 / 贴图 / 打开设置面板**不在这里回话**:它们是装配根接的实投递
             // (`bg-app::bootstrap::hosted_action` 的 `win_command_flow` 分支 → Guard 命令口),
@@ -110,6 +122,9 @@ mod tests {
         let proofs = v["proof_classes"]
             .as_object()
             .expect("proof_classes 必须是 动词 → 复探类名 的映射");
+        let focus = v["focus_windows"]
+            .as_object()
+            .expect("focus_windows 必须是 动词 → 置前目标 的映射");
         assert_eq!(
             ids.values().collect::<std::collections::HashSet<_>>().len(),
             ids.len(),
@@ -136,12 +151,31 @@ mod tests {
                     "{verb} 声明 WindowAppears 却没有复探类名:判据是空头支票"
                 );
             }
+            // **置前目标只能是"确认到场的那一类"**:装配根只在复探确认之后才去唤窗
+            // (`win_command_flow` 的 `brought`),给一个没有复探类名的动词就等于让回执
+            // 承诺去唤一个百工从没看见的窗。键集也须与命令表齐,否则表里冒出第四个动词。
+            assert!(
+                focus.contains_key(verb.as_str()),
+                "{verb} 在 focus_windows 里没有位(缺位 = 装配根读不到,行为随 serde 兜底漂移)"
+            );
+            let focus_target = &focus[verb.as_str()];
+            if focus_target.is_string() {
+                assert!(
+                    proofs.get(verb).and_then(|c| c.as_str()) == focus_target.as_str(),
+                    "{verb} 的置前目标与复探类名不一致:唤的将是另一个窗"
+                );
+            }
         }
         // 三颗钮的命令 ID 与类名逐字对上游实证(出处见本文件头注与 spec.rs)
         assert_eq!(ids["shot"], serde_json::json!(CMD_SHOT));
         assert_eq!(ids["pin"], serde_json::json!(CMD_PIN));
         assert_eq!(ids["settings"], serde_json::json!(CMD_SETTINGS));
         assert_eq!(proofs["settings"], serde_json::json!(CLASS_SETTINGS));
+        assert_eq!(proofs["shot"], serde_json::json!(CLASS_OVERLAY));
+        // hanxi `service.go:509`「focused 仅对 settings 有意义」——shot/pin 明确不给目标,
+        // 不是"忘了填":写成 null 与写成字符串,在装配根上是两条不同的回执句子
+        assert_eq!(focus["settings"], serde_json::json!(CLASS_SETTINGS));
+        assert!(focus["shot"].is_null() && focus["pin"].is_null());
     }
 
     /// **边界回执已撤下**:shot/pin/settings 不再由方言层回一句"通道还没接上"。

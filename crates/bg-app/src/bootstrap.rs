@@ -713,26 +713,17 @@ async fn terminate_flow(
             }));
         }
     };
-    let (mut text, mut tone) = match result {
+    let (mut text, mut tone, skipped_grace) = match result {
         Ok(report) => {
-            let forced = report.stage.forced();
             let (t, tone) = crate::host_view::terminate_receipt(&info, &report);
-            // 是否走了强杀分支必须说得出口(§2 第三行);mode 一并在内(跳过宽限要留痕)
-            (
-                format!(
-                    "{t}\n策略：{}{}。",
-                    report.mode.label(),
-                    if forced {
-                        "（走了强杀分支）"
-                    } else {
-                        "（未动用强杀）"
-                    }
-                ),
-                tone,
-            )
+            // 是否走了强杀分支、宽限有没有被跳过,与上屏的句子**同一次判定**
+            // (判据 = 回执的 mode/stage/posted_windows,不取 `info.top_windows`,
+            //  理由见 `host_view::terminate_policy`)
+            let (policy, skipped_grace) = crate::host_view::terminate_policy(&info, &report);
+            (format!("{t}\n{policy}。"), tone, skipped_grace)
         }
-        // Err = 根本没动手(名单拒 / 身份不足 / 无权限 / PID 复用)
-        Err(e) => (crate::host_view::terminate_error_text(&e), 1),
+        // Err = 根本没动手(名单拒 / 身份不足 / 无权限 / PID 复用)——没动手就谈不上跳过宽限
+        Err(e) => (crate::host_view::terminate_error_text(&e), 1, false),
     };
     // 「以后这个模块不再问」:只在机主**勾了并且真的动手了**之后落盘(§2 表格第三行)
     if args.get("remember").and_then(|v| v.as_bool()) == Some(true) {
@@ -752,7 +743,7 @@ async fn terminate_flow(
         "stage": "terminate",
         "tone": tone,
         "message": text,
-        "skipped_grace": matches!(mode, TerminateMode::Immediate),
+        "skipped_grace": skipped_grace,
     }))
 }
 
@@ -765,11 +756,13 @@ async fn terminate_flow(
 /// 拿"启动中"去描述一次并发的卸载,是把话术表当成真的状态源(档案 #32 的镜像)。
 pub const COMMAND_STATES: &[&str] = &["absent", "stopped", "running", "external", "unconfirmed"];
 
-/// 投递之后等"可对账窗"出现的上限。
-/// 出处:`docs/refactor/UI-AIRSNIP.md:87`「投递 → `wait_for_class(proof, 3s)`;无判据动作如实标注」;
-/// hanxi 侧同类等待是 2s(`airsnip/instance/instance.go:32-38` 的 `settingsFocusWait`/`overlayWait`,
-/// 那边注释给了实证依据:热键到画面 124ms)。取任务书档 3s:冷启动后消息循环刚起、
-/// 面板首帧更慢,宁可多等一秒再对用户说"没出现"。
+/// 投递之后等"可对账窗"出现的上限。**`airsnip.overlay`(截图)与 `airsnip.settings`(设置)
+/// 共用这一位**——同一趟复探逻辑、同一个等待时长,不给某个动词单开一档(口径分裂的源头)。
+/// 取 3s 的出处:`docs/refactor/UI-AIRSNIP.md:87`「投递 → `wait_for_class(proof, 3s)`;无判据动作如实标注」
+/// 与 `:102`(T6 验收点)「3s 未出现报未响应」;hanxi 侧同类等待是 2s
+/// (`airsnip/instance/instance.go:32-38` 的 `settingsFocusWait`/`overlayWait`,包级变量,
+/// 生产值 2s,那边注释给了实证依据:热键到画面 124ms)。取文档档 3s:冷启动后消息循环刚起、
+/// 面板首帧更慢,宁可多等一秒再对用户说"没出现"——**两家的差别只在容忍度,不在判据形状**。
 const COMMAND_PROOF_WAIT_MS: u32 = 3000;
 
 /// 一条已接线的消息窗命令。**数据全在方言层,装配根零命令 id**:
@@ -777,10 +770,14 @@ const COMMAND_PROOF_WAIT_MS: u32 = 3000;
 ///   出处 hanxi `airsnip/commands_windows.go` + 上游 `src/app/mod.rs` 的 IDM_*);
 /// - `proof_window` = 方言给出的复探类名。**拿不拿去复探不由这里决定**,
 ///   判据是 spec 的 `ToolAction::proof_class`(见 [`win_command_flow`]):
-///   方言层只知道"有没有这么个窗",能不能算送达是声明面的事。
+///   方言层只知道"有没有这么个窗",能不能算送达是声明面的事;
+/// - `focus_window` = 确认后该唤到前台的窗类名(方言层的窗口事实,airsnip 只有 settings
+///   有:hanxi `airsnip/service.go:509`「focused 仅对 settings 有意义:截图/贴图本就没有
+///   "可聚焦主窗"概念」)。`None` = 这一颗**不做置前**,回执也不提"任务栏"。
 struct WinCommand {
     id: u32,
     proof_window: Option<String>,
+    focus_window: Option<String>,
 }
 
 /// 这条动词是不是本模块的"消息窗命令钮"?两条判据都是数据,没有 id 名单:
@@ -820,7 +817,19 @@ async fn win_command_of(
         .and_then(|v| v.as_str())
         .map(str::to_string)
         .filter(|s| !s.is_empty());
-    Some(WinCommand { id, proof_window })
+    // 置前目标是**方言层的窗口事实**,与送达判据分轴(spec 的 proof_class 管"能不能算送达",
+    // 这一位管"送达之后该不该把窗唤到眼前")。读法与 proof_classes 同形:缺位/null/空串一律 None。
+    let focus_window = table
+        .get("focus_windows")
+        .and_then(|p| p.get(method))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .filter(|s| !s.is_empty());
+    Some(WinCommand {
+        id,
+        proof_window,
+        focus_window,
+    })
 }
 
 /// 落位目录**判读失败**时命令钮的拒语(其余动词返回 None = 不归引擎管)。
@@ -870,8 +879,12 @@ struct DeliverFacts<'a> {
     /// 投递前该窗就已在场 → 它的在场不能归因于本次点击(归因闸)
     present_before: bool,
     confirmed: bool,
-    /// 确认送达后有没有真的把它置前(hanxi `instance.go:218-232` 的 posted/focused 两态)
-    brought: bool,
+    /// 确认送达后有没有真的把它置前(hanxi `instance.go:218-232` 的 posted/focused 两态)。
+    /// **三态**:`None` = 这一颗没有"可聚焦主窗"的概念,压根没试着置前 —— 判据是方言表的
+    /// `focus_windows`(hanxi `service.go:509`「focused 仅对 settings 有意义:截图/贴图本就
+    /// 没有"可聚焦主窗"概念」),对 overlay 谈"置前/任务栏"是编出来的第二件事;
+    /// `Some(true/false)` = 真试过,成了与否。
+    brought: Option<bool>,
 }
 
 /// 投递结果 → 回执事实句 + 是否算"这一趟有了结论"(**纯函数**:不开窗、不碰进程,
@@ -903,11 +916,16 @@ fn command_receipt(name: &str, f: &DeliverFacts<'_>) -> (String, bool) {
         );
     };
     if f.confirmed {
-        let focus = if f.brought {
-            String::new()
-        } else {
-            // hanxi 原话口径:「posted 为真而 focused 为假是合法现状……如实分说,不包装成成功」
-            "；未能把它置前，请在任务栏查看".to_string()
+        let focus = match f.brought {
+            // settings 这一支保留 hanxi 的原建议,逐字对 `service.go:521`
+            // 「已请求打开 AirSnip 设置面板（未能置前，请在任务栏查看）」——
+            // 它真有可聚焦主窗,这句是可执行的下一步(原注 `instance.go:218-232`:
+            // 「posted 为真而 focused 为假是合法现状……如实分说,不包装成成功」)。
+            Some(false) => "；未能把它置前，请在任务栏查看".to_string(),
+            // 置前成功、或这一颗压根没有可聚焦主窗(overlay/pin:hanxi `service.go:509`)——
+            // 都不该出现"任务栏"这类指引:对刚冻结全屏的覆盖层说"去任务栏找它的窗",
+            // 是替上游编出第二件事(档案 #32 的话术形态)。
+            _ => String::new(),
         };
         return (
             format!(
@@ -936,8 +954,10 @@ fn command_receipt(name: &str, f: &DeliverFacts<'_>) -> (String, bool) {
 
 /// 这条动作**该不该复探窗、复探哪个类名**。判据单源 = spec 的 `proof_class`,
 /// **不是方言表里有没有类名**:airsnip 的 `commands.table` 同时给出 overlay/pin/settings
-/// 三个类名(hanxi `commands_windows.go:59-61` 的实证事实),但 shot/pin 声明为
-/// `Unprovable`(见 `airsnip/spec.rs` 两条裁决)→ 这里返回 None,执行侧一次 EnumWindows
+/// 三个类名(hanxi `commands_windows.go:59-61` 的实证事实),但只有 `WindowAppears` 的那两位
+/// (shot → `airsnip.overlay`、settings → `airsnip.settings`,判据出处 hanxi
+/// `airsnip/instance/prober.go:24-27`)真去复探;`pin` 声明为 `Unprovable`
+/// (同文件 `:26-27`「贴图无独立窗可对账」)→ 这里返回 None,执行侧一次 EnumWindows
 /// 都不做。反向也成立:声明 WindowAppears 而方言没给类名 → 没有事实可看,同样 None
 /// (回执退回"无法确认送达"档,而不是拿一个不存在的窗当证据)。
 fn proof_window_for(action: &bg_artifact::spec::ToolAction, cmd: &WinCommand) -> Option<String> {
@@ -1012,9 +1032,11 @@ fn command_payload(
 ///   百工不拿拉起赌现场:状态说不清时先让机主刷新(与 `instance_probe` 把 Unknown 折进
 ///   unconfirmed、不许谎报 absent 的同一条纪律)。
 ///
-/// 送达判据在这里才真正生效:`proof_class == WindowAppears` 才复探窗,且加两道归因闸
-/// (投递前已在场就不算证据、置前失败另说一档);`Unprovable` 连窗都不去看,
-/// 回执停在「已投递(无法确认送达)」档 —— 截图/贴图因此永远不会出现"已截图/已贴图"。
+/// 送达判据在这里才真正生效:`proof_class == WindowAppears` 才复探窗(shot 等 overlay、
+/// settings 等 settings 窗,复探与置前**同一段代码**,类名由方言表给),且加两道归因闸
+/// (投递前已在场就不算证据、置前失败另说一档);`Unprovable`(pin)连窗都不去看,
+/// 回执停在「已投递(无法确认送达)」档。截图确认的也只是"overlay 窗在场"这个外部事实:
+/// 无论哪一档,回执都永远不会出现"已截图 / 已贴图"这类完成时。
 async fn win_command_flow(
     core: &Arc<Core>,
     exe_dir: Option<std::path::PathBuf>,
@@ -1068,9 +1090,14 @@ async fn win_command_flow(
         }
     }
     // 判据档分流(判据单源 = spec 的 `proof_class`,见 `proof_window_for` 头注):
-    // shot/pin 落 Unprovable → `proof` 恒 None,下面连一次 EnumWindows 都不会做
+    // shot → `airsnip.overlay`、settings → `airsnip.settings` 走下面同一段复探;
+    // pin 落 Unprovable → `proof` 恒 None,连一次 EnumWindows 都不会做
     // (不为拿不准的窗白跑一趟,更不给自己造"看到了别人的窗"的借口)。
     let proof = proof_window_for(action, &cmd);
+    // 置前目标 = 方言层的窗口事实(airsnip:只有 settings 有)。它与 `proof` 是**两条轴**:
+    // shot 有复探判据(overlay)却不该置前,pin 两样都没有,settings 两样都有。
+    // 只在确认到场之后才用得上 —— 从没看见窗就去抢 foreground 权,是拿猜测动手。
+    let focus = cmd.focus_window;
     let target = pid.unwrap_or(0); // 0 = 不限属主(bg_win32::window 的 pid=0 即"任一")
     let cmd_id = cmd.id;
     // 投递 + 复探都是 Win32 轮询(`send_command` 内部还要等消息窗在场,最多 3s),
@@ -1082,16 +1109,20 @@ async fn win_command_flow(
             .is_some_and(|c| !bg_win32::window::windows_by_class(c, Some(target)).is_empty());
         let posted = guard.send_command(cmd_id);
         let mut confirmed = false;
-        let mut brought = false;
+        // None = 这一颗没有可聚焦主窗(方言表没给目标),连一次 foreground 权都不去借
+        let mut brought: Option<bool> = None;
         if posted && !present_before {
             let found = proof
                 .as_deref()
                 .and_then(|c| bg_win32::window::wait_for_class(c, target, COMMAND_PROOF_WAIT_MS));
             if found.is_some() {
                 confirmed = true;
-                // 置前只对"面板类"窗有意义(hanxi `ShowSettings` 的 focused 态);pid 判不了
-                // (0)时不去唤,免得白跑一趟 foreground 权
-                brought = target != 0 && bg_win32::window::focus_for_pid(target);
+                // 置前只对"面板类"窗有意义(hanxi `service.go:509`「focused 仅对 settings
+                // 有意义」→ 目标类名走方言表 `focus_windows`);pid 判不了(0)时不去唤,
+                // 免得白跑一趟 foreground 权
+                if focus.is_some() {
+                    brought = Some(target != 0 && bg_win32::window::focus_for_pid(target));
+                }
             }
         }
         (guard, proof, posted, present_before, confirmed, brought)
@@ -1669,20 +1700,22 @@ mod tests {
         assert!(arg_version(&serde_json::Value::Null).is_none());
     }
 
-    /// **不可对账档的正面钉桩**(任务书 D25 第 2 条):截图/贴图走 `Unprovable`,
+    /// **不可对账档的正面钉桩**(任务书 D25 第 2 条):贴图走 `Unprovable`,
     /// 回执只能是「已投递(无法确认送达)」那一档,永远不许出现完成时。
+    /// (截图不再是这一档:判据出处 hanxi `airsnip/instance/prober.go:24-27` 以
+    /// `airsnip.overlay` 在场为送达事实,2026-12-04 回正,见 `shot_overlay_*` 两条。)
     /// 测试名即判据名:`unprovable_receipt_never_claims_completion`。
     #[test]
     fn unprovable_receipt_never_claims_completion() {
         let f = DeliverFacts {
-            proof: None, // Unprovable 档:装配根压根不去复探 overlay/pin
+            proof: None, // Unprovable 档:装配根压根不去复探(pin 在方言表里有类名也不看)
             wait_ms: COMMAND_PROOF_WAIT_MS,
             posted: true,
             present_before: false,
             confirmed: false,
-            brought: false,
+            brought: None, // 无判据档:压根没复探,也就压根没置前
         };
-        let (text, ok) = command_receipt("AirSnip 截图", &f);
+        let (text, ok) = command_receipt("AirSnip 贴图", &f);
         assert!(ok, "「已投递」就是这一档能说的全部事实,不必报红");
         assert!(
             text.starts_with(bg_artifact::spec::ProofClass::Unprovable.phrase()),
@@ -1694,7 +1727,8 @@ mod tests {
         }
     }
 
-    /// **可对账 / 不可对账的四种结局各说各的话**(判据 = spec 的 `proof_class`):
+    /// **可对账 / 不可对账的四种结局各说各的话**(判据 = spec 的 `proof_class`;
+    /// 这里取 settings 的形状:它既有复探类名又有置前目标):
     /// ① 窗出现 → 可确认;② 出现但没置前 → 仍算送达、另说一态(hanxi posted/focused 两态);
     /// ③ 投递前窗就在场 → **不算本次点击的证据**;④ 等不到窗 → 红档说"无法确认"。
     #[test]
@@ -1705,9 +1739,9 @@ mod tests {
             posted: true,
             present_before: false,
             confirmed: true,
-            brought: true,
+            brought: Some(true),
         };
-        let (text, ok) = command_receipt("AirSnip 截图", &base);
+        let (text, ok) = command_receipt("AirSnip 设置面板", &base);
         assert!(
             ok && text.contains("已确认送达") && text.contains("airsnip.settings"),
             "{text}"
@@ -1721,24 +1755,28 @@ mod tests {
             "置前成功不许带上置前失败的附注:{text}"
         );
 
-        // ② focused 为假是合法现状(hanxi instance.go:218-232 原注),要如实分说
+        // ② focused 为假是合法现状(hanxi instance.go:218-232 原注),要如实分说;
+        // settings 真有可聚焦主窗,所以它的指引(hanxi `service.go:521`「请在任务栏查看」)要留下
         let (t2, ok2) = command_receipt(
-            "AirSnip 截图",
+            "AirSnip 设置面板",
             &DeliverFacts {
-                brought: false,
+                brought: Some(false),
                 ..base
             },
         );
         assert!(ok2, "送达已确认,置前失败不是失败");
-        assert!(t2.contains("未能把它置前"), "{t2}");
+        assert!(
+            t2.contains("未能把它置前") && t2.contains("任务栏"),
+            "settings 的置前失败必须带上可执行的下一步:{t2}"
+        );
 
         // ③ 归因闸:窗本来就在 → 退回"无法确认",不许说已确认送达
         let (t3, ok3) = command_receipt(
-            "AirSnip 截图",
+            "AirSnip 设置面板",
             &DeliverFacts {
                 present_before: true,
                 confirmed: false,
-                brought: false,
+                brought: None,
                 ..base
             },
         );
@@ -1751,10 +1789,10 @@ mod tests {
 
         // ④ 等不到窗:红档 + 点名判据窗,不许说"已打开"
         let (t4, ok4) = command_receipt(
-            "AirSnip 截图",
+            "AirSnip 设置面板",
             &DeliverFacts {
                 confirmed: false,
-                brought: false,
+                brought: None,
                 ..base
             },
         );
@@ -1764,6 +1802,86 @@ mod tests {
             "{t4}"
         );
         assert!(!t4.contains("已打开") && !t4.contains("成功"), "{t4}");
+    }
+
+    /// **截图的正向档(判据回正 2026-12-04)**:hanxi `airsnip/instance/prober.go:24-27` 以
+    /// `airsnip.overlay` 顶层窗在场为截图的送达事实,`instance.go:205-211` 的 `Shot()` 就是这么
+    /// 判的 —— 投递后 overlay **新出现** = 已确认送达。类名取自方言表(`proof_classes.shot`),
+    /// 与 settings 共用 `command_receipt` 同一条分支,没有第二份复探逻辑。
+    /// 两条红线:①确认的只是"overlay 窗在场",绝不是"已截图";②overlay 没有可聚焦主窗
+    /// 的概念(hanxi `service.go:509`),方言表不给它置前目标 → 回执**不提任务栏**。
+    #[test]
+    fn shot_overlay_proof_confirms_when_window_appears_after_delivery() {
+        let spec = bg_modules::airsnip::spec();
+        let shot = spec.actions.iter().find(|x| x.id == "shot").unwrap();
+        let cmd = WinCommand {
+            id: bg_modules::airsnip::CMD_SHOT,
+            proof_window: Some(bg_modules::airsnip::CLASS_OVERLAY.to_string()),
+            focus_window: None,
+        };
+        let proof = proof_window_for(shot, &cmd);
+        assert_eq!(
+            proof.as_deref(),
+            Some(bg_modules::airsnip::CLASS_OVERLAY),
+            "shot 的复探类名必须来自方言表,且判据档现在是 WindowAppears"
+        );
+        let (text, ok) = command_receipt(
+            spec.name_cn,
+            &DeliverFacts {
+                proof: proof.as_deref(),
+                wait_ms: COMMAND_PROOF_WAIT_MS,
+                posted: true,
+                present_before: false,
+                confirmed: true,
+                brought: None, // 方言表没给 shot 置前目标 → 压根没试
+            },
+        );
+        assert!(
+            ok && text.contains("已确认送达") && text.contains("airsnip.overlay"),
+            "overlay 投递后新出现就是送达事实:{text}"
+        );
+        assert!(
+            !text.contains("已截图") && !text.contains("成功"),
+            "确认的是窗在场,不是替上游宣布截图完成:{text}"
+        );
+        assert!(
+            !text.contains("任务栏") && !text.contains("置前"),
+            "覆盖层没有可聚焦主窗,回执不许编一条置前叙事:{text}"
+        );
+    }
+
+    /// **截图的反向档(归因闸)**:overlay 在投递**前**就在场(用户自己按了 F1、或上游托盘
+    /// 刚点出来)→ 它的在场不能算本次点击的证据。回执退回「已投递(无法确认送达)」档,
+    /// 既不说"已确认送达",也不说"没送达"(窗确实在,只是不归因)。与 settings 走同一个
+    /// `present_before` 闸,不是为 shot 另写的一套。
+    #[test]
+    fn shot_overlay_already_present_before_delivery_is_not_evidence() {
+        let spec = bg_modules::airsnip::spec();
+        let shot = spec.actions.iter().find(|x| x.id == "shot").unwrap();
+        let cmd = WinCommand {
+            id: bg_modules::airsnip::CMD_SHOT,
+            proof_window: Some(bg_modules::airsnip::CLASS_OVERLAY.to_string()),
+            focus_window: None,
+        };
+        let proof = proof_window_for(shot, &cmd);
+        let (text, ok) = command_receipt(
+            spec.name_cn,
+            &DeliverFacts {
+                proof: proof.as_deref(),
+                wait_ms: COMMAND_PROOF_WAIT_MS,
+                posted: true,
+                present_before: true,
+                confirmed: false,
+                brought: None,
+            },
+        );
+        assert!(ok, "消息确实入队了,这一档不是失败");
+        assert!(
+            text.contains("无法确认送达") && text.contains("投递之前"),
+            "投递前已在场必须说明不可归因:{text}"
+        );
+        assert!(!text.contains("已确认送达"), "{text}");
+        assert!(!text.contains("已截图") && !text.contains("成功"), "{text}");
     }
 
     /// 没投出去就说"没投出去":无判据档也不许出现「已投递」(hanxi uipiAdvice 同口径,
@@ -1779,7 +1897,7 @@ mod tests {
                     posted: false,
                     present_before: false,
                     confirmed: false,
-                    brought: false,
+                    brought: None,
                 },
             );
             assert!(!ok, "消息没入队就是没做成");
@@ -1811,16 +1929,21 @@ mod tests {
         assert_eq!(a.phrase_for("absent"), "已投递(无法确认送达)");
     }
 
-    /// **可对账与不可对账的分流判据 = spec 的 `proof_class`**,不是方言表里有没有类名:
-    /// airsnip 的 `commands.table` 同时列出 overlay/pin/settings 三个窗类
-    /// (hanxi `airsnip/commands_windows.go:59-61` 的事实台账),而 shot/pin 标了 Unprovable
-    /// → 执行侧**一个窗都不去看**;settings 标了 WindowAppears → 给出 settings 类名。
+    /// **复探与置前的分流判据**:复探看不看 = spec 的 `proof_class`;置前做不做 = 方言表的
+    /// `focus_windows`。两条轴各自单源,谁也不从谁推出来:
+    /// - airsnip 的 `commands.table` 列出 overlay/pin/settings 三个窗类(hanxi
+    ///   `commands_windows.go:59-61` 的事实台账),但只有标 `WindowAppears` 的 shot/settings
+    ///   真去复探,pin 标 Unprovable → 执行侧**一个窗都不去看**;
+    /// - 置前目标只有 settings 有(hanxi `service.go:509`「focused 仅对 settings 有意义」),
+    ///   shot 即便确认了 overlay 也不去抢 foreground 权。
+    ///
     /// 测试名即判据名:`proof_gate_follows_spec_not_dialect_table`。
     #[test]
     fn proof_gate_follows_spec_not_dialect_table() {
-        let cmd = |window: Option<&str>| WinCommand {
+        let cmd = |window: Option<&str>, focus: Option<&str>| WinCommand {
             id: 40003,
             proof_window: window.map(str::to_string),
+            focus_window: focus.map(str::to_string),
         };
         let win = bg_artifact::spec::ToolAction {
             id: "w".into(),
@@ -1834,32 +1957,62 @@ mod tests {
         };
         // 声明可对账 + 方言有类名 → 复探
         assert_eq!(
-            proof_window_for(&win, &cmd(Some("airsnip.settings"))).as_deref(),
+            proof_window_for(&win, &cmd(Some("airsnip.settings"), None)).as_deref(),
             Some("airsnip.settings")
         );
         // 声明不可对账 + 方言**有**类名 → 仍不复探(判据在声明面,不在事实表)
-        assert_eq!(proof_window_for(&no, &cmd(Some("airsnip.overlay"))), None);
-        // 声明可对账 + 方言没给类名 → 没有事实可看,退回无判据档(不拿不存在的窗当证据)
-        assert_eq!(proof_window_for(&win, &cmd(None)), None);
-        // 真实声明面的读数:airsnip 三颗钮的分流结果就是任务书要的那三档
-        let spec = bg_modules::airsnip::spec();
-        let table_cmd = |class: &str| WinCommand {
-            id: 40001,
-            proof_window: Some(class.to_string()),
-        };
-        for (verb, class) in [("shot", "airsnip.overlay"), ("pin", "airsnip.pin")] {
-            let a = spec.actions.iter().find(|x| x.id == verb).unwrap();
-            assert_eq!(
-                proof_window_for(a, &table_cmd(class)),
-                None,
-                "{verb} 不许复探:判据两头都站不住(见 spec.rs 的裁决注)"
-            );
-        }
-        let settings = spec.actions.iter().find(|x| x.id == "settings").unwrap();
         assert_eq!(
-            proof_window_for(settings, &table_cmd("airsnip.settings")).as_deref(),
+            proof_window_for(&no, &cmd(Some("airsnip.overlay"), None)),
+            None
+        );
+        // 声明可对账 + 方言没给类名 → 没有事实可看,退回无判据档(不拿不存在的窗当证据)
+        assert_eq!(proof_window_for(&win, &cmd(None, None)), None);
+        // 真实声明面的读数:airsnip 三颗钮的复探分流
+        let spec = bg_modules::airsnip::spec();
+        let read = |verb: &str, class: &str, focus: Option<&str>| {
+            let a = spec.actions.iter().find(|x| x.id == verb).unwrap();
+            (
+                proof_window_for(a, &cmd(Some(class), focus)),
+                cmd(Some(class), focus).focus_window,
+            )
+        };
+        assert_eq!(
+            read("shot", bg_modules::airsnip::CLASS_OVERLAY, None)
+                .0
+                .as_deref(),
+            Some("airsnip.overlay"),
+            "shot 现在按 hanxi prober.go:24-27 复探 overlay(判据回正 2026-12-04)"
+        );
+        assert_eq!(
+            read(
+                "settings",
+                bg_modules::airsnip::CLASS_SETTINGS,
+                Some("airsnip.settings")
+            )
+            .0
+            .as_deref(),
             Some("airsnip.settings"),
-            "settings 是本轮唯一「可对账」的一颗"
+            "settings 的复探判据未变"
+        );
+        assert_eq!(
+            read("pin", bg_modules::airsnip::CLASS_PIN, None).0,
+            None,
+            "pin 不许复探:上游无独立窗可对账(prober.go:26-27)"
+        );
+        // 置前目标只有 settings 一颗(方言表事实,不按动词名分叉)
+        assert_eq!(
+            read(
+                "settings",
+                bg_modules::airsnip::CLASS_SETTINGS,
+                Some("airsnip.settings")
+            )
+            .1,
+            Some("airsnip.settings".to_string())
+        );
+        assert_eq!(
+            read("shot", bg_modules::airsnip::CLASS_OVERLAY, None).1,
+            None,
+            "shot 有送达判据但没有可聚焦主窗,两条轴不许互相推出"
         );
     }
 
@@ -1871,16 +2024,31 @@ mod tests {
     #[test]
     fn every_command_state_has_its_own_honest_receipt() {
         let spec = bg_modules::airsnip::spec();
-        let facts = DeliverFacts {
-            proof: None,
-            wait_ms: COMMAND_PROOF_WAIT_MS,
-            posted: true,
-            present_before: false,
-            confirmed: false,
-            brought: false,
-        };
         for verb in ["shot", "pin", "settings"] {
             let a = spec.actions.iter().find(|x| x.id == verb).unwrap();
+            // 复探类名一律按方言表给的样子构造(pin 也有类名,但判据档不许用它):
+            // 走的是执行面同一个 `proof_window_for` 闸,不在测试里重抄一遍分流规则
+            let class = match verb {
+                "shot" => bg_modules::airsnip::CLASS_OVERLAY,
+                "pin" => bg_modules::airsnip::CLASS_PIN,
+                _ => bg_modules::airsnip::CLASS_SETTINGS,
+            };
+            let proof = proof_window_for(
+                a,
+                &WinCommand {
+                    id: bg_modules::airsnip::CMD_SHOT,
+                    proof_window: Some(class.to_string()),
+                    focus_window: None,
+                },
+            );
+            let facts = DeliverFacts {
+                proof: proof.as_deref(),
+                wait_ms: COMMAND_PROOF_WAIT_MS,
+                posted: true,
+                present_before: false,
+                confirmed: false,
+                brought: None,
+            };
             for state in COMMAND_STATES {
                 let line = command_state_line(a, state);
                 assert!(
@@ -1914,15 +2082,39 @@ mod tests {
                 let line = command_state_line(a, state);
                 let started = state == "stopped";
                 let d = command_payload(spec.name_cn, a, state, started, Some(&facts));
-                let text = d["message"]
+                // 红档泵读 `reason`、绿档读 `message`(判据在 `pump::apply_event`),
+                // 这里按 `ok` 取自己那一键,不许两边都摸
+                let ok = d["ok"] == serde_json::json!(true);
+                let text = d[if ok { "message" } else { "reason" }]
                     .as_str()
-                    .unwrap_or_else(|| panic!("{verb}/{state}: {d}"));
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{verb}/{state} 缺 {} 键: {d}",
+                            if ok { "message" } else { "reason" }
+                        )
+                    });
                 assert!(text.contains(&line), "分态话术必须出现在回执里:{text}");
                 assert!(
                     text.contains("无法确认送达"),
                     "Unprovable 档的话术位:{text}"
                 );
                 assert!(!text.contains("已确认送达"), "{text}");
+                // 可对账档没等到外部事实 = **没结论**,只能报红;无判据档「已投递」是全部事实,报绿
+                if proof.is_some() {
+                    assert!(!ok, "{verb}/{state} 等不到 {class} 窗必须报红: {d}");
+                } else {
+                    assert!(ok, "{verb}/{state} 无判据档不必报红: {d}");
+                }
+                // 复探档:事实句必须念出自己看的是哪个窗;不复探档:不许冒出窗类名
+                // (pin 的方言类名 airsnip.pin 一旦进句子,就是"假装看过")
+                if proof.is_some() {
+                    assert!(text.contains(class), "{verb} 的事实句必须点名复探窗:{text}");
+                } else {
+                    assert!(
+                        !text.contains(class),
+                        "{verb} 不复探,回执不许提 {class}:{text}"
+                    );
+                }
                 assert_eq!(
                     d["state_changed"],
                     serde_json::json!(started),

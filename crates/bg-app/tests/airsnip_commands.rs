@@ -6,8 +6,11 @@
 //!   既不 EnumWindows 也不做进程名快照(早退点见 `bootstrap::win_command_flow`),
 //!   所以不会真起 airsnip、不会弹全屏框选、不会抢机主热键、不会开资源管理器
 //!   (任务书副作用红线 #32)。
-//! - **真机层**(`#[ignore]`):同一条 `dispatch → Guard::send_command` 链,以
-//!   `airsnip.settings` 窗出现为送达判据。**跑法**(需机主点头,先清掉在场实例):
+//! - **真机层**(`#[ignore]`):同一条 `dispatch → Guard::send_command` 链,送达判据取
+//!   外部事实 —— 设置等 `airsnip.settings` 在场、截图等 `airsnip.overlay` 在场
+//!   (判据出处 hanxi `airsnip/instance/prober.go:24-27`;贴图无独立窗可对账,真机层不投)。
+//!   **跑法**(需机主点头,先清掉在场实例;截图那件会真弹全屏框选层并抢上游 F1,
+//!   单独跑:`cargo test -p bg-app --test airsnip_commands -- shot_command_delivers_for_real --ignored --nocapture`):
 //!   `cargo test -p bg-app --test airsnip_commands -- --ignored --nocapture`
 //!
 //! 动词与命令 ID 一律从方言层的 `commands.table` 现读:本文件不写命令钮的字面量名单
@@ -224,14 +227,66 @@ impl Drop for TempRoot {
     }
 }
 
-/// **真机端到端**:空跑一次「dispatch → 冷启动 airsnip → Guard 投 40003 → 复探
+/// 真机层的 Core:与 `offline_core` 同形,只把落位根指向临时区里的副本目录
+/// (settings 与 shot 两条 `#[ignore]` 件共用,不在测试里抄两份装配骨架)。
+fn real_core(root: &std::path::Path) -> Arc<Core> {
+    Arc::new(Core {
+        runtime: tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+        router: Router::new(64).0,
+        registry: Arc::new(bg_modules::Registry::from_inventory()),
+        versions_root: root.join("versions"),
+        data_root: root.join("data"),
+        state_root: root.join("state"),
+        guards: Arc::new(Mutex::new(Default::default())),
+        hosted_inflight: Mutex::new(Default::default()),
+        kill_tokens: Mutex::new(Default::default()),
+        radar_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    })
+}
+
+/// 副本落位 + 伪装版本号 `9.9.9`(只为让 `Tree::installed_dirs` 认这个目录,
+/// 不参与任何网络面),返回 RAII 临时根与 airsnip.exe 所在目录。
+fn staged_copy(src: &str, tag: &str) -> TempRoot {
+    let stem = TempRoot(std::env::temp_dir().join(format!("bgcmd_{tag}_{}", std::process::id())));
+    let dir = stem.0.join("versions").join("airsnip").join(FAKE_VERSION);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(PathBuf::from(src), dir.join("airsnip.exe")).unwrap();
+    stem
+}
+
+/// 已有实例在场的判定:自有链必须清场跑,绝不与用户实例抢全局单实例交接。
+fn instance_already_running() -> bool {
+    !bg_win32::window::windows_by_class(CLASS_HIDDEN, None).is_empty()
+}
+
+/// 关窗收口(关的是窗,不是实例)。
+fn close_class(class: &str) {
+    for hwnd in bg_win32::window::windows_by_class(class, None) {
+        let _ = bg_win32::window::post_close(hwnd);
+    }
+}
+
+/// 装配根的派发是 spawn 出去的(与 main 的派发循环同形),测试这边按订阅收回执。
+fn send(host: &Arc<Core>, cmd: Command) {
+    let inner = Arc::clone(host);
+    let handle = inner.runtime.handle().clone();
+    handle.spawn(async move {
+        bootstrap::dispatch(&inner, cmd).await;
+    });
+}
+
+/// **真机端到端(设置档)**:空跑一次「dispatch → 冷启动 airsnip → Guard 投 40003 → 复探
 /// `airsnip.settings` → 优雅停 → 进程零残留」,全程走装配根(与界面点同一条形制)。
 ///
 /// 跑法:`cargo test -p bg-app --test airsnip_commands -- --ignored --nocapture`
 ///
 /// 安全边界(逐条照 `airsnip_real.rs` 的实证口径):
 /// - 已有 airsnip 实例在场 → **直接跳过**:不与用户实例抢单实例交接、不代关用户的窗;
-/// - 只投**设置**这颗可对账的钮,不投截图(那会真弹全屏框选并抢 F1);
+/// - 这一颗只投**设置**(弹的是面板窗,不抢屏幕、不抢热键);截图那颗另有
+///   `shot_command_delivers_for_real_through_the_assembly_root`,副作用高一档、单独批准;
 /// - 副本落在临时目录、版本号伪装成 `9.9.9`,不碰机主的 `versions/airsnip` 账本;
 /// - 收口:关掉弹出来的设置面板 → `HostedCommand::Stop` 优雅停 → 断言零残留 → 删临时目录。
 #[ignore = "真起 airsnip 实例(冷启动 + 弹设置面板):cargo test -p bg-app --test airsnip_commands -- --ignored --nocapture"]
@@ -242,39 +297,14 @@ fn settings_command_delivers_for_real_through_the_assembly_root() {
         eprintln!("SKIP: airsnip 源件不在场({SRC})");
         return;
     }
-    if !bg_win32::window::windows_by_class(CLASS_HIDDEN, None).is_empty() {
+    if instance_already_running() {
         eprintln!("SKIP: 已有 airsnip 实例在场 —— 自有链留待清场环境(绝不碰用户实例)");
         return;
     }
-    let stem = TempRoot(std::env::temp_dir().join(format!("bgcmd_real_{}", std::process::id())));
-    let dir = stem.0.join("versions").join("airsnip").join(FAKE_VERSION);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::copy(&src, dir.join("airsnip.exe")).unwrap();
+    let stem = staged_copy(SRC, "real");
 
-    let core = Arc::new(Core {
-        runtime: tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .unwrap(),
-        router: Router::new(64).0,
-        registry: Arc::new(bg_modules::Registry::from_inventory()),
-        versions_root: stem.0.join("versions"),
-        data_root: stem.0.join("data"),
-        state_root: stem.0.join("state"),
-        guards: Arc::new(Mutex::new(Default::default())),
-        hosted_inflight: Mutex::new(Default::default()),
-        kill_tokens: Mutex::new(Default::default()),
-        radar_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-    });
+    let core = real_core(&stem.0);
     let mut sub = core.router.subscribe();
-    // 装配根的 dispatch 是 spawn 出去的(与 main 的派发循环同形),测试这边按订阅收回执
-    let send = |host: &Arc<Core>, cmd: Command| {
-        let inner = Arc::clone(host);
-        let handle = inner.runtime.handle().clone();
-        handle.spawn(async move {
-            bootstrap::dispatch(&inner, cmd).await;
-        });
-    };
 
     core.runtime.block_on(async {
         // 一次点击走完「拉起 + 打开设置面板」:回执必须自己说"这一趟启动过实例"
@@ -301,9 +331,7 @@ fn settings_command_delivers_for_real_through_the_assembly_root() {
         assert!(!text.contains("成功"), "只报事实,不宣布成功:{text}");
 
         // 收口 1:关掉弹出来的设置面板(关的是面板,不是实例)
-        for hwnd in bg_win32::window::windows_by_class(CLASS_SETTINGS, None) {
-            let _ = bg_win32::window::post_close(hwnd);
-        }
+        close_class(CLASS_SETTINGS);
         // 收口 2:优雅停自有实例(走 Hosted 通道,与界面那颗「停止」同一条路)
         send(
             &core,
@@ -328,6 +356,110 @@ fn settings_command_delivers_for_real_through_the_assembly_root() {
     });
 
     // 收口 3:残留判据取"在场口径"(与 airsnip_real 同一条:快照已逐个复核存活)
+    let residue = bg_win32::process::pids_by_name("airsnip.exe");
+    println!("REAL 残留名单={residue:?}");
+    assert!(residue.is_empty(), "airsnip 实例没退干净:{residue:?}");
+}
+
+/// **真机层的截图档**(D25 判据回正 2026-12-04):投 40001 后等 `airsnip.overlay` 顶层窗
+/// 在场 —— 判据逐字出处 hanxi `instance/prober.go:24-27`(「截图等 airsnip.overlay 顶层窗
+/// 在场……不自证成功」)与 `instance/instance.go:205-211`(`Shot()` 的 `waitWin`)。
+/// 百工侧走的是与 settings **同一段复探代码**(`bootstrap::win_command_flow`),类名取自
+/// 方言表,等待时长同一位 `COMMAND_PROOF_WAIT_MS = 3000ms`(`UI-AIRSNIP.md:87/:102`)。
+///
+/// **副作用比 settings 高一档,必须单独批准**:这一颗会真冻结屏幕、弹全屏框选层,
+/// 并与上游热键 F1 抢同一条通道。跑法(先清场:关掉在场实例、手头没有要截的图)——
+/// `cargo test -p bg-app --test airsnip_commands -- shot_command_delivers_for_real --ignored --nocapture`
+///
+/// 断言只看回执说了什么,不猜屏幕内容:
+/// - `confirmed` 为真 ⇔ 投后 overlay 窗**新出现**(投递前不在场,归因闸 `present_before`);
+/// - 回执念得出 `airsnip.overlay` 类名,且**永不说"已截图/成功"**(只报窗在场这一件外部事实);
+/// - 回执**不提任务栏/置前**:方言表 `focus_windows.shot = null`(hanxi `service.go:509`
+///   「focused 仅对 settings 有意义:截图/贴图本就没有"可聚焦主窗"概念」)。
+///
+/// 收口:框选层是瞬态窗,测试不等它自己消失,直接按类名 `post_close` 掉再优雅停实例。
+#[ignore = "真起 airsnip 实例并弹全屏框选层(抢上游 F1):cargo test -p bg-app --test airsnip_commands -- shot_command_delivers_for_real --ignored --nocapture"]
+#[test]
+fn shot_command_delivers_for_real_through_the_assembly_root() {
+    let src = PathBuf::from(SRC);
+    if !src.is_file() {
+        eprintln!("SKIP: airsnip 源件不在场({SRC})");
+        return;
+    }
+    if instance_already_running() {
+        eprintln!("SKIP: 已有 airsnip 实例在场 —— 不与用户实例抢单实例交接、不代关用户的窗");
+        return;
+    }
+    // 归因闸的前提:投之前 overlay 必须不在场(在场就说明有别的东西唤起了它)
+    assert!(
+        bg_win32::window::windows_by_class(bg_modules::airsnip::CLASS_OVERLAY, None).is_empty(),
+        "开跑前就有 airsnip.overlay 在场,这一趟的证据不成立"
+    );
+    let stem = staged_copy(SRC, "shot");
+
+    let core = real_core(&stem.0);
+    let mut sub = core.router.subscribe();
+
+    core.runtime.block_on(async {
+        send(
+            &core,
+            Command::Module {
+                module: "airsnip".into(),
+                method: "shot".into(),
+                args: serde_json::json!({}),
+            },
+        );
+        let v = recv_module(&mut sub, "airsnip").await;
+        println!("REAL shot 回执:{v}");
+        let text = v["message"]
+            .as_str()
+            .or_else(|| v["reason"].as_str())
+            .unwrap_or_else(|| panic!("shot 回执没有可上屏的句子:{v}"));
+        assert_eq!(
+            v["state_changed"].as_bool(),
+            Some(true),
+            "冷启动位没落地:{v}"
+        );
+        assert!(
+            v["confirmed"].as_bool() == Some(true),
+            "3s 内没等到 overlay 窗 = 未响应,必须如实报无法确认:{text}"
+        );
+        assert!(
+            text.contains(bg_modules::airsnip::CLASS_OVERLAY),
+            "回执要念得出复探的窗类名:{text}"
+        );
+        for banned in ["已截图", "已贴图", "成功"] {
+            assert!(!text.contains(banned), "确认的是窗在场,不是动作完成:{text}");
+        }
+        assert!(
+            !text.contains("任务栏") && !text.contains("置前"),
+            "overlay 没有可聚焦主窗,回执不许编置前叙事:{text}"
+        );
+
+        // 收口:关掉还没自行消失的框选层 → 优雅停实例 → 断言零残留
+        close_class(bg_modules::airsnip::CLASS_OVERLAY);
+        send(
+            &core,
+            Command::Hosted {
+                request_id: 9002,
+                module: "airsnip".into(),
+                call: HostedCommand::Stop,
+            },
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                if let Some(Event::HostedReply { reply, .. }) = sub.try_recv() {
+                    println!("REAL stop 回执:{}", reply.0);
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("停实例回执超时");
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    });
+
     let residue = bg_win32::process::pids_by_name("airsnip.exe");
     println!("REAL 残留名单={residue:?}");
     assert!(residue.is_empty(), "airsnip 实例没退干净:{residue:?}");
