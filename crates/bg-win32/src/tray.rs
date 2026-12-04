@@ -19,6 +19,9 @@ pub enum TrayEvent {
     RightUp,
     /// 菜单项选中(index = TraySpec.menu 下标)
     Command(usize),
+    /// **第二实例要求唤窗**(跨进程,见 [`wake`]):语义是"显示并置前",
+    /// 不是左键那种**显隐切换** —— 主窗本来在场时,切换会把用户正在看的窗口藏掉。
+    Wake,
 }
 
 pub struct TraySpec {
@@ -208,8 +211,56 @@ impl TrayIcon {
     }
 }
 
+/// 唤回**在场实例**的主界面(第二实例启动时调用;`bg_app::bootstrap::run` 的单实例分支)。
+///
+/// 通道:在场实例的托盘专属消息窗([`TRAY_CLASS`],类名即身份)收一条 [`WAKE_MESSAGE`],
+/// 属主线程的泵折成 [`TrayEvent::Wake`] → 显示 + 置前。选托盘专属窗而不是主窗:
+/// 主窗可能被藏在托盘里(类名还是 Slint/winit 的通用类,全机不止我们一家),
+/// 而这个消息-only 窗的类名是本 crate 独占的、且**必然在场**(托盘起不来就没有唤窗通道)。
+///
+/// `Ok(false)` = 没有那个窗(在场实例托盘降级了、或正在退出)。调用方必须如实提示,
+/// 不许把"没找到"当成"唤醒了"(档案 #32 同一口径)。
+pub fn wake() -> crate::Result<bool> {
+    wake_in(TRAY_CLASS)
+}
+
+/// 类名注入档(判据用):测试拿自己的探针类名打同一条链,**绝不碰机主在跑的实例**
+/// (红线 #32;形状同 `shortcut::create_shortcut_in`)。
+#[cfg(windows)]
+pub fn wake_in(class: &str) -> crate::Result<bool> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
+
+    let cls = crate::utf16(class);
+    // windows 0.62 把 FindWindowW 的 NULL 包成 Err(from_thread),而"没找到"时线程错误码
+    // 未必被清 —— 那个 Err 唯一可信的读法就是"窗口不在场",不是系统故障。
+    let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR(cls.as_ptr()), PCWSTR::null()) }) else {
+        return Ok(false);
+    };
+    unsafe {
+        PostMessageW(Some(hwnd), WAKE_MESSAGE, WPARAM(0), LPARAM(0)).map_err(|e| {
+            crate::Error::Win32 {
+                api: "PostMessageW(wake)",
+                code: e.code().0 as u32,
+            }
+        })?;
+    }
+    Ok(true)
+}
+
+#[cfg(not(windows))]
+pub fn wake_in(_class: &str) -> crate::Result<bool> {
+    Err(crate::Error::NotWired {
+        api: "FindWindowW/PostMessageW(wake)",
+    })
+}
+
 pub(crate) const TRAY_CLASS: &str = "BaigongTrayWnd";
 pub(crate) const TRAY_MSG: u32 = crate::WM_APP_BASE + 1;
+/// 唤窗消息(第二实例 → 在场实例的托盘专属窗)。公开给判据用:
+/// 测试自建探针窗要断言"收到的正是这一条",而不是"收到了点什么"。
+pub const WAKE_MESSAGE: u32 = crate::WM_APP_BASE + 2;
 pub(crate) const MENU_BASE: usize = 1000;
 const WM_QUIT: u32 = 0x0012;
 
@@ -470,6 +521,16 @@ unsafe extern "system" fn tray_wndproc(
         TPM_RETURNCMD, WM_LBUTTONUP, WM_RBUTTONUP,
     };
 
+    if msg == WAKE_MESSAGE {
+        // 第二实例的唤窗请求:只折成事件交给属主线程的泵 —— WndProc 跑在托盘线程,
+        // 主窗不是它的窗口,跨线程 ShowWindow 就是把 UI 状态写到别人手里。
+        TRAY_SENDER.with(|s| {
+            if let Some(tx) = s.borrow().as_ref() {
+                let _ = tx.send(TrayEvent::Wake);
+            }
+        });
+        return windows::Win32::Foundation::LRESULT(0);
+    }
     if msg != TRAY_MSG {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }

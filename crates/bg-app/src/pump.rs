@@ -1918,6 +1918,13 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
             apply_instance_status(win, models, &module, &state);
         }
         Event::Module { .. } => {}
+        // 退出命令的执行面(唯一能让主循环收手的地方:UI 线程)。
+        // 收手之后 main 走 shutdown::orchestrate —— 那条才是"杀干净"的部分,
+        // 这里只负责把循环停下来,不在泵里杀进程(泵跑在事件循环里,杀完没人收尾)。
+        Event::Quit { force } => {
+            tracing::info!(force, "收到退出事件 —— 收事件循环,退出编排接管");
+            let _ = slint::quit_event_loop();
+        }
     }
 }
 

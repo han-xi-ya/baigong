@@ -28,10 +28,16 @@ pub fn run() -> anyhow::Result<Boot> {
         "data root"
     );
 
-    // 单实例:已有实例 → 唤窗后退出(唤窗在 bg-win32::window,波 0 接线)
+    // 单实例:已有实例在跑 → **唤回它**再退出(hanxi 同语义)。
+    // 唤窗通道 = 在场实例的托盘专属消息窗(`BaigongTrayWnd`,类名全机唯一)收一条 wake;
+    // 找不到那个窗就如实说"唤不了",绝不假装唤醒成功(档案 #32 同一口径)。
     let single = bg_win32::single_instance::acquire(&format!("{}.main", product.app_id))?;
     if single.is_none() {
-        tracing::warn!("另一实例在运行(唤窗接线前仅提示)");
+        match bg_win32::tray::wake() {
+            Ok(true) => tracing::info!("另一实例在运行 —— 已唤回它的主界面,本实例退出"),
+            Ok(false) => tracing::warn!("另一实例在运行,但没找到它的托盘专属窗 —— 无法唤窗"),
+            Err(e) => tracing::warn!(%e, "唤窗通道不可用 —— 仅提示,不假装唤醒成功"),
+        }
         anyhow::bail!("已有百工实例在运行");
     }
 
@@ -113,11 +119,14 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) {
             }
         }
         Command::Quit { force } => {
-            core.router.emit(Event::Notice {
-                level: 0,
-                text: format!("quit force={force}"),
-            });
-            Reply::ok(&true)
+            // force=false 先逐个优雅停(WM_CLOSE → 宽限 → 作业圈兜底,档位单源在 Guard::stop);
+            // force=true 跳过这一步,直接收循环,由退出编排的 kill_tree 带走。
+            // 停失败不阻断后面的实例:取出的守卫 drop 时关作业句柄 = kill-on-close 兜底。
+            if !force {
+                graceful_stop_all(core).await;
+            }
+            core.router.emit(Event::Quit { force });
+            Reply::ok(&serde_json::json!({ "quitting": true, "force": force }))
         }
         // 打开数据目录:只传目录、先确保存在(hanxi open_service.go 范式;
         // explorer/ShellExecute 对"文件"是执行语义,绝不能传文件路径)
@@ -1627,6 +1636,31 @@ pub fn kill_all_guards(guards: &Mutex<std::collections::HashMap<String, bg_proce
         }
     }
     map.clear();
+}
+
+/// `Command::Quit { force: false }` 的优雅面:逐个 `Guard::stop`(消息窗 WM_CLOSE →
+/// 宽限 → 作业圈兜底,档位单源在 bg-process),再收事件循环。
+///
+/// 为什么在 dispatch 侧(tokio)做:`Guard::stop` 是 async,而 UI 线程的
+/// `shutdown::orchestrate` 只有同步句柄;两者是**同一条退出链的前后两段**
+/// (这里优雅,后面 kill_tree 兜底没停干净的)。
+/// 为什么"取出再停"而不是在锁内 await:锁跨 await 会把并发托管请求全冻住;
+/// 取出的守卫即便 stop 失败,drop 时作业句柄关闭 = kill-on-close,不会漏杀。
+async fn graceful_stop_all(core: &Arc<Core>) {
+    let keys: Vec<String> = core
+        .guards
+        .lock()
+        .expect("guards 锁")
+        .keys()
+        .cloned()
+        .collect();
+    for key in keys {
+        let taken = core.guards.lock().expect("guards 锁").remove(&key);
+        let Some(mut guard) = taken else { continue };
+        if let Err(e) = guard.stop().await {
+            tracing::warn!(module = %key, %e, "优雅退出失败 —— 交给作业圈/退出编排兜底");
+        }
+    }
 }
 
 fn channel_of(cmd: &Command) -> String {

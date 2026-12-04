@@ -187,6 +187,31 @@ fn dispatch_roundtrip_offline() {
 
         // 打开数据目录会真起资源管理器,不适合在无头 CI 里断言;
         // 其失败面由 bg-win32/tests/shell_registry_probe.rs 覆盖。
+
+        // Quit:命令必须**真的**把退出交给 UI 线程(Event::Quit),回执只说"正在退"。
+        // 旧写法发一条 Notice 就回 ok —— 那是把未实现的能力当成功(PLAN §2 仍待清第 2 条)。
+        bootstrap::dispatch(&core, Command::Quit { force: true }).await;
+        let ev = recv(&mut sub).await;
+        let Event::Quit { force } = ev else {
+            panic!("Quit 必须先发 Event::Quit 交 UI 线程收循环,得 {ev:?}")
+        };
+        assert!(force, "force 位要原样带过去(优雅/直接两档的判据)");
+        let Event::Reply { channel, json } = recv(&mut sub).await else {
+            panic!("Quit 还该有一条回执")
+        };
+        assert_eq!(channel, "quit");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["quitting"], true, "回执要说清'正在退出': {v}");
+
+        // force=false:先过优雅停面(表里没有守卫 = 无事发生),**仍然必须**发 Event::Quit。
+        // 为什么单独钉这一条:漏发的表现是"点了退出但进程不结束",而回执照样是绿的
+        // —— 只有事件面能证伪,回执面证不了。
+        bootstrap::dispatch(&core, Command::Quit { force: false }).await;
+        let ev = recv(&mut sub).await;
+        assert!(
+            matches!(ev, Event::Quit { force: false }),
+            "优雅档也必须收事件循环,得 {ev:?}"
+        );
     });
 
     let _ = std::fs::remove_dir_all(&core.versions_root);

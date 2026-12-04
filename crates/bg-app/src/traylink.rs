@@ -60,6 +60,14 @@ pub fn pump(weak: &Weak<AppWindow>, rx: &mut Receiver<TrayEvent>, on_quit: &dyn 
                 1 => on_quit(),
                 other => tracing::debug!(other, "未知托盘菜单项"),
             },
+            // 第二实例启动 → 唤回本实例主窗。**不是** LeftUp 的显隐切换:
+            // 用户正看着主窗时又双击了一次 exe,切换会把它正在看的窗口藏掉。
+            TrayEvent::Wake => {
+                tracing::info!("收到第二实例的唤窗请求 —— 显示并置前主窗");
+                if let Some(w) = weak.upgrade() {
+                    show_front(&w);
+                }
+            }
             TrayEvent::RightUp => {}
         }
     }

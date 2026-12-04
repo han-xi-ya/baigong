@@ -106,6 +106,11 @@ pub enum Event {
     },
     /// 全局 toast/错误通道(迁移失败面板级报错的载体)
     Notice { level: u8, text: String },
+    /// **收事件循环**:`Command::Quit` 的执行面。泵在 UI 线程收到后 `quit_event_loop`,
+    /// 主函数随后的 `shutdown::orchestrate` 才是真退出(kill_tree → journal → 托盘收线程)。
+    /// 为什么走事件面而不是在 dispatch 里直接退:`quit_event_loop` 必须在事件循环线程调用,
+    /// 而 dispatch 跑在 tokio worker 上(档案 #16 同一族的线程归属问题)。
+    Quit { force: bool },
 }
 
 /// 命令回执:同步返回体(区别于 Event 流)。
