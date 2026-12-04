@@ -43,7 +43,7 @@
 
 1. 闸全绿：`cargo check` 全 workspace + clippy `-D` + 全部测试 + `slint-viewer --check`。
 2. bili23：走通 拉版本 -> 下载 -> 摘要 -> 解包落位（`bili23_` 前缀、锚点 exe 在版本目录根）-> 启动 -> 唤窗 -> 停止 -> 卸载。
-3. piclite/recordly：安装参数构造有单测；「已装」判定走 ProductCode / 注册表，**不走目录存在**；卸载与删缓存分离。
+3. piclite/recordly：安装参数构造与 hanxi **逐字对齐**（`/a … TARGETDIR=` 定形五元组、`"<installer>" /S /D=<dir>`），注入面拒绝清单有测试；**「已装」真相按实测各归各位** —— piclite = Tree 扫目录 + 版本令牌形状闸 + exe 非空（**hanxi 无 ProductCode、无注册表、免提权**），recordly = 托管目录本身 + 注册表**只当外部安装卫兵**（只读 `DisplayName`/`InstallLocation`，读失败一律放行）。~~已装判定走 ProductCode / 注册表~~（**此条为误记，2026-12-04 由 `InstallerChannel` 实测推翻，见档案 #28/#31**）；卸载与删缓存分离。
 4. douzy：只下载 + 校验 + 拉起向导；UI 明确显示「安装结果不可知」，绝不误报已装。
 5. recordly 双通道：两个上游渠道在版本表可分辨，不混成一个列表。
 6. 全部 Spec 填值逐条有 hanxi 出处；未实现的如实标空 + 注释理由。
