@@ -7,6 +7,8 @@ pub mod msghost;
 pub mod ports;
 pub mod ready;
 pub mod status;
+/// 外部实例结束的编排层(引擎在 `bg_win32::terminate`;本层只管调用 + 审计落日志)。
+pub mod terminate;
 
 pub use guard::Guard;
 pub use logpump::{ChannelSink, LogSink, PumpLine};

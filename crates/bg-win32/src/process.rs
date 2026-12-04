@@ -460,7 +460,7 @@ pub fn parent_pid(_pid: u32) -> Option<u32> {
 /// 存活复核的三档结论:[`is_alive`] 与 [`pids_by_name`] 共用这一条判据源
 /// (两处口径必须一致,否则"名单说在场、探活说已退"这种自相矛盾状态会直接进 UI)。
 #[cfg(windows)]
-enum Liveness {
+pub(crate) enum Liveness {
     /// 在场:句柄打得开,退出码仍是 STILL_ACTIVE(259)
     Alive,
     /// 确定不在场:拿到真实退出码(已 ExitProcess),或 pid 已从内核进程表注销
@@ -481,7 +481,7 @@ enum Liveness {
 /// [`is_alive`] 同口径,不是新引入的洞;更准的"退出时刻非 0"判据见 [`start_time`] 的
 /// [`StartTimeError::Exited`],但它要 PROCESS_QUERY_LIMITED 且对已注销 pid 无从区分权限档)。
 #[cfg(windows)]
-fn liveness(pid: u32) -> Liveness {
+pub(crate) fn liveness(pid: u32) -> Liveness {
     use std::ffi::c_void;
     const SYNCHRONIZE: u32 = 0x0010_0000;
     const PROCESS_QUERY_LIMITED: u32 = 0x1000;
@@ -642,6 +642,134 @@ pub fn start_time(_pid: u32) -> std::result::Result<std::time::SystemTime, Start
     Err(StartTimeError::Unsupported)
 }
 
+/// 进程快照的一行(裸候选,口径同 [`snapshot_pids_by_name`]):pid / 父 pid / 映像名。
+/// **映像名来自 `PROCESSENTRY32W.szExeFile`,不是可执行路径** —— 它只有基名,
+/// 且受保护进程也能读到(快照走内核进程表,不需要进程句柄),所以拒杀名单能提前说话。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcRow {
+    pub pid: u32,
+    pub ppid: u32,
+    /// 小写基名(比较一律用它;原样基名见 [`ProcRow::name_raw`])
+    pub name: String,
+    pub name_raw: String,
+}
+
+/// 全表快照(**不做存活复核** —— 与 [`snapshot_pids_by_name`] 同为"候选生成器",
+/// 在场判据一律 [`liveness`]/[`is_alive`] 那一档,档案 #29 纪律)。
+/// 快照取到即定格:调用方拿它算"子进程清单"时,新 fork 的子孙可能不在表上,
+/// 因此子孙清单是**下限**(汇报口径要写"截至探测时刻")。
+/// 失败(几乎不可能:`CreateToolhelp32Snapshot` 对全表无权限要求)吐空表,
+/// 调用方按"没看到子孙"处理,绝不据此推断"没有子孙在场"。
+#[cfg(windows)]
+pub fn snapshot_rows() -> Vec<ProcRow> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return Vec::new();
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
+                let raw = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                out.push(ProcRow {
+                    pid: entry.th32ProcessID,
+                    ppid: entry.th32ParentProcessID,
+                    name_raw: raw.clone(),
+                    name: raw.to_lowercase(),
+                });
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(snap);
+    }
+    out
+}
+
+#[cfg(not(windows))]
+pub fn snapshot_rows() -> Vec<ProcRow> {
+    Vec::new()
+}
+
+/// 纯函数面:从快照行里挑 `pid` 的**直属**子行(顺序 = 快照顺序)。
+/// 拆出来的理由:子孙判据要能用假表钉死(真机"父带子"的形态受被观察程序支配,
+/// 拿它当断言前提等于看机器脸色,口径同 [`keep_present`])。
+#[cfg(windows)]
+pub(crate) fn children_of(rows: &[ProcRow], pid: u32) -> Vec<ProcRow> {
+    rows.iter().filter(|r| r.ppid == pid).cloned().collect()
+}
+
+#[cfg(not(windows))]
+pub(crate) fn children_of(rows: &[ProcRow], pid: u32) -> Vec<ProcRow> {
+    let _ = (rows, pid);
+    Vec::new()
+}
+
+/// 纯函数面:`pid` 的**全部子孙**(广度序,自带深度),防环 + 限深。
+/// - 防环:已访问集合 + "父链上出现过自己即跳过"(`th32ParentProcessID` 在进程被
+///   复用后可能指向自己的子孙,不设防就会死循环);
+/// - 限深 [`MAX_DESCENDANT_DEPTH`]:正常软件栈不会这么深,踩到即说明表数据异常,
+///   停下来比无限展开安全(子孙清单只用于"报告 + 显式整树入口",不是判据源);
+/// - 返回 `(深度, 行)`,深度 1 = 直属子:整树结束要**自底向上**杀,否则中间层
+///   的看门狗会把刚杀的叶子再拉起来。
+pub(crate) const MAX_DESCENDANT_DEPTH: usize = 16;
+
+/// 见 [`MAX_DESCENDANT_DEPTH`]。输入是裸快照行,输出按深度升序。
+pub(crate) fn descendants_of(rows: &[ProcRow], pid: u32) -> Vec<(usize, ProcRow)> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(pid);
+    let mut frontier: Vec<ProcRow> = vec![ProcRow {
+        pid,
+        ppid: u32::MAX,
+        name: String::new(),
+        name_raw: String::new(),
+    }];
+    let mut depth = 0usize;
+    while !frontier.is_empty() && depth < MAX_DESCENDANT_DEPTH {
+        depth += 1;
+        let mut next = Vec::new();
+        for parent in &frontier {
+            for child in rows.iter().filter(|r| r.ppid == parent.pid) {
+                // 同一个 pid 只收一次(环/重指向的兜底);自己绝不出现在自己子孙里
+                if seen.insert(child.pid) {
+                    next.push(child.clone());
+                }
+            }
+        }
+        out.extend(next.iter().map(|r| (depth, r.clone())));
+        frontier = next;
+    }
+    out
+}
+
+/// `pid` 的直属子进程(已过 [`liveness`] 存活复核,返回 `(pid, 小写映像名)`)。
+/// 只给直属层;全树见 [`terminate`](crate::terminate) 的整树入口。
+/// **默认只报告、不结束**(外部实例的子孙同样不是百工有权顺手处理的)。
+#[cfg(windows)]
+pub fn child_pids(pid: u32) -> Vec<(u32, String)> {
+    children_of(&snapshot_rows(), pid)
+        .into_iter()
+        .filter(|r| !matches!(liveness(r.pid), Liveness::Gone))
+        .map(|r| (r.pid, r.name))
+        .collect()
+}
+
+#[cfg(not(windows))]
+pub fn child_pids(_pid: u32) -> Vec<(u32, String)> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -770,5 +898,110 @@ mod tests {
             start_time(std::process::id()),
             Err(StartTimeError::Unsupported)
         ));
+    }
+
+    /// 子孙枚举的**纯函数面**:用假进程表钉死三条判据(真机的"父带子"形态由被观察
+    /// 程序决定,拿它当断言前提等于看机器脸色;真机连通性在 `tests/terminate_engine.rs`)。
+    #[test]
+    fn children_of_and_descendants_of_walk_the_fake_table() {
+        fn row(pid: u32, ppid: u32, name: &str) -> ProcRow {
+            ProcRow {
+                pid,
+                ppid,
+                name: name.to_lowercase(),
+                name_raw: name.to_string(),
+            }
+        }
+        // 树:100(root) → 200 → 300;100 另有直属子 201;400 是别人家的
+        let rows = vec![
+            row(100, 1, "root.exe"),
+            row(200, 100, "mid.exe"),
+            row(300, 200, "leaf.exe"),
+            row(201, 100, "mid2.exe"),
+            row(400, 200_000, "other.exe"),
+        ];
+        let kids: Vec<u32> = children_of(&rows, 100).iter().map(|r| r.pid).collect();
+        assert_eq!(kids, vec![200, 201], "直属层只吃 ppid == 自己的行");
+        let desc = descendants_of(&rows, 100);
+        assert_eq!(
+            desc.iter().map(|(d, r)| (*d, r.pid)).collect::<Vec<_>>(),
+            vec![(1, 200), (1, 201), (2, 300)],
+            "广度序 + 深度标注:整树入口要靠它自底向上排"
+        );
+        // 叶子没有子孙
+        assert!(descendants_of(&rows, 300).is_empty());
+        // 空表(快照失败/非 Windows)→ 空清单,不 panic
+        assert!(descendants_of(&[], 100).is_empty());
+        assert!(children_of(&[], 100).is_empty());
+    }
+
+    /// 防环:`th32ParentProcessID` 在 PID 复用后可能指回自己的子孙,不设防就是死循环。
+    /// 同时钉"根自己绝不进自己的子孙清单"与深度上限。
+    #[test]
+    fn descendants_of_survives_cycles_and_depth_cap() {
+        fn row(pid: u32, ppid: u32) -> ProcRow {
+            ProcRow {
+                pid,
+                ppid,
+                name: String::new(),
+                name_raw: String::new(),
+            }
+        }
+        // 200 的父是 100,而 100 的父又写成 200(表数据自相矛盾)
+        let cyclic = vec![row(100, 200), row(200, 100), row(300, 200)];
+        let desc = descendants_of(&cyclic, 100);
+        assert!(
+            !desc.iter().any(|(_, r)| r.pid == 100),
+            "根出现在自己的子孙里 = 环没防住: {:?}",
+            desc.iter().map(|(_, r)| r.pid).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            desc.iter().map(|(_, r)| r.pid).collect::<Vec<_>>(),
+            vec![200, 300],
+            "环上的其它节点仍按一层展开(200 的父指向根不算环)"
+        );
+
+        // 一条 30 层的长链:只收到深度上限为止,且绝不无限展开
+        let mut chain: Vec<ProcRow> = Vec::new();
+        for d in 0..30u32 {
+            chain.push(ProcRow {
+                pid: 1000 + d,
+                ppid: if d == 0 { 100 } else { 999 + d },
+                name: String::new(),
+                name_raw: String::new(),
+            });
+        }
+        let got = descendants_of(&chain, 100);
+        assert_eq!(
+            got.len(),
+            MAX_DESCENDANT_DEPTH,
+            "深度上限之外的行不许再展开"
+        );
+        assert_eq!(got.last().map(|(d, _)| *d), Some(MAX_DESCENDANT_DEPTH));
+    }
+
+    /// 真机连通性(只读,零副作用):正在跑测试的自己必有父,且不在自己的子孙表里。
+    /// 快照失败/非 Windows 时只断言"不 panic"这一档(判据源在上面的假表里已经钉死)。
+    #[cfg(windows)]
+    #[test]
+    fn snapshot_rows_and_child_pids_are_self_consistent() {
+        let me = std::process::id();
+        let rows = snapshot_rows();
+        if rows.is_empty() {
+            return; // 快照失败:纯函数面已钉死判据,这里不假装验过
+        }
+        let mine = rows.iter().find(|r| r.pid == me).expect("自己在进程表上");
+        assert_ne!(mine.ppid, 0, "测试进程的父 pid 不该是 0");
+        // 在场判据一致性:child_pids 吐的 pid 必同时在快照里(名单 ⊆ 快照,档案 #29)
+        for (pid, _) in child_pids(mine.ppid) {
+            assert!(
+                rows.iter().any(|r| r.pid == pid),
+                "child_pids 报了不在快照表上的 {pid} = 候选与判据又混源了"
+            );
+        }
+        assert!(
+            !descendants_of(&rows, me).iter().any(|(_, r)| r.pid == me),
+            "自己不能是自己的子孙"
+        );
     }
 }

@@ -27,6 +27,9 @@ pub mod shortcut;
 pub mod single_instance;
 /// 服务型执行面(stdio 管道/env 块/句柄继承取证);CreateProcessW 本体仍在 [`process::spawn`]。
 pub mod spawn;
+/// 显式、单目标的进程结束面(拒杀名单 + 身份回显 + 优雅→宽限→强杀 + 审计记录):
+/// 与 `bg_process::guard::Guard::stop` 是**两个不同的入口**,外部实例的强杀只走这里。
+pub mod terminate;
 pub mod tray;
 pub mod window;
 
