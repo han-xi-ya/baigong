@@ -89,6 +89,8 @@
 | N5 | 模块内页签组件（固定标签集、胶囊条、←/→ 与 Home/End 键盘导航、深浅色自适应） | 新 `components/tab-strip.slint` | 键盘可切换；深色下对比度不破；**无关闭钮**（对齐 hanxi 语义）；**准入规则写进文档：只允许"同模块内的并列功能族"，禁止吸附杂项**（hanxi portscan 塞 SSH 最终被迫搬出是实证反例） | 中 | 无 |
 | N6 | 首个页签消费者：frpc（项目 / 实例 / 日志）——注意 frpc 方言本身尚未接线，此项应随 frpc 获准接入一起做 | `views/` 新方言页 | 三个页签切换不丢各自状态；不硬塞给不需要分区的模块 | 中 | N5、frpc 获准 |
 | N7 | （可选，B 方案）全局标签条：可关、上限 10、中键关闭、重启恢复 | `main.slint`、`pump.rs`、`state.slint` | 见决策点 D13/D14/D16 拍板后才排期 | 大 | N2 |
+| N8 | **两层导航（分组）**：侧栏单层平铺 → 六组折叠式两层（方案 A，见 §八） | `bg-modules/registry.rs`(GROUP_META 单源)、`navrail.slint`、`pump.rs`(8 个 nav 读写点 + 选中态改 id)、`state.slint`、`settings.rs`、`ui_navigation.rs` | 50 模块时一屏见底；折叠状态重启仍在；组内已装/在跑置顶；hidden 不进计数只由 Ctrl+K 穿透 | 中（0.5–1 人日；B 双栏另计 1.5–2 人日） | 无 |
+| N9 | **模块真图标**：首页卡片与组内行按模块显示厂商真图标，取材直接来自 hanxi 仓（见 §九） | `ui/ui_lib/slint/assets/apps/`(入库 PNG)、`ui_lib/src/lib.rs`(id→Image 表)、`module-card.slint`、`navrail.slint`、`pump.rs`(卡片/nav 注入)、`bg-modules/registry.rs`(icon 字段或 id 直用) | 认脸可用；缺图回落 generic 矢量**不伪造**；三家 `rt:` 厂商图标**不入库**；懒激活零触发 | 小（0.3–0.5 人日）；`rt:` 提取轨另计 1–2 人日 | 无（与 N8 同期最省） |
 
 ## 五、需要你拍板的决策点
 
@@ -99,6 +101,7 @@
 | **D15** | 切页保活上限 | **10**（照 hanxi `KeepAlive :max`） | 超上限的页销毁，避免内存无上限 |
 | **D16** | 标签/页面状态是否重启恢复 | **不恢复**，只恢复"最近使用" | hanxi 明确不落盘路由，重启回首页；恢复页面会引入"幽灵页"对账成本 |
 | **D17** | 模块内页签的准入规则 | **只给"同模块内并列功能族"**（frpc 项目/实例/日志这类），禁止把别的能力长进别人页签 | hanxi portscan 塞 SSH 面板 → 被迫搬出成独立模块、页签 3→2 收缩（`#117` 同文档区 :1505-1507） |
+| **D30** | 两层导航的形状（详见 §八，已登记 DECISIONS.md §8） | **方案 A 折叠式两层**；默认展开策略 = **记住上次展开的组**（落盘）；组内排序 = **已装/在跑置顶** | B 双栏（56px 图标 rail + 168px 二级面板）暂不做：`Theme.rail_w` 一变，页容器实宽就变，版本表七档折叠阈值要按新实宽重算重出图（档案 #25 的实测账），买的是观感不是可用性 |
 
 ## 六、我的建议：先做 N1，再评估 N2
 
@@ -110,3 +113,119 @@
 ## 七、明确不在这份分析范围内
 
 界面视觉重做、logo 定稿、拖拽分屏、多窗口、把设置页拆成多 tab —— 都不解决 P1/P2/P3，别混进这一轮。
+
+## 八、两层导航（N8）：形状已定，未开工（2026-12-04 记账）
+
+> 触发：机主问「hanxi 那边是两级菜单树、两层，baigong 这边是一层，两层好改吗？工期多久」。
+> 本节只记账（结论 + 实测依据 + 草图 + 两个已定细节），**不含实现**；动工需机主点头。
+
+### 8.1 结论：好改，且现在最便宜
+
+单层的问题不是难看，是**装不下**：`Theme.row_h = 40px`（theme.slint:113），51 个候选模块 = **2040px**，窗口高 720 → 要滚 2.8 屏。两层折叠态 = 工作台 + 6 组头 + 底部块 ≈ 300px，一屏见底。现在 4 个模块看不出痛，等第 8–10 个模块接进来再改，回归断言面翻倍 —— 属于「搬家前砌隔断」那一族。
+
+### 8.2 三条实测依据（不是推断）
+
+| # | 事实 | 证据 |
+|---|---|---|
+| 1 | **数据面已经就位**：百工 `CatalogEntry.category` 的六个取值 `efficiency/desktop/network/developer/system/media`（registry.rs 注释词表）与 hanxi `GROUP_META` 六个 `NavGroup` 键逐字相同（hanxi `constants/navigation.ts:15-21`）；已注册四模块的归属与 hanxi `MODULE_GROUP` 表**全等**：frpc=`network`(该文件 :190)、flclash=`network`(:199)、airsnip=`desktop`(:225)、openidea=`developer`(:233)；百工侧对应 `crates/bg-modules/src/{frpc,flclash,airsnip,openidea}/spec.rs:217/332/540/244`（grep 实测）→ **spec 一个字不用改** | 两侧同文件行号（#27 纪律：判据优先符号名，行号只作取证） |
+| 2 | **Slint 1.19 结构体字段可以是数组**（嵌套模型合法，不需要"平铺 + 分组"两份账 = 档案 #2 的同一事实两处表达）。验证方式：`state.slint` 临时加 `export struct ProbeGroup { key: string, items: [ProbeLeaf] }` → `cargo build -p ui-lib` rc=0 → 探针已还原，工作树干净 | 本次会话实测 |
+| 3 | **路由不动**：`Page::hosted` 按 module id 走（`state.slint:9` 枚举 + 泵按 id 写页仓 N2），分组只是左栏的呈现层 | `main.slint:63,164` |
+
+### 8.3 改动面（四处，带实测面积）
+
+| # | 位置 | 内容 | 量 |
+|---|---|---|---|
+| 1 | `bg-modules/src/registry.rs` | `GROUP_META` 六组单源（key/title/desc/icon/order）+ category 合法性闸：未知键 → `other` 兜底组，**只进二级、不占六个栏位**（照 hanxi `navGrouping.ts:23,57-60`） | ~60 行 + 2 测 |
+| 2 | `components/navrail.slint` | `for it[idx] in root.items`（现 :184）→ 组头 + 组内行；组头复用现成 `RailRow` 的焦点域写法（Tab 停得上、Enter/Space 折叠）；`Glyphs`（button.slint:79）补 6 枚 path —— hanxi 是 24 网格、百工是 16 网格，但 Slint `Path` 有 `viewbox-*`，**不用重算坐标** | ~150–180 行 |
+| 3 | `bg-app/src/pump.rs` | `seed_catalog` 造分组模型（:519-538）；**8 个 `get_nav_items` 读写点**（:835/1194/1212/1444/1553/1723 + set）收进一个 `nav_write(win, module, f)` 定位器；选中态 `selected_nav: int` → `selected_module: string`（5 处 set + main.slint:64,109 + `ui_navigation.rs` 5 处断言）—— 平铺下标与嵌套模型并存必然漂，不留 | ~120–160 行 |
+| 4 | 持久化 + 闸 | 折叠状态进 `state/app.json`（`settings.rs` 已有 theme/terminate_no_ask 两条键，加 `nav_open_groups`）；`ui_navigation.rs` 现有 24 处 nav 断言跟形状改 + 新增 4–6 条（分组单源/折叠持久/组计数/hidden 穿透）；出图复验（specimens + 按 #25 纪律改 `min-*` 取证） | ~200 行 |
+
+### 8.4 两档与连带账
+
+| 档 | 形状 | 人日 | 本会话连续做 | 连带账 |
+|---|---|---|---|---|
+| **A 折叠式两层**（定） | 保持 `Theme.rail_w = 200px` 单栏，组头点开是组内行 | 0.5–1 | 2–3 小时 | 页容器实宽不变 → 版本表七档折叠阈值（`version-table.slint` 由列宽推导那套）**不用重算** |
+| B 对齐 hanxi 双栏 | 56px 图标 rail + 168px 二级面板 | 1.5–2 | 4–6 小时 | `rail_w` 一变，容器实宽就变（现账：窗宽 − 200 − 1 − 32 = 窗宽 − 233，#25 实测），七档阈值全部重算 + 重出图复验；另加「组内 0/1 项」窄栏观感。A 的分组单源/嵌套模型/选中态改 id 在 B 全量复用，不浪费 |
+
+### 8.5 草图（按真实 token：chrome `#e9f5f5`、selected `#e2f1f0`、teal `#0d8284`、row_h 40、font_md 13）
+
+```
+① 首次启动（无记忆 = 全折叠）                  ② 日常（记住上次开着「网络与传输」）
+┌ 百工 ────────────────┐ ┌ 首页（不动）─────┐  ┌ 百工 ────────────────┐ ┌ frpc 托管页 ───┐
+│ ▣ 工作台      ←选中  │ │ 卡片流           │  │ ▣ 工作台             │ │ 版本表 / 日志  │
+│──────────────────────│ │                  │  │──────────────────────│ │ （不动）       │
+│ ◈ 网络与传输     2 ▸ │ └──────────────────┘  │ ◈ 网络与传输     2 ▾ │ └────────────────┘
+│ ◈ 系统管理       0 ▸ │                      │   ● frp 联调    运行 │ ← 已装/在跑置顶
+│ ◈ 桌面增强       1 ▸ │                      │   ◇ FlClash 代理     │ ← 未装沉底
+│ ◈ 效率办公       0 ▸ │                      │ ◈ 系统管理       0 ▸ │
+│ ◈ 媒体影音       0 ▸ │                      │ ◈ 桌面增强       1 ▸ │
+│ ◈ 开发者工具     1 ▸ │                      │ ◈ 效率办公       0 ▸ │
+│──────────────────────│                      │ ◈ 媒体影音       0 ▸ │
+│  Ctrl+K 搜索         │                      │ ◈ 开发者工具     1 ▸ │
+│  ⚙ 设置              │                      │──────────────────────│
+└──────────────────────┘                      │  Ctrl+K · Esc 回工作台│
+                                              │  ⚙ 设置              │
+                                              └──────────────────────┘
+③ 规则与键盘
+Tab 顺序：工作台 → 组头(逐个) → 组内行(逐个) → 设置     Enter = 进页 / 折叠
+计数 = 组内模块数；hidden 模块不进计数、只由 Ctrl+K 穿透
+category 不认识 → other 兜底组：只出现在二级列表，不占六个栏位
+焦点环同按钮档（teal α.8 浅 / α.65 深，navrail.slint:28-30 现成）
+```
+
+### 8.6 两个已定细节（机主 2026-12-04 点选）
+
+| 项 | 定 | 落地位置 |
+|---|---|---|
+| 默认展开策略 | **记住上次展开的组**（落盘 `state/app.json`；无记忆时全折叠） | `settings.rs` 新键 + `pump::restore_*` 同一条恢复链（与 theme 同族，不另起机制） |
+| 组内排序 | **已装/在跑置顶，未装沉底** | 判据用 `Tree` 已装事实 + 实例档，**不在 UI 侧另算**（排序输入 = 泵已有的 badge 数据源，一处一份） |
+
+### 8.7 状态
+
+`未开工`。形状与两处细节已定（D30 已登记 `DECISIONS.md` §8），拆包见 §四 N8。动工前置：无（不依赖 N2，N2 已落地）。同族顺手项 N4（最近使用 ≤6 + Ctrl+K 数字键 1-9 直达，0.3–0.5 人日）与本项正交，可同期。
+
+## 九、模块真图标（N9）：只记账，未开工（2026-12-04）
+
+> 触发：机主「要像 hanxi 那样，把每个工具的图标给加上，可以直接从 hanxi 去拿，图标往往更容易找到。这个先不做，记账即可」。
+> 这条与 §八 是同一个痛点的两半：分组解决"装不下"，图标解决"认得出"。
+
+### 9.1 hanxi 侧实测（取材源就是它，不重画）
+
+| 事实 | 证据 |
+|---|---|
+| 入库真图标 **29 张 RGBA PNG**（48–64px，合计 **136K**），覆盖 29 个模块（含已砍的 snipaste，取时按百工范围筛） | `hanxi/internal/app/appicons/*.png`（`file` 抽样：airsnip 64×64、frpc 48×48） |
+| 三轨口径：`app:<id>` 入库 PNG / `i:<name>` 矢量在册 / `rt:<id>\|<fallback>` 运行期本机提取 | `hanxi/frontend/src/constants/navigation.ts:256` 注释 + `MODULE_PRESENTATION` 表 |
+| `rt:` 只有三家：rammap / recordly / openidea | 同文件 :278,286,311 |
+| 提取服务：进程内缓存 + 源文件 size/mtime 指纹失效 + 负缓存；不可用如实回 error，前端回落矢量 | `hanxi/internal/app/runtimeicon_service.go`（115 行）+ `packages/go/peicon`（576 行 + 测试 322 行） |
+
+### 9.2 必须继承的两条红线（不是风格问题）
+
+1. **三家厂商图标永不入库、不随发布物分发**：只在运行期读机主本机已装的官方 exe 提取，结果**仅存进程内存**，不落盘、不进前端构建产物（hanxi `runtimeicon_service.go:6-9` 原注 + `docs/THIRD_PARTY_NOTICES.md`「运行期本机提取」节）。
+2. **缺图不许伪造**：heukms 上游无 LICENSE 且主程序名带商标，hanxi 刻意不入库真图标，按纪律回落 generic 徽标（`navigation.ts` 表内原注）。百工同样：没有合规来源就画通用徽标，**不做"看起来像"的假图标**。
+
+另有门语义一条要照搬：图标是纯展示元数据，只要求「已装 + 未停用」，**绝不触发懒激活** —— hanxi 原话「为绘一枚徽标叫醒睡眠模块（OnInit 起轮询/建资源）是不可接受的副作用」。
+
+### 9.3 百工侧现状（实测缺口）
+
+| 位置 | 现状 |
+|---|---|
+| `components/module-card.slint:22-30` `struct ModuleCard` | 字段只有 `id/name/category/status/installed/latest/pre/hidden`，**无图标位** |
+| `components/navrail.slint:23-28` `struct NavItem` | `id/name/status/has_update`，**无图标位** |
+| `components/button.slint:79` `global Glyphs` | 12 枚矢量 path（16 网格），没有厂商图标 |
+| 资产 | 只有 `ui/ui_lib/slint/assets/logo.png`（128×128，窗口/托盘用），无 apps/ 目录 |
+
+### 9.4 一个必须提前定的技术点（Slint 特有）
+
+`@image-url` 是**编译期静态路径**，不能按运行期 module id 拼路径取图。两条路：
+
+- **(a) 编译期内嵌 `id → slint::Image` 表**（默认选这条）：PNG 进 `ui/ui_lib/slint/assets/apps/<id>.png`，`ui_lib/src/lib.rs` 用 `include_bytes!` + `png` 解码 + `Image::from_rgba8` 建表（与 `trayicon.rs` 同一条解码链，已有先例）。零运行期 IO、单文件便携不破；代价 ≈ +136K 体积（相对 11.43 MiB 发布件可忽略）。
+- (b) 随包 `assets/` 目录 + `Image::load_from_path`：体积最省，但**破坏单文件便携**，与百工发布形态冲突，不选。
+- `rt:` 提取轨（若将来做）：需要 bg-win32 侧 PE 资源解析（对应 hanxi `peicon`）+ 进程内存缓存 + 指纹失效 + 负缓存，并**先定「运行期内存缓存」这一新形态在百工的口径**（今天所有资产都是编译期内嵌，这是新增形态，不是搬运）。
+
+### 9.5 工期与状态
+
+| 项 | 内容 | 量 |
+|---|---|---|
+| N9 主体 | 从 hanxi 取 29 张（按百工范围筛掉 snipaste 等已砍项）→ 归一尺寸/透明检查 → 内嵌表 → `ModuleCard`/`NavItem` 加 `icon` 字段 → 卡片与组内行渲染 → 缺图回落 generic | **0.3–0.5 人日** |
+| N9-rt | `rt:` 三家运行期提取轨（PE 解析 + 内存缓存 + 门语义 + 回落） | **1–2 人日**，且属许可敏感面，动工前单独报一次口径 |
+| 状态 | **未开工**（机主本轮只要求记账）。与 N8 同期做最省：两层导航的组内行本来就要重排，图标位一起加，避免两次动 `NavItem` 契约 |
