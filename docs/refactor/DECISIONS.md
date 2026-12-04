@@ -127,3 +127,21 @@
 | 编号 | 议题 | 决定 | 理由与代价 |
 |---|---|---|---|
 | **D36** | EarTrumpet 与 TranslucentTB 也做（机主：「然后 EarTrumpet、TranslucentTB 这俩也做，暂时记账」） | **列入 MSIX 批次，状态 = 记账未开工**，排在 D35 之后。工期：**EarTrumpet 1–1.5 人日、TranslucentTB 2–3 人日**（前提是 D35 的 MSIX 通路已通；两家各自还要 **appinstaller 清单通道 1–1.5 人日**，见下） | **两家共同前置 = appinstaller 清单通道**（不是 zip 也不是 GitHub 资产直取）：百工现在只有 `releaseinfo.rs:518` 把 `.appinstaller` 认成一个**形态标签**，**没有清单解析、没有部署通道**。EarTrumpet 的真相在上游固定清单（hanxi `eartrumpet/remote.go:16` `https://install.eartrumpet.app/master/EarTrumpet.Package.appinstaller`，:20 拉取上限 1MB 防异常响应；`models.go:17` 要求清单与系统注册**双向核对**，商店 PFN 来自当时实装的 Get-AppxPackage）；TTB 的缺框架包指引也直接指向它（hanxi `translucenttb/service.go:1118`「可改用上游 TranslucentTB.appinstaller 安装（自带依赖解析）」）。**一次打通，两家受益**，与 D35 同族。**订正我先前口头说过的一条**：TTB 并**不**依赖注册表/自启通道 —— hanxi `internal/modules/translucenttb/` 全目录 grep `registry` 零命中，先前"TTB 注册表面最大"是旧波次估算，不作数。**TTB 的真实特例（XL 名副其实）**：便携版仅支持 Win11 且依赖系统已装 **WinUI 2.8 / VCLibs 框架包**（`module.go:10`、就绪超时话术 `service.go:511`）；**孤儿数据探测与改名备份**是独立文件 `msix_orphan.go`，hanxi 用四条判据钉死（目录在场+全用户无册才坐实、目录不在场则**零 PowerShell 探测**按成本递增序、当前用户在册则整段跳过、探测无法确证则**宁缺毋滥判非孤儿**）；另有 adopt 收养语义（`service_adopt_test.go`）与 portable/MSIX 双形态共用单实例。**留给机主的一道取舍**：MODULES.md:53 建议「先选一种形态，第二形态另批」—— 选便携、选 MSIX、还是两条都要，直接决定 TTB 是 2 人日还是 3+ 人日 |
+
+## 15. 本轮补充决策 D37（2026-12-04 记；**只记账，未批准开工**）
+
+| 编号 | 议题 | 决定 | 理由与代价 |
+|---|---|---|---|
+| **D37** | NanaZip 到底是谁装的、商店版怎么分辨（机主：「我用 hanxi 安装的 7 版本，至于 6 可能是残留」「记账吧」） | 6.5 确为残留；**7 由 hanxi 装这一条暂不采信**，实测更支持"商店自动更新"。渠道判据列为**待实证缺口**。确认成本最低的一条：机主在微软商店「库」页看 NanaZip 是否显示已安装/可更新 | 实测细节与推论全在 [TASKS-NANAZIP.md](TASKS-NANAZIP.md) §9：系统在册 7.0.1882.0 x64，PFN 与 spec 常量**一字不差**（身份无需重取证）；但三个数据根（`%APPDATA%\HubKit`、`hanxi/bin/hanxidata`、`%APPDATA%\hanxi`）里**只有 6.5.1800.0 的包文件**（cachedAt 2026-08-29，六项核验口径记录在 meta.json），**7 的包文件零处存在**；而 hanxi 装包必经自家缓存且**卸载也不删**（`nanazip/service.go:348` 原话）。日志不作证据：hanxi 只留 8 天，8 月那次不在窗口内 —— 这点必须写清，否则就是拿"查不到"当"没发生"。**渠道判据实测分不出来**：`InstallLocation` 同形、`PackageFamilyName` 同作者签名必然相同、包目录结构（AppxMetadata/AppxSignature.p7x/AppxBlockMap.xml）无区分特征、`Get-AppxPackage` 没有渠道字段；hanxi 的办法是把观察到的商店 PFN **记成常量**（`eartrumpet/models.go:17`），属观察值不是推导值。**代价**：若渠道归商店，"已装版本"会被商店自动升级牵着走，百工的红点会把别人的动作冒领成自己的判断（档案 #32 同族谎报），所以 A-PACKAGE 3「商店版只检测不接管」不是保守，是必需 |
+
+## 16. 本轮补充决策 D38（2026-12-04 记；**只记账，未批准开工**）
+
+| 编号 | 议题 | 决定 | 理由与代价 |
+|---|---|---|---|
+| **D38** | TranslucentTB 先做哪种形态（机主：「TranslucentTB 这个推荐哪种？只讨论」） | **推荐 MSIX（安装版）**，不做便携线；便携线留作第二形态另批 | 三条理由（按实测重排，**其中一条我先前想用的理由已被自己的实测否掉**）：① 机主机器现在在册的就是 MSIX —— `28017CharlesMilette.TranslucentTB 2026.4.0.0` x64，选便携等于先卸掉他在用的东西，属倒退 + 侵入（顺带实测：TTB 进程当前未运行，HKCU `...\Run` 里没有它，所以接管不会打断日用）；② hanxi 已有完整 MSIX 线（`InstallMsix` 用户级免提权、`RemoveMsixCache` 删缓存不注销），且缓存里留着 `versions/translucenttb/packages/2026.2` 的既有事实，百工接上必须与它对账；③ 便携线并不更便宜 —— 要新写落位/起停/就绪/状态重设一整套，而 MSIX 线在 D35 之后是复用。**作废的理由**：原想说"便携版缺 WinUI 2.8/VCLibs 框架包所以选 MSIX"，实测机主机器框架包齐全（`Microsoft.UI.Xaml.2.8` x64 8.2511.26001 与 x86 8.2501.31001、`Microsoft.VCLibs.140.00.UWPDesktop` x64+x86 14.0.33728、`Microsoft.UI.Xaml.CBS` 8.2305.16002），**这条理由不成立，不用它**。**代价（诚实）**：MSIX 线要付**孤儿数据探测**的钱 —— hanxi 用独立文件 `msix_orphan.go` 与四条判据钉死（目录在场 + 全用户无册才坐实；目录不在场则**零 PowerShell 探测**，成本递增序；当前用户在册说明是活数据整段跳过；无法确证则**宁缺毋滥判非孤儿**），这是 TTB 从 2 人日涨到 3 人日的主因；便携版没这个问题（数据在 exe 同目录）。另注：账上先前已订正 —— TTB **不**依赖注册表/自启通道（hanxi `internal/modules/translucenttb/` 全目录 grep `registry` 零命中），本轮 HKCU Run 实测再次支持该订正 |
+
+## 17. 本轮补充决策 D39（2026-12-04 记；**建议先做，未批准**）
+
+| 编号 | 议题 | 决定 | 理由与代价 |
+|---|---|---|---|
+| **D39** | 包渠道接线能不能拆小步先走 | 建议拆：**9.5a 只读半步（0.5 人日，零侵入）先做**，装卸半步（3–4.5 人日）等机主点头 | 只读半步 = 查包注册取真实在册版本 + 三态显示（未装/已缓存/已注册）+ 雷达按包注册判亮灭 + AUMID 激活，全程不装不卸不改系统状态。价值：① 它把 D37 的两个待确认项（渠道归属、商店判据）变成界面上看得见的东西；② 它是"已装真相 = 包注册查询"这条红线的第一份证据；③ 装卸链的风险（会动机主日用的 7.0.1882.0）与它完全解耦。**红线**：真装卸阶段绝不拿在册的 7.0.1882.0 做卸载试验 |

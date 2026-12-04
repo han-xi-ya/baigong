@@ -142,3 +142,51 @@ hanxi 实现：一次性 PowerShell 5.1 子进程，System32 固定路径、`-En
 ### 8.4 打通后的红利（这也是先做它的理由）
 
 MSIX 这条路通一次，同形态后续每家降到 **0.5–1 人日**：EarTrumpet、TranslucentTB 包线都吃这条通路（见 DECISIONS.md §14 D36）。
+
+## 9. 渠道归属实测（2026-12-04，只读；**记账，两处待确认**）
+
+> 机主说「NanaZip 我用 hanxi 安装的 7 版本，至于 6 可能是残留」。查完的结论：**6 是残留这半对了，7 是 hanxi 装的这半，机器上的痕迹不支持。**
+
+### 9.1 实测数据
+
+| 项 | 实测值 |
+|---|---|
+| 系统在册 | `40174MouriNaruto.NanaZip` **7.0.1882.0** x64，`Status=Ok`，`IsBundle=False`，`InstallLocation=C:\Program Files\WindowsApps\40174MouriNaruto.NanaZip_7.0.1882.0_x64__gnj4mf6z9tkrc` |
+| 身份对账 | 在册 `PackageFamilyName = 40174MouriNaruto.NanaZip_gnj4mf6z9tkrc` —— 与本模块 `spec.rs` 的 `PACKAGE_FAMILY` 常量**一字不差**，接管身份无需重新取证 ✅ |
+| 旧根缓存 | `%APPDATA%\HubKit\versions\nanazip\packages\6.5.1800.0`（`meta.json`：`cachedAt=2026-08-29T09:37:34+08:00`、`size=11,904,122`、`sha256=0c2648eb…593012`、`architectures=[x64,arm64]`、`verificationMode=github-sha256+size+zip-crc+bundle-identity+app-manifest+architecture`） |
+| hanxi 便携根缓存 | `hanxi/bin/hanxidata/versions/nanazip/packages/6.5.1800.0`（同版本一份） |
+| `%APPDATA%\hanxi` 根 | 无 nanazip 缓存 |
+| **7 的包文件** | 三个根 `find -iname "NanaZip_7*"` **零命中** |
+
+### 9.2 推论与不确定性（写清边界，不装 certainty）
+
+- hanxi 的包渠道安装流程是「先下载进自家缓存 → Add-AppxPackage」，且**缓存不随卸载删除**（hanxi `nanazip/service.go:348` 原话「已从当前用户卸载；安装包缓存仍保留」）。按此规矩，**hanxi 装过 7 就该在缓存里留下 7 的包**；实测三处都只有 6.5。
+- 所以更可能是：**7 由微软商店自动更新装上**（商店版会自行跳版本，不经过 hanxi 缓存）；6.5 才是 2026-08-29 那次 HubKit/hanxi 的残留。
+- **不作数的证据**：hanxi 日志只保留 8 天（`bin/hanxidata/logs` 共 8 个文件），8 月那次不在窗口内 —— 日志零命中**不能**用来否定机主的说法。
+- 也可能是机主手动装过 7。**待确认（成本最低的一条）**：微软商店 → 库 → 看 NanaZip 是否显示「已安装/可更新」。显示即商店渠道。
+
+### 9.3 渠道判据缺口（实测：现在分不出来）
+
+想从系统侧直接分辨「商店装的」vs「下包装的」，实测**做不到**：
+
+| 尝试 | 结果 |
+|---|---|
+| `InstallLocation` | 两种都在 `C:\Program Files\WindowsApps\<包>_<版本>_<架构>__<发布者哈希>`，同形 |
+| `PackageFamilyName` | 同一作者签名 → **完全相同**（本例与 spec 常量全等，反而说明它不能用来分渠道） |
+| 包目录结构 | `AppxMetadata/`、`AppxBlockMap.xml`、`AppxManifest.xml`、`AppxSignature.p7x` 全都在，无区分特征 |
+| `Get-AppxPackage` 字段 | `Status/IsBundle/Architecture/InstallLocation` 里**没有渠道字段** |
+
+hanxi 自己的办法很老实话：**把当时实装观察到的商店 PFN 记成常量**（`eartrumpet/models.go:17` 注释「商店 PFN 来自当时实装的 Get-AppxPackage」），不是结构判据。百工要么继承这条常量法并写明它是**观察值不是推导值**，要么另找真判据 —— **不许猜**。
+
+### 9.4 为什么这事必须办（不是抠细节）
+
+若 7 归商店管，那么「已装版本」会被**商店的自动升级**牵着走：商店半夜升到 7.1，百工早上按「上游最新 vs 系统在册」一比，红点自己灭了 —— 这不是百工判断对了，是**把别人的动作冒领成自己的结论**（与档案 #32「不许把 Ok 一律当成功」同一族谎报形状）。这正是 MODULES.md:52 与 A-PACKAGE 3「商店版只检测、不接管」这条红线要防的活案例。
+
+### 9.5 接线拆两步（补进 §8.2 的工期口径）
+
+| 步 | 内容 | 侵入性 | 人日 |
+|---|---|---|---|
+| 9.5a **只读半步** | 查包注册取真实在册版本、三态显示（未装/已缓存/已注册）、雷达按包注册判亮灭、AUMID 激活 | **零**（不装不卸不改系统状态，只读 + 打开软件） | **0.5** |
+| 9.5b 装卸半步 | §8.2 的 1/2/4/5 项（安装链、删缓存动词、假部署器闸、真机装卸） | 会改系统包状态；**红线：绝不动在册的 7.0.1882.0**（机主日用），真装需另找目标或机主明确点头 | 3–4.5 |
+
+**建议**：先做 9.5a。它既是接线的一半证据，也直接把 §9.2/§9.3 那两个待确认项变成界面上看得见的东西。
