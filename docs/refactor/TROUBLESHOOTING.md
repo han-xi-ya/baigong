@@ -193,3 +193,51 @@
 2. 裸循环不再自带显示,必须显式 `win.show()?`(漏了就是"启动即不可见",实测踩过一次);
 3. **降级路径必须同步改**:托盘挂不上时显式注册"关窗 → quit_event_loop",否则没有恢复入口的程序会永久隐身。
 **纪律**:凡"隐藏主窗继续后台跑"的语义,要同时确认三件事——谁保活循环、谁负责显示、没有托盘时怎么退出。只改其一必留后门或死锁。
+
+## #23 · 优雅退出只有"按类名"一档 = 类名不可预测的应用永远被硬杀
+
+**症状**:flclash 集成子任务交回时报:`Guard::stop` 对 FlClash 不走宽限期,直接 `kill_tree`。同形状的还有 openidea(`window_class: None` + 只有标题判据);frpc 类 CLI 也落在这条死路上(无窗可投,但同样跳优雅通道)。
+**根因**:`bg-win32::window` 只有 `graceful_close_by_class(class, pid, ready_wait_ms)` 一族**按类名**的投递口,而 `Guard::stop` 的优雅通道整体包在 `if let Some(class) = self.msg_window_class()` 里 —— 类名缺失即无通道。Flutter/Tauri/Electron 的窗口类名本就不可预测(hanxi `flclash/instance/close_windows.go:21-22`;Electron 通用类 `Chrome_WidgetWin_1` 不能当身份,`docs/refactor/spec-draft-c.md:28`),于是"类名未知"被引擎误译成"没有优雅退出这回事"。
+**修法**:
+1. `crates/bg-win32/src/window.rs` 补按 PID 的原语:`windows_for_pid`(枚举,判据 = hanxi `winfocus_windows.go:79-88` 的"可见 + 标题非空",含最小化)、`graceful_close_by_pid`(全窗投 WM_CLOSE,逐字对齐 hanxi `postCloseByPID` 的 `wpid == pid` 归属判断,不过滤可见性)、`set_foreground_force`(AttachThreadInput 借前台特权,hanxi `foreground.go:29-53`);`focus_for_pid` 一并收口到"IsIconic 才 SW_RESTORE → 借权置前 → SwitchToThisWindow 兜底"三要素。
+2. `crates/bg-process/src/guard.rs::stop` 分叉:有类名走原消息窗通道(行为不变);无类名走按 PID 全窗投递 → 等 grace → 超时才 Job 强杀。外部实例(External 分档)一律短路:不投、不关作业句柄、不谎报 Stopped。
+3. 档位与出处写进常量并接上 spec:`GRACEFUL_QUIT_MS = 2000`(hanxi flclash `instance.go:26-29`,同档 airsnip/bcu/guoheview/openidea…)、`GRACEFUL_QUIT_RESIDENT_MS = 8000`(hanxi paseo `instance.go:30`;snipaste 实证 2.5s 作中间档参考);数值位 = `ProcessRule::grace_ms`(`None` 落默认档),由 `Guard::new` 直接采纳,`Guard::with_grace_ms` 只作覆盖;停机通道选择位 = `ProcessRule::quit_signal`(`WindowClose`/`StdinLine`/`Immediate`),消费点 `Guard::stop`,兜底恒为 JobObject 整树强杀。
+**纪律**:①WM_CLOSE 投递**必须带 pid 归属判断**,绝不按进程名/类名广播(hanxi `docs/TROUBLESHOOTING.md:1925` #148:四个模块的按名广播把机主自启的 Paseo/CC Switch/Recordly/TranslucentTB 全关了);②"优雅退出"的原语按**身份锚**分档(类名 / PID / 标题),缺任一档就得为对应形态的上游开新产品面 —— 引擎不能只按"我们熟悉的 Win32 程序"设计;③本仓真投递回归用例在 `crates/bg-win32/tests/pid_window.rs`(只动本进程屏外自产窗;会抢前台焦点的唤窗用例 `#[ignore]`,需机主点头)。
+
+## #24 · 同一个坏夹具:一条测试红、另一条测试"绿"——绿的那条一直在给假信心
+
+**症状**:`cargo test -p bg-artifact --lib` = 66 passed / 1 failed。红的是 `msix::rejects_oversize_total_by_declared`,报 `invalid Zip archive: Could not find EOCD`;而**结构几乎相同的** `rejects_oversize_entry_by_declared`(单条目版)一直是绿的。
+**根因**:手搓 zip 的测试夹具 `raw_zip` 在中央目录记录里写了 `nlen`(名字长度)**却没把名字字节附到记录尾部** —— 每条记录短 1~5 字节。多条目时第一条错位就打断 EOCD→中央目录链,zip 库直接拒档,**根本没走到 512MiB 总量闸**;单条目时 zip-rs 宽容地把脏名读成越界垃圾,而 Size 闸先于名字使用触发,于是"看起来过了"。
+**修法**:夹具补 `central.extend_from_slice(nb)`(现 `msix.rs:776`),使 local header ↔ central 记录 ↔ EOCD 的偏移/名字/CRC 全链自洽;教训写进夹具 doc。**断言原样保留**(不许删用例、不许放宽、不许改成"靠单条目闸间接覆盖")。
+**纪律**:① 自造二进制格式夹具后,必须用**第二个独立解析器**验证归档自洽(本例用 Python `zipfile` 双解析 + 手写严格遍历),不能只信"我们的代码能读";② 同族用例一条红一条绿时,**先怀疑绿的那条**——它可能只是撞在了判据顺序的前面;③ 这是 hanxi #146(把上游不存在的 `NOTICES` 钉成拒装条件,夹具照实现反推全绿,真包从没装成过)的同型病灶:**夹具永远不许照实现反推**。
+
+## #25 · specimen 出图验错对象:没有导航栏的预览件让"列折叠已达标"成为假结论
+
+**症状**:版本表子任务交回时声称"860 宽出 7 列、满足 ≥3 行 ≥5 列",证据图 `target/table-preview-860.png` 确实 7 列齐全。但主会话渲真 AppWindow(`target/final-860.png`)只有 **3 列**——机主点名的「大小、发布时间、架构」在默认窗口看不见。
+**根因**(两层):
+1. 它的 860 证据来自 `target/probe-preview.slint` 这类**不含左栏导航的 specimen**,整 860px 都给了表格;真窗口里 `Theme.rail_w` + 页面内边距 + 卡片内边距吃掉约 255px,表格只拿到 ~605px。**阈值是在错的容器上验证的**。
+2. 更隐蔽:`main.slint:29-32` 写死 `preferred-width: 860px`,而 **`slint-viewer --size` 对它有无效**(实测 860/1000/1240 三档出图字节数完全相同 = 同一张图)。所以"换宽度验阈值"这条路径在工具层面就不成立。
+**修法**:派 `TableWidthFix` 在真 AppWindow 上实测三档容器宽度、重定阈值(判据 = 默认窗口下机主点名的五列全显)、必要时改 `preferred-width`/`min-width`,并**必须交真 AppWindow 出图**。
+**纪律**:① UI 验收的出图对象必须是**真实顶层组件**(带导航/边距/滚动条),specimen 只能验组件本身;② 用 `--size` 前先看组件有没有写死 `preferred-*`,写死了命令行就骗你;③ 折叠类判据绑的是**容器宽**不是窗口宽,报告里必须给实测像素数,只给"我按阈值实现了"不算证据。
+
+## #26 · `Lagged` 被 `.ok()` 吞成 `None`:一帧余批全废
+
+**症状/根因**:`bg-rpc` 旧 `Subscriber::try_recv` 对 tokio broadcast 的 `RecvError::Lagged` 走 `.ok()`,于是 `Err(Lagged)` 变成 `None` —— 调用方 `while let Ok(ev) = sub.try_recv()` 直接退出,**当帧剩余批次一起丢掉**,且丢了多少无从知晓。
+**修法**(`crates/bg-rpc/src/router.rs`):遇 `Lagged` **记账并继续循环**,新增 `Subscriber::take_lagged()` 暴露计数;环形侧另有守恒式 `delivered + hold + dropped + stale + ignored == pushed` 钉死一条不多不少。
+**纪律**:① 通道错误必须分"空"与"溢出"两类语义,把溢出当空 = 静默丢数据;② 任何丢弃都必须有计数器,否则"看起来正常"就是唯一信号;③ 日志流的折叠语义要**两条对偶用例**一起钉:消费者跟得上 ⇒ `dropped == 0`(且驻留永不过 flush 阈值),消费者停顿 ⇒ `dropped > 0` 且批尾恒为最新行。只钉一条都能被"跟得上却丢数据"或"丢了却不丢最新"骗过去。
+
+## #27 · 契约里写死代码行号 = 必然漂移的引用
+
+**症状**:任务书与 spec 注释里大量 `fetch.rs:210`、`guard.rs:68`、`manager.go:26` 形式的行号引用。加一个字段/一行注释,行号就漂:`ProcessRule` args 透传点从 `guard.rs:68` 漂到 `:147`;`fetch.rs:210` 被 `flclash/spec.rs:10,86` 与 `flclash_spec.rs:21` 当判据引用,加 `tag` 字段后全部指错行。
+**修法**:判据引用改**符号名**(`fetch::parse_releases_body`、`Guard::stop` 的 args 透传处),行号只作辅助;子任务交回时要求列出"我引用了哪些行号、是否已漂"。
+**纪律**:文档可以带行号(取证需要),**代码注释里的判据引用优先用符号**;每次改结构体都要顺手 grep 一遍旧行号引用。
+
+## #28 · 把 hanxi 的"模块描述"当"实现事实":三个模块的安装通道全写错
+
+**症状**:主会话在派工前依据 `catalog.go` 描述与 `spec-draft-c.md` 底稿写下"piclite = MSI 静默安装,需提权,ProductCode 为真相"、"recordly = 注册表 Uninstall 项 + QuietUninstallString"、"snipaste grace 属 8s 档"。三条**全部被实测推翻**。
+**根因与实况**(逐条出处):
+- piclite 用 `msiexec /a <msi> /qn TARGETDIR=<stage>` **管理映像提取**,纯用户态**免提权**;hanxi 全仓**无** ProductCode 获取、无注册表读写、无 UAC 处理、无 `/L` 日志参数(`piclite/version/manager.go:450-457,124-160`)。已装真相 = Tree 扫目录 + 版本令牌形状闸 + exe 非空。
+- recordly 的注册表只读 `DisplayName` + `InstallLocation` 两字段,用途是**外部安装卫兵**;`UninstallString`/`QuietUninstallString`/`DisplayVersion` **零消费点**,且**刻意不调卸载器**(子键 GUID 派生自 electron-builder appId,多版本后不可靠)(`recordly/version/nsis_windows.go:94-133`、`manager.go:322-348`)。"双通道"是**同仓库同资产名的 stable/beta**(tag 后缀区分,缓存恒存全量、get 层裁剪),不是两个仓库。
+- grace 档位:snipaste 实测 **2.5s**(`snipaste/instance/instance.go:52`),8s 档只有 paseo(`paseo/instance/instance.go:30`)。
+**修法**:`docs/refactor/TASKS-MEDIA.md` 已按实测重写并提交(`7a307b3`);派工前把"实现事实"与"模块描述"分栏,后者一律标待验。
+**纪律**:① 集成任何上游形态前,必须实测**命令构造点、注册表/系统 API 消费点、超时与档位数值**三件事,描述文本与 `catalog.go` 的能力字符串只用于定位,不作判据;② 子任务纠正主会话的事实错误时,以源码行号为唯一权威,当场改账不改口径;③ "hanxi 没实现 X" 与 "hanxi 用 Y 实现 X" 是两个完全不同的结论,前者要写"未实现/未找到",后者要写行号。
