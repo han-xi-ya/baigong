@@ -55,9 +55,9 @@ fn light_theme_probe_matches_reg_query() {
 }
 
 #[test]
-fn open_path_rejects_missing_and_accepts_real_temp_dir() {
+fn open_path_rejects_missing_dir() {
     // 错误路径:不存在的目录必须 Err(SE_ERR_FNF/PNF ≤32),绝不谎报 Ok。
-    // 只取名、不创建,故无残留可清。
+    // 只取名、不创建,故无残留可清 —— 这条**零可见副作用**,留在常规闸里。
     let ghost = std::env::temp_dir().join(format!("baigong_probe_missing_{}", std::process::id()));
     assert!(!ghost.exists(), "前置:此路径必须不存在");
     let err = open_path(&ghost).expect_err("不存在的目录必须报错");
@@ -69,14 +69,34 @@ fn open_path_rejects_missing_and_accepts_real_temp_dir() {
         }
         other => panic!("期望 Win32{{api:ShellExecuteW}} 映射,got {other:?}"),
     }
+}
 
-    // 成功路径:开 %TEMP% 本体(不新建目录=不留残留),只断言返回值语义。
-    // 不断言资源管理器窗口出现:本机无物理显示会话(TROUBLESHOOTING #10),窗口存在性
-    // 在此环境验证不了;窗口验证留给有桌面会话的人工冒烟。
+/// 成功路径会**真的在机主桌面弹出一个资源管理器窗口**(`ShellExecuteW "open" %TEMP%`)。
+///
+/// 原先它与错误路径合在一个 `#[test]` 里、无门控 ⇒ 每次 `cargo test -p bg-win32`
+/// 都自动开一个窗口,机主看到的就是这个(档案 #32)。返回值语义(`≤32 = 失败`)
+/// 已被上面那条覆盖,这条只补"真实路径返回 Ok"。
+///
+/// 跑法(需机主点头,窗口会出现在桌面):
+/// `cargo test -p bg-win32 --test shell_registry_probe -- --ignored`
+#[test]
+#[ignore = "会真开资源管理器窗口,需机主点头后单跑"]
+fn open_path_accepts_real_temp_dir() {
     open_path(&std::env::temp_dir()).expect("打开真实 %TEMP% 应 Ok");
 }
 
+/// **会覆盖机主剪贴板内容**且不还原(写入 `百工剪贴板探针 🚀` 后不回滚)——
+/// 资源管理器窗口只是烦人,这条是**静默丢数据**,故门控(档案 #32)。
+///
+/// 想把它放回常规闸,正确做法不是加 `#[allow]`,而是**先快照再还原**:
+/// 裸 `EnumClipboardFormats` 找出自有 CF_UNICODETEXT/CF_HDROP 内容存下,
+/// 断言完成后 `EmptyClipboard` + 写回原值;拿不到原值时保持空并如实说明。
+/// 那是独立的一块工作,排进队列,不在本轮。
+///
+/// 跑法(需机主点头,且**建议先自己复制一份不要的东西再跑**):
+/// `cargo test -p bg-win32 --test shell_registry_probe -- --ignored`
 #[test]
+#[ignore = "会覆盖机主剪贴板内容且不还原,需机主点头后单跑"]
 fn clipboard_set_text_roundtrip_or_env_denied() {
     use bg_win32::clipboard::set_text;
     use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};

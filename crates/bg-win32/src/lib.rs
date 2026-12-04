@@ -2,6 +2,7 @@
 //! 对外一律纯 Rust 类型(isize 句柄/String/PathBuf),`windows` 类型不得泄漏出边界。
 //!
 //! 已接通:S4  primitives(process::spawn/jobobject、single_instance、dpapi、metrics);
+//! 服务型执行面 spawn.rs(stdio 三管道 + 继承白名单 + 追加式 env + SW_HIDE 双旗);
 //! registry::system_uses_light_theme(主题探测)、shell::open_path 与 shell::open_url(ShellExecuteW 打开通道)、
 //! shortcut::create_desktop_shortcut(COM IShellLinkW 桌面快捷方式)与 clipboard::set_text 已实装;
 //! 波 0 待接线(tray/window/pipes/elevate 及 registry 其余读写函数的签名即边界,返回 [`error::Error::NotWired`])。
@@ -20,6 +21,8 @@ pub mod registry;
 pub mod shell;
 pub mod shortcut;
 pub mod single_instance;
+/// 服务型执行面(stdio 管道/env 块/句柄继承取证);CreateProcessW 本体仍在 [`process::spawn`]。
+pub mod spawn;
 pub mod tray;
 pub mod window;
 
@@ -27,6 +30,7 @@ pub use error::{Error, Result};
 pub use handle::OwnedHandle;
 pub use jobobject::Job;
 pub use process::{SpawnOptions, Spawned};
+pub use spawn::StdioChannel;
 
 /// 各模块信使/托盘统一用的自定义消息基址(hanxi WM_APP 系列平移)。
 pub const WM_APP_BASE: u32 = 0x8000;

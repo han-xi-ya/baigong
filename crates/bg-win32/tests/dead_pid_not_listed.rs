@@ -150,6 +150,7 @@ fn pids_by_name_excludes_naturally_exited_process() {
         ],
         suspend_for_job: false,
         new_group: false,
+        ..Default::default() // 新增字段取默认=行为不变
     };
     let spawned = spawn(&dst, &opts).expect("spawn 靶子");
     let pid = spawned.pid;
@@ -221,6 +222,7 @@ fn pids_by_name_excludes_terminated_suspended_process() {
         ],
         suspend_for_job: true, // CREATE_SUSPENDED:不 resume,直接兜底杀
         new_group: false,
+        ..Default::default() // 新增字段取默认=行为不变
     };
     let spawned = spawn(&dst, &opts).expect("spawn 挂起靶子");
     let pid = spawned.pid;
@@ -264,6 +266,7 @@ fn job_close_residue_never_in_name_list() {
         ],
         suspend_for_job: true, // 挂起→入作业→唤醒:与 Guard::start 同序,无逃逸窗口
         new_group: false,
+        ..Default::default() // 新增字段取默认=行为不变
     };
     let mut kids = Vec::new();
     for _ in 0..N {

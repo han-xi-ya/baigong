@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bg_artifact::spec::{Messenger, ProcessRule, QuitSignal};
+use bg_artifact::spec::{Messenger, ProcessRule, QuitSignal, SpawnFlags};
 use bg_win32::{Job, SpawnOptions};
 
 use crate::status::{InstanceState, Lifecycle};
@@ -71,13 +71,43 @@ pub struct Guard {
     pub exe: PathBuf,
     pub rule: ProcessRule,
     state: InstanceState,
-    /// 自有实例的作业圈(S4:drop=kill-on-close 全树终结)
+    /// 自有实例的作业圈(S4:drop=kill-on-close 全树终结;
+    /// Detached 变体下不随关 —— 判据见字段 `detached_active`)
     job: Option<Job>,
     own_pid: Option<u32>,
     /// 自有实例的启动时刻(§2.1 `uptime_secs` 数据源之一;口径见 [`Guard::launched_at`])。
     launched_at: Option<SystemTime>,
     /// WM_CLOSE 后的宽限窗口(档位见 [`GRACEFUL_QUIT_MS`] / [`Guard::with_grace_ms`])
     grace_ms: u64,
+    // ── 服务型执行面(TASKS-PIIK.md §2 #1/#2/#5/#9/#11/#13)──────────────
+    /// 托管数据目录:`{config}`/`{logdir}` 占位符的根(数据改道执行面,§2 #13;
+    /// 出处 hanxi `piik/service.go:38-47` 的托管目录改道,文件名由方言自拼)。
+    data_dir: Option<PathBuf>,
+    /// 端口试绑基准口(§2 #1;hanxi `piik/instance/instance.go:19-22` DefaultPort=8787
+    /// 是**模块常量**,引擎不猜 —— 由方言层经 [`Guard::with_port_base`] 注入)。
+    port_base: Option<u16>,
+    /// 本代现场分配的端口:**只活在内存里**(`piik/store.go:9-16` 原话「落盘反而
+    /// 制造假账」;代际事实,换代即废,永不写盘、永不进 [`InstanceState`])。
+    allocated_port: Option<u16>,
+    /// 父用 stdio 通道(跨代持有:spawn 建、Quit/Stop/换代收口时关;
+    /// 新代**不得续用旧管道** —— [`Guard::start`] 开头先收旧代)。
+    stdio: Option<bg_win32::StdioChannel>,
+    /// 自有进程句柄(hanxi killSequence 的 `h.Kill()` 兜底位 `instance.go:461-479`;
+    /// 代内持有,收口即关)。
+    own_proc: Option<bg_win32::OwnedHandle>,
+    /// 代际计数(每次成功 spawn +1;与 bg-rpc LogFlow 的 gen 等式契约见
+    /// [`Guard::generation`])。
+    generation: u64,
+    /// 代际原子镜像(泵线程的行前判据,hanxi `instance.go:574-577` `e.run == run`
+    /// 的整数等价)。
+    cur_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// 行泵出口(装配层注入;None = 泵照跑但只 drain,不发布)。
+    log_sink: Option<std::sync::Arc<dyn crate::logpump::LogSink>>,
+    /// Detached 请求位(「不随宿主关」的用户级意愿,由装配层灌)。
+    detach_request: bool,
+    /// 本代**实际**以 Detached 作业启动(kill_tree 分叉判据:该变体没有 close 引爆,
+    /// 强杀必须走 [`Job::terminate`])。
+    detached_active: bool,
 }
 
 impl Guard {
@@ -95,6 +125,16 @@ impl Guard {
             own_pid: None,
             launched_at: None,
             grace_ms,
+            data_dir: None,
+            port_base: None,
+            allocated_port: None,
+            stdio: None,
+            own_proc: None,
+            generation: 0,
+            cur_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            log_sink: None,
+            detach_request: false,
+            detached_active: false,
         }
     }
 
@@ -110,6 +150,102 @@ impl Guard {
     /// 当前宽限档位(ms)。
     pub fn grace_ms(&self) -> u64 {
         self.grace_ms
+    }
+
+    /// 托管数据目录(`{config}`/`{logdir}` 占位符的根;**hanxi 未实现成引擎位,
+    /// 百工新增**:hanxi 把 dataDir 焊在方言 service 里(`piik/service.go:90-95`),
+    /// 百工由装配层灌给引擎,路径注入才账上可见(服务型第一义务,任务书 §1 数据改道行)。
+    pub fn with_data_dir(mut self, dir: PathBuf) -> Self {
+        self.data_dir = Some(dir);
+        self
+    }
+
+    /// 端口基准口(args 含 `{port}` 时必填;piik = 8787,hanxi
+    /// `instance/instance.go:19-22` DefaultPort)。
+    pub fn with_port_base(mut self, base: u16) -> Self {
+        self.port_base = Some(base);
+        self
+    }
+
+    /// 行泵出口(sink 在场 = spawn 必带 stdout/stderr 管道;None = 泵仍 drain
+    /// 防堵,只是不发布 —— 见 [`crate::logpump::pump_one`] 的「百工新增」注)。
+    pub fn with_log_sink(mut self, sink: std::sync::Arc<dyn crate::logpump::LogSink>) -> Self {
+        self.log_sink = Some(sink);
+        self
+    }
+
+    /// Detached 请求(「不随宿主关」;**授权闸在 [`Guard::start`]**:
+    /// `ProcessRule::detached_ok` 不为 true 就一律不采纳,填了也白填 ——
+    /// spec 侧注释同款「TASKS-PIIK.md §2 #11 落地前 UI 不得先给勾选框」的对偶纪律:
+    /// **执行面也不得绕过声明面授权**)。
+    pub fn with_detached(mut self, on: bool) -> Self {
+        self.detach_request = on;
+        self
+    }
+
+    /// 本代是否以 Detached 作业在跑(kill_tree 分叉的实况位,非请求位)。
+    pub fn detached_active(&self) -> bool {
+        self.detached_active
+    }
+
+    /// 本代现场分配的端口(未起/无端口需求 = None;OpenWindow 候选与就绪因子的
+    /// 数据源,**不落盘**,[`crate::ports`] 模块头注)。
+    pub fn allocated_port(&self) -> Option<u16> {
+        self.allocated_port
+    }
+
+    /// 本代代际号(初值 0;**第一次成功 spawn = 代 1**,与 bg-rpc `LogFlow`
+    /// 默认代 1(`flow.rs:162`)同起点)。装配层接线契约(`bg-rpc` 侧,本轮不代写):
+    /// 每次 `Guard::start` 成功后调 `Router::next_generation(module)`,两侧计数
+    /// 同起点同节奏,`emit_log` 的 gen 等式(`flow.rs:228-231` 判 Stale)才成立。
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// stdin 写端通道是否还在(信令可用性的实况位;测试与方言判据用)。
+    pub fn stdin_open(&self) -> bool {
+        self.stdio.as_ref().is_some_and(|c| c.stdin_open())
+    }
+
+    /// 方言直投一行(`'\n'`,同步无缓冲)到子进程 stdin —— 停机链的 `'\n'` 信令
+    /// 由 [`Guard::stop`] 自己投,本口给「stdin 命令协议」类方言(形状:hanxi
+    /// frpc JSON-over-stdin 一族)与测试靶子用。**hanxi 未实现成引擎位,百工新增**:
+    /// hanxi 把 stdin 写面焊在 piik 方言 instance 里(`instance.go:440`),
+    /// 百工收进 Guard(通道本来就归它跨代持有)。通道不在场 = 如实 Err。
+    pub fn write_stdin_line(&self) -> bg_win32::Result<()> {
+        self.write_stdin(b"\n")
+    }
+
+    /// 任意字节块同步写 stdin(信令面只有 `'\n'` 一档,本口留给方言命令协议与取证;
+    /// 失败如实返回 —— 断裂/无通道都是 Err,不吞)。
+    pub fn write_stdin(&self, bytes: &[u8]) -> bg_win32::Result<()> {
+        match &self.stdio {
+            Some(ch) if ch.stdin_open() => ch.write_stdin(bytes),
+            _ => Err(bg_win32::Error::Win32 {
+                api: "WriteFile(stdin)",
+                code: 6, // ERROR_INVALID_HANDLE:本代没有可用的 stdin 通道
+            }),
+        }
+    }
+
+    /// 主动关 stdin 写端(给靠 EOF 收口的上游发「最后一封」;幂等,
+    /// 重复调用/无通道一律无事发生)。不影响 Job/进程生命周期,收账仍归 stop 链。
+    pub fn close_stdin(&mut self) {
+        if let Some(ch) = self.stdio.as_mut() {
+            ch.close_stdin();
+        }
+    }
+
+    /// stdin 写端裸句柄(诊断/取证:`bg_win32::spawn::handle_inheritable` 的入参;
+    /// 判据语义见 [`crate::logpump`] 与 bg-win32/src/spawn.rs)。
+    pub fn stdin_raw(&self) -> Option<isize> {
+        self.stdio.as_ref().and_then(|c| c.stdin_raw())
+    }
+
+    /// 测试专用:作业句柄是否在位(钉「拒绝路径不留半开 Job」的断言口)。
+    #[cfg(test)]
+    pub(crate) fn job_ref_is_none_for_test(&self) -> bool {
+        self.job.is_none()
     }
 
     pub fn state(&self) -> &InstanceState {
@@ -129,32 +265,115 @@ impl Guard {
         self.own_pid.and(self.launched_at)
     }
 
-    /// 启动:CREATE_SUSPENDED → assign Job → resume(无逃逸窗口,S4 流程)。
+    /// 启动:先收旧代残留(**新代不得续用旧管道**,hanxi 靠「上一代 Wait 收口才许
+    /// 新代」`instance.go:307-309` 保证,百工同款纪律在换代入口执行)→ 外部实例分档 →
+    /// 现场分配端口(§2 #1,**不落盘**)→ 占位符展开 + 数据改道(§2 #5/#13)→
+    /// Job 变体选择(§2 #11 授权闸:只有 `rule.detached_ok` 才允许 Detached)→
+    /// CREATE_SUSPENDED → assign Job → resume(S4 流程)→ 代际抬号 + 拉行泵(§2 #9)。
+    /// **stdio 三管道在 `bg_win32::process::spawn` 内部、CreateProcessW 之前**建好
+    /// 接完(时序结论见 bg-win32/src/spawn.rs 头注),这里只管消费返回的父用端。
     /// 已在跑则幂等返回现 pid。
     pub async fn start(&mut self) -> Result<u32> {
         if let Some(pid) = self.own_pid.filter(|p| bg_win32::process::is_alive(*p)) {
             return Ok(pid);
         }
+        // 换代收口:上一代的 stdio/Job/进程句柄一律先放掉(即使上一代是自然退出,
+        // 这些 Option 也可能残留 —— 幂等清理,不留跨代句柄)
+        self.release_generation_handles();
         // 先探外部实例:用户自己开的 → 不重复起,分档 External
         if let Some(pid) = self.find_external() {
             self.set(Lifecycle::External, Some(pid));
             return Ok(pid);
         }
 
-        let job = Job::create_kill_on_close()?;
+        // ── 端口试绑(§2 #1):args 含 {port} 才分配;基准口由方言灌 ──
+        let uses_port = self.rule.args.iter().any(|a| a.contains("{port}"));
+        let allocated = if uses_port {
+            let base = self.port_base.ok_or_else(|| {
+                crate::Error::Refused(format!(
+                    "{}:args 声明了 {{port}} 但未设端口基准(Guard::with_port_base,方言层责任)",
+                    self.key
+                ))
+            })?;
+            Some(crate::ports::allocate(base).map_err(|e| crate::Error::Refused(e.to_string()))?)
+        } else {
+            None
+        };
+        // 分配结果只进内存字段;落盘是假账(`piik/store.go:9-16`)
+        self.allocated_port = allocated;
+
+        // ── 占位符展开 + 数据改道目录(§2 #5/#13)──
+        let uses_data = self
+            .rule
+            .args
+            .iter()
+            .any(|a| a.contains("{config}") || a.contains("{logdir}"));
+        if uses_data {
+            let dir = self.data_dir.clone().ok_or_else(|| {
+                crate::Error::Refused(format!(
+                    "{}:args 声明了 {{config}}/{{logdir}} 但未设托管数据目录(Guard::with_data_dir)",
+                    self.key
+                ))
+            })?;
+            // 服务型第一义务:托管目录真实存在,路径注入才账上可见
+            // (hanxi `piik/service.go:90-95` 的 ensure 同款;失败如实报 io 错)
+            std::fs::create_dir_all(&dir)?;
+            std::fs::create_dir_all(dir.join("logs"))?;
+        }
+        let args = expand_args(&self.rule.args, allocated, self.data_dir.as_deref())?;
+
+        // ── Job 变体(§2 #11):Detached 只在 spec 授权位为 true 时可选 ──
+        let want_detached = self.detach_request && self.rule.detached_ok;
+        if self.detach_request && !self.rule.detached_ok {
+            tracing::warn!(
+                key = %self.key,
+                "detached_ok=false:该模块未授权「不随宿主关」,请求被拒,维持 kill-on-close 变体"
+            );
+        }
+        let job = if want_detached {
+            Job::create_detached()?
+        } else {
+            Job::create_kill_on_close()?
+        };
+
+        // ── stdio 需求位:StdinLine 信令要写端;log_sink 要读端。任一到场就建三管道 ──
+        let with_stdio = matches!(self.rule.quit_signal, QuitSignal::StdinLine)
+            || self.log_sink.is_some();
+
+        // ── spawn 旗(§2 #12):CREATE_NO_WINDOW(bg-win32 恒定)与 SW_HIDE **双设** ──
+        // hanxi 实锤单设一个仍闪黑框(child_windows.go:17-21 + TROUBLESHOOTING #131):
+        // spec 两 bit 任一置位即两旗全设,填漏一侧不配把已知病形带进现场;
+        // 空集 = 维持现状(隐藏旗不设,NO_WINDOW 恒定不变)。
+        let f = self.rule.spawn_flags;
+        let hide_window = f.contains(SpawnFlags::CREATE_NO_WINDOW)
+            || f.contains(SpawnFlags::HIDE_WINDOW);
+
         let opts = SpawnOptions {
             working_dir: self.exe.parent().map(PathBuf::from),
-            args: self.rule.args.clone(),
+            args,
             suspend_for_job: true,
             new_group: false,
+            env: self.rule.env.clone(), // 追加式(§2 #4;bg_win32::spawn::env_block 组装)
+            hide_window,
+            with_stdio,
         };
         let spawned = bg_win32::process::spawn(&self.exe, &opts)
             .map_err(|e| map_spawn_error(&self.rule, e))?;
         job.assign(spawned.process.raw())?;
-        bg_win32::process::resume(&spawned.thread)?;
+        if let Err(e) = bg_win32::process::resume(&spawned.thread) {
+            // 百工新增:hanxi 无 suspend 窗,不存在这条失败道;这边 resume 失败必须
+            // 当场钉死 —— Detached 作业不随句柄关收树,挂起进程会永驻
+            let _ = bg_win32::process::terminate(&spawned.process, 1);
+            return Err(e.into());
+        }
 
         let pid = spawned.pid;
+        self.generation += 1;
+        self.cur_gen
+            .store(self.generation, std::sync::atomic::Ordering::Release);
         self.job = Some(job);
+        self.detached_active = want_detached;
+        self.own_proc = Some(spawned.process);
         self.own_pid = Some(pid);
         // 启动时刻(§2.1 uptime 的自有实例通道):优先系统口径 GetProcessTimes,与外部
         // 实例走同一判据(hanxi `internal/platform/windows/process.go:68-77`);取不到
@@ -164,15 +383,80 @@ impl Guard {
             tracing::debug!(pid, %e, "启动时刻取不到:按 spawn 返回时刻记录");
             SystemTime::now()
         }));
+        // ── 行泵(§2 #9):stdin 写端留在 self.stdio 跨代持有,读端各交一条线程 ──
+        if let Some(mut ch) = spawned.stdio {
+            #[cfg(windows)]
+            {
+                let cur = self.cur_gen.clone();
+                let gen = self.generation;
+                let sink = self.log_sink.clone();
+                if let Some(out) = ch.take_stdout() {
+                    let key = self.key.clone();
+                    if let Err(e) = std::thread::Builder::new()
+                        .name(format!("bg-pump-{key}-stdout"))
+                        .spawn(move || {
+                            crate::logpump::pump_one(
+                                bg_win32::spawn::into_file(out),
+                                crate::logpump::LEVEL_STDOUT,
+                                gen,
+                                &cur,
+                                sink.as_ref(),
+                            )
+                        })
+                    {
+                        tracing::warn!(key = %self.key, %e, "stdout 泵线程拉不起来:该路输出丢失");
+                    }
+                }
+                let cur = self.cur_gen.clone();
+                let sink = self.log_sink.clone();
+                if let Some(err) = ch.take_stderr() {
+                    if let Err(e) = std::thread::Builder::new()
+                        .name(format!("bg-pump-{}-stderr", self.key))
+                        .spawn(move || {
+                            crate::logpump::pump_one(
+                                bg_win32::spawn::into_file(err),
+                                crate::logpump::LEVEL_STDERR,
+                                gen,
+                                &cur,
+                                sink.as_ref(),
+                            )
+                        })
+                    {
+                        tracing::warn!(key = %self.key, %e, "stderr 泵线程拉不起来:该路输出丢失");
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = &mut ch; // 非 Windows 无匿名管道面(spawn 根本不会返回 stdio)
+            }
+            // stdin 写端(若方言还要它)此刻在 ch 内;stdout/stderr 读端已被泵接管,
+            // take 掉后 ch 只剩写端 —— 跨代持有直到 Quit/Stop/换代收口
+            self.stdio = Some(ch);
+        }
         self.set(Lifecycle::Running, Some(pid));
         Ok(pid)
+    }
+
+    /// 换代/收口的静默清理:关 stdin 写端、放 Job 与进程句柄、清 Detached 实况位。
+    /// **不动 own_pid/state** —— 分档语义由各调用点自己写死(避免这里替 stop/probe
+    /// 决定「报 Stopped 还是保 External」)。kill-on-close 变体下 drop(job) 即引爆,
+    /// 本函数只在**进程已终或从未起**的路径上被调(优雅收口/失败兜底/probe 清账);
+    /// 强杀通道一律走 [`Guard::kill_tree`](它自己带引爆语义)。
+    fn release_generation_handles(&mut self) {
+        if let Some(mut ch) = self.stdio.take() {
+            ch.close_stdin();
+        }
+        self.job = None;
+        self.own_proc = None;
+        self.detached_active = false;
     }
 
     /// 停止:自有实例先优雅,宽限内不退才 JobObject 强杀兜底;外部实例一律不投
     /// 退出消息、不关作业句柄(只摘分档)。
     ///
     /// 优雅通道先按 spec 的 `ProcessRule::quit_signal` 定档(`Immediate` 直落强杀、
-    /// `StdinLine` 管道面未接线故如实强杀、`WindowClose` = 家族基准档),
+    /// `StdinLine` 走 stdin 信令道 —— 执行面见下、`WindowClose` = 家族基准档),
     /// **WM_CLOSE 的两条投递口都只投自有 pid**:
     /// - 类名已知(airsnip/snipaste 系隐藏消息窗):等窗在场投 WM_CLOSE;
     /// - 类名缺失(Flutter/Tauri/Electron 的类名不可预测 —— hanxi
@@ -183,6 +467,14 @@ impl Guard {
     ///   **改造前**:此分支没有通道可走 → 跳过宽限直接 `kill_tree`(硬杀);
     ///   flclash/openidea/frpc 这类 `window_class: None` 的模块因此从未优雅退出过。
     ///   宽限时长取 `ProcessRule::grace_ms`(未声明即 [`GRACEFUL_QUIT_MS`])。
+    ///
+    /// **StdinLine 停机链**(TASKS-PIIK §2 #2 的真执行面,逐字对 hanxi
+    /// `piik/instance/instance.go:408-479` stopWithGrace):
+    /// 写单个 `'\n'`(1 字节无缓冲同步,`:440`)→ 等 `grace_ms`(piik 6s,覆盖上游
+    /// 5s 预算 + 余量,`:31-34`)→ **生效确认 = 进程真的退出,不是写入成功**
+    /// (`:439` 写失败不致命)→ 宽限耗尽则**强杀前先 Close(stdin) 给上游最后一个
+    /// EOF 机会**(`:446-447` 原注)再 Job 整树终止 → `settle_timeout_ms`(piik 10s,
+    /// `:35-37`)是**杀后收口上限**(等"已终止但终态未落账"的部分收干净,不是终止上限)。
     pub async fn stop(&mut self) -> Result<()> {
         let Some(pid) = self.own_pid else {
             // 非自有实例(External 分档):绝不投 WM_CLOSE、绝不 kill_tree ——
@@ -199,6 +491,8 @@ impl Guard {
                 );
                 return Ok(());
             }
+            // 无自有进程也可能残留跨代 stdio(上一代自然退出后没走收口):幂等清掉
+            self.release_generation_handles();
             self.set(Lifecycle::Stopped, None);
             return Ok(());
         };
@@ -207,22 +501,37 @@ impl Guard {
         // 与 hanxi 内核同形制:grace 耗尽即 killSequence,engine.go:294)。
         // 是否消耗宽限的判据 = hanxi"钩子成功投递才等 grace,否则立即强制"
         // (supervisor/engine.go:286-293)。
+        let mut stdin_signaled = false;
         let wait_grace = match self.rule.quit_signal {
             // 无优雅通道:不投信令、不耗宽限,直接整树终止(spec 明令"只该用于
             // 根本没有窗可投也没有 stdin 通道的模块",填错也不会等出个假优雅)
             QuitSignal::Immediate => false,
-            // stdin 一行触发上游优雅停:执行面要匿名管道 + bInheritHandle 句柄,
-            // bg-win32::process 的 SpawnOptions 尚无该面(TASKS-PIIK.md §2 #3)。
-            // **不假装优雅**:如实 warn 后落强杀兜底,与 hanxi piik
-            // `instance/instance.go:433-449`「写失败不致命:落入强制终止兜底」同判据
-            // —— 差别只在百工这边通道根本没接。
-            QuitSignal::StdinLine => {
-                tracing::warn!(
-                    pid,
-                    "stdin 优雅停通道未接线(bg-win32 无管道面,TASKS-PIIK §2 #3):本轮直接 JobObject 强杀"
-                );
-                false
-            }
+            // stdin 一行触发上游优雅停(执行面已接线:bg-win32::spawn::StdioChannel,
+            // TASKS-PIIK §2 #1/#2 —— 原「管道面未接线故如实强杀」的降级注释随本轮
+            // 实现作废;通道不在场的场 = 不是百工 spawn 的代,依旧不假装优雅)
+            QuitSignal::StdinLine => match self.stdio.as_mut() {
+                Some(ch) if ch.stdin_open() => {
+                    // hanxi instance.go:440 的形状:一次 WriteFile(h, "\n", 1);
+                    // **写失败不致命**(进程已亡/管道半断,instance.go:439 原注),
+                    // 照样进宽限轮询 —— 判据是进程退出,不是写入返回成功
+                    if let Err(e) = ch.write_newline() {
+                        tracing::warn!(
+                            pid,
+                            %e,
+                            "stdin 信令写入失败(不致命):仍按「进程退出」核账,宽限耗尽落强杀"
+                        );
+                    }
+                    stdin_signaled = true;
+                    true
+                }
+                _ => {
+                    tracing::warn!(
+                        pid,
+                        "StdinLine 但本代无 stdin 通道(非百工 spawn 或已收口):不假装优雅,直接强杀"
+                    );
+                    false
+                }
+            },
             // 家族基准档(WM_CLOSE)。两条投递口都只投自有 pid:
             QuitSignal::WindowClose => match self.msg_window_class() {
                 // ① 类名已知(airsnip/snipaste 系隐藏消息窗):等窗在场再投。
@@ -243,17 +552,23 @@ impl Guard {
                 None => bg_win32::window::graceful_close_by_pid(pid) > 0,
             },
         };
+        let mut exited_graceful = false;
         if wait_grace {
             let started = std::time::Instant::now();
             loop {
                 let waited = started.elapsed().as_millis() as u64;
                 match quit_step(bg_win32::process::is_alive(pid), waited, self.grace_ms) {
-                    QuitStep::Exited => break,
+                    QuitStep::Exited => {
+                        exited_graceful = true;
+                        break;
+                    }
                     QuitStep::Timeout => {
                         tracing::warn!(
                             pid,
                             grace_ms = self.grace_ms,
-                            "WM_CLOSE 宽限内未退出:JobObject 强杀兜底"
+                            signal = ?self.rule.quit_signal,
+                            stdin_signaled,
+                            "优雅信令宽限内未退出:JobObject 强杀兜底"
                         );
                         break;
                     }
@@ -263,10 +578,84 @@ impl Guard {
                 }
             }
         }
-        self.kill_tree()?; // 未退成 → drop(Job) 全树兜底
-        self.own_pid = None;
+        if exited_graceful {
+            // hanxi instance.go:441:进程已在宽限内自然收口 → 写端只需「收尾记账」关闭,
+            // Job 句柄随代释放(kill-on-close 变体此刻引爆的对象已不存在,无副作用);
+            // **生效确认 = 进程退出**,上面 is_alive 翻否就是这条确认
+            self.release_generation_handles();
+            self.own_pid = None;
+            self.set(Lifecycle::Stopped, None);
+            return Ok(());
+        }
+        // 强杀道(hanxi instance.go:445-459)的两步固定顺序:
+        // ① **先 Close(stdin)** —— 给靠 EOF 收口的上游最后一个自然退出机会
+        //    (instance.go:446-447 原注「先关 stdin 给上游最后一个 EOF 机会」);
+        // ② 再 kill_tree(TerminateJobObject/关作业句柄整树兜底,孙进程 cloudflared/
+        //    piik-capture 类只可能死在这一步,stdin 信令管不到它们 —— 任务书 §1
+        //    「Quit vs Stop」行)。
+        if let Some(mut ch) = self.stdio.take() {
+            ch.close_stdin();
+        }
+        self.kill_tree()?;
+        // settle(§2 #2 的收口上限):杀后等「已终止但尚未收干净」的部分,上限
+        // `ProcessRule::settle_timeout_ms`(piik 10s,instance.go:35-37;None=不额外等,
+        // spec 侧既有语义)。百工无 wait 监督协程,这里消费为「等进程真没」的同步上限
+        // —— 探活是拉取式,账面上没有别处会等它。
+        let settle_ms = self.rule.settle_timeout_ms.unwrap_or(0);
+        if settle_ms > 0 {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(settle_ms);
+            while bg_win32::process::is_alive(pid) && std::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(GRACE_POLL_MS)).await;
+            }
+            if bg_win32::process::is_alive(pid) {
+                tracing::warn!(
+                    pid,
+                    settle_ms,
+                    "settle 耗尽进程仍在场:如实报收口失败(hanxi instance.go:452-458 同款不装死)"
+                );
+                return Err(crate::Error::Refused(format!(
+                    "pid {pid} 已下达终止但 {settle_ms}ms 内未收口(如实报,不谎报已停)"
+                )));
+            }
+        }
         self.set(Lifecycle::Stopped, None);
         Ok(())
+    }
+
+    /// 就绪双因子等待(TASKS-PIIK §2 #2;判据核 = [`crate::ready`])。
+    /// 返回:
+    /// - `Ok(true)` = ready_probe 未声明(无就绪面,起完即账,frpc 型)或双因子达成;
+    /// - `Ok(false)` = 到 `timeout_ms` 仍缺任一角 —— **「进程活着」单独永不判成功**
+    ///   (hanxi `piik/service.go:76,750-758`;调用侧据此落 failed,话术点名端口);
+    /// - `Err(Refused)` = spec 配置自相矛盾(require_port 但本代没分配端口等)。
+    /// 轮询在 blocking 线程跑(拨测是 std 阻塞 socket,≤dial_ms/次,hanxi
+    /// `probe.go:16-30` 无取消面,400ms 硬顶),不吃 tokio worker。
+    pub async fn wait_ready(&self) -> Result<bool> {
+        let Some(probe) = self.rule.ready_probe.clone() else {
+            // spec None = 「现形状表达不了就绪判据」(如 openidea mutex 型,spec.rs 注),
+            // 引擎按最保守可用档处理:本代 spawn 过即账;方言要更强判据自己加层。
+            return Ok(self.own_pid.is_some());
+        };
+        let port = if probe.require_port {
+            self.allocated_port.ok_or_else(|| {
+                crate::Error::Refused(
+                    "ready_probe 要求端口因子,但本代未分配端口(args 无 {port} 或未设端口基准)"
+                        .to_string(),
+                )
+            })?
+        } else {
+            0
+        };
+        let pb = probe;
+        let handle = tokio::task::spawn_blocking(move || crate::ready::wait_ready_real(&pb, port));
+        let ok = match handle.await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(key = %self.key, %e, "就绪轮询任务崩散:按未就绪处理");
+                false
+            }
+        };
+        Ok(ok)
     }
 
     /// 探活:pid 存活 + 进程名快照分档(External = 圈外同名进程在场)。
@@ -284,8 +673,9 @@ impl Guard {
         if own_alive {
             self.set(Lifecycle::Running, self.own_pid);
         } else if self.own_pid.is_some() {
-            // 圈主没了:收作业句柄对,再看外部
-            self.job = None;
+            // 圈主没了:收作业句柄对(含跨代 stdio:旧代写端不留在手上,泵随 EOF
+            // 自然消亡 —— hanxi wait 协程收口序 instance.go:521-524 的拉取式等价),再看外部
+            self.release_generation_handles();
             self.own_pid = None;
             match self.find_external() {
                 Some(pid) => self.set(Lifecycle::External, Some(pid)),
@@ -330,17 +720,45 @@ impl Guard {
         }
     }
 
-    /// 退出编排:关作业句柄 = kill-on-close 全树终结(S4 判据:孤儿=0)。幂等。
+    /// 退出编排:Detached 作业 → [`Job::terminate`](整树强杀,exit_code=1 同 hanxi
+    /// `instance.go:469`;该变体没有 close 引爆,不显式杀就杀不掉);
+    /// kill-on-close 作业 → drop(Job)=CloseHandle 全树终结(S4 判据:孤儿=0)。
+    /// 兜底杀序逐字对 hanxi `instance.go:461-479` killSequence:`job.Terminate` 优先,
+    /// 失败/无 Job 才按**自有句柄** `h.Kill()`;绝不按端口/名字杀。幂等。
     /// **不变式(外部实例纪律的结构性保证)**:强杀只可能命中本 `Job` 里的进程,而
     /// `job` 仅在 `start()` 成功 spawn 后才存在 —— 外部实例从未进本 Job,因此无从被
     /// 本通道触及(hanxi 同形制:external 态 Stop 直接 ErrExternal,engine.go:251-256)。
     pub fn kill_tree(&mut self) -> Result<()> {
-        self.job = None; // drop(Job) → CloseHandle → 树灭
+        // stdin 写端先关(强杀道同款顺序,hanxi instance.go:446-447):直接调
+        // kill_tree 的路径(bg-app shutdown)也吃到「EOF 机会」语义
+        if let Some(mut ch) = self.stdio.take() {
+            ch.close_stdin();
+        }
+        let detached = self.detached_active;
+        if let Some(job) = self.job.take() {
+            if detached {
+                // Detached:显式整树终止;失败落句柄杀兜底(hanxi killSequence 序)
+                if let Err(e) = job.terminate(1) {
+                    tracing::warn!(key = %self.key, %e, "TerminateJobObject 失败:落自有句柄杀兜底");
+                    if let Some(p) = &self.own_proc {
+                        let _ = bg_win32::process::terminate(p, 1);
+                    }
+                }
+            } // kill-on-close:drop(job) 即引爆(主路径,S4 语义)
+        }
         if let Some(pid) = self.own_pid.take() {
+            // 无 Job 场(不应发生)或引爆后仍在场的兜底:按自有句柄杀
             if bg_win32::process::is_alive(pid) {
-                tracing::warn!(pid, "job 已关而进程仍活:不应发生");
+                if let Some(p) = &self.own_proc {
+                    let _ = bg_win32::process::terminate(p, 1);
+                }
+                if bg_win32::process::is_alive(pid) {
+                    tracing::warn!(pid, "job 已关而进程仍活:不应发生");
+                }
             }
         }
+        self.own_proc = None;
+        self.detached_active = false;
         Ok(())
     }
 
@@ -409,6 +827,45 @@ impl Guard {
     }
 }
 
+/// args 占位符展开(TASKS-PIIK.md §2 #5;**接缝就在 [`Guard::start`] 组装
+/// `SpawnOptions` 之前**,这是 args 进 bg-win32 的唯一透传处)。三个记号:
+/// - `{port}` = 本代现场分配的端口(hanxi `piik/instance/instance.go:271-283`
+///   buildArgs 的 `--port <现场分配>`;分配在 [`crate::ports`],不落盘);
+/// - `{config}` = 托管数据目录根 —— **百工新增的占位符契约**:hanxi 的
+///   `--config <托管>/client.json`(`instance.go:277-279`)里 <托管> 是目录,
+///   文件名 client.json 是方言事实,所以引擎只给目录根、**不猜文件名**,
+///   方言在 spec args 里自拼 `"{config}/client.json"`(路径分隔符由 OS 处理);
+/// - `{logdir}` = `{config}/logs`(hanxi 同布局 `--log-dir <托管>/logs`,
+///   `instance.go:280-283`;目录由 start() 的 create_dir_all 保证存在)。
+/// 上下文缺失而占位符在场 = 配置自相矛盾,**当场 Refused 拒绝启动**,
+/// 绝不把没展开的花括号透传给上游当路径(上游拿到 "{port}" 会开一个假端口参数)。
+fn expand_args(
+    args: &[String],
+    port: Option<u16>,
+    data_dir: Option<&std::path::Path>,
+) -> Result<Vec<String>> {
+    let mut out = Vec::with_capacity(args.len());
+    for a in args {
+        let mut s = a.clone();
+        if s.contains("{port}") {
+            let p = port.ok_or_else(|| {
+                crate::Error::Refused("args 含 {port} 但本代未分配端口".to_string())
+            })?;
+            s = s.replace("{port}", &p.to_string());
+        }
+        if s.contains("{config}") || s.contains("{logdir}") {
+            let d = data_dir.ok_or_else(|| {
+                crate::Error::Refused("args 含 {config}/{logdir} 但未设托管数据目录".to_string())
+            })?;
+            let ds = d.to_string_lossy().into_owned();
+            let logs = d.join("logs").to_string_lossy().into_owned();
+            s = s.replace("{config}", &ds).replace("{logdir}", &logs);
+        }
+        out.push(s);
+    }
+    Ok(out)
+}
+
 /// 740(ERROR_ELEVATION_REQUIRED)特判:requireAdministrator 清单项被未提权父
 /// 拉起的直译不友好,换成指引话术(hanxi elevateHint 语义)。
 fn map_spawn_error(rule: &ProcessRule, e: bg_win32::Error) -> crate::Error {
@@ -427,7 +884,7 @@ fn map_spawn_error(rule: &ProcessRule, e: bg_win32::Error) -> crate::Error {
     crate::Error::Win32(e)
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -597,8 +1054,10 @@ mod tests {
         assert!(g.job.is_none());
     }
 
-    /// `quit_signal::StdinLine`:管道执行面未接线(bg-win32::process::SpawnOptions 无
-    /// stdin 面,TASKS-PIIK.md §2 #3)→ 必须**如实落强杀**而不是假装等 grace。
+    /// `quit_signal::StdinLine` 且本代**没有** stdin 通道(非百工 spawn / 已收口):
+    /// 必须**如实落强杀**而不是假装等 grace —— 执行面已接线(TASKS-PIIK §2 #1/#2),
+    /// 本用例钉住的是「通道缺席仍不装优雅」这半边判据(另一半:有通道时空闲进程
+    /// 真能靠 `'\n'`/EOF 收口,见 `tests/quit_stdin.rs` 的 cmd 靶子 e2e)。
     #[tokio::test]
     async fn quit_signal_stdin_line_does_not_fake_grace() {
         let mut r = rule(None);
@@ -610,8 +1069,76 @@ mod tests {
         g.stop().await.unwrap();
         assert!(
             t.elapsed() < std::time::Duration::from_secs(2),
-            "stdin 通道未接线却等满宽限 = 假优雅"
+            "stdin 通道缺席却等满宽限 = 假优雅"
         );
         assert_eq!(g.state().lifecycle, Lifecycle::Stopped);
+    }
+
+    /// `{port}/{config}/{logdir}` 三段替换(接缝唯一在 Guard::start 之前,
+    /// 本函数是其纯核;记号语义见 [`expand_args`] 文档的 hanxi 出处)。
+    #[test]
+    fn expand_args_replaces_all_three_tokens() {
+        let args = vec![
+            "--local".to_string(),
+            "--port".to_string(),
+            "{port}".to_string(),
+            "--config".to_string(),
+            "{config}/client.json".to_string(),
+            "--log-dir".to_string(),
+            "{logdir}".to_string(),
+        ];
+        let out = expand_args(&args, Some(8788), Some(std::path::Path::new("D:\\bg\\piik")))
+            .expect("展开应成功");
+        assert_eq!(out[2], "8788");
+        assert!(out[4].starts_with("D:\\bg\\piik"), "got {}", out[4]);
+        assert!(out[4].ends_with("client.json"));
+        assert!(out[6].ends_with("logs"), "got {}", out[6]);
+        assert!(out.iter().all(|a| !a.contains('{')), "残花括号: {out:?}");
+    }
+
+    /// 上下文缺失 + 占位符在场 = 配置自相矛盾,必须报错而不是把 "{port}" 透传给上游。
+    #[test]
+    fn expand_args_refuses_unresolvable_placeholders() {
+        let port_only = vec!["--port".into(), "{port}".into()];
+        assert!(expand_args(&port_only, None, None).is_err());
+        let data_only = vec!["--config".into(), "{config}/c.json".into()];
+        assert!(expand_args(&data_only, Some(1), None).is_err());
+        // 无占位符:原样透传(现状行为不变)
+        let plain = vec!["--local".into(), "--port".into(), "8787".into()];
+        assert_eq!(expand_args(&plain, None, None).unwrap(), plain);
+    }
+
+    /// args 声明 {port} 但没灌基准口 → start 必须**在任何系统副作用之前** Refused
+    /// (exe 不存在的场连 spawn 都到不了,但基准口检查更早;钉这条序防「先建 Job
+    /// 再报错」的句柄泄漏形)。
+    #[tokio::test]
+    async fn start_refuses_port_placeholder_without_base() {
+        let mut r = rule_named("baigong-__no_such_exe__.exe", None);
+        r.args = vec!["--port".into(), "{port}".into()];
+        let mut g = Guard::new("nobase".into(), PathBuf::from("."), r);
+        let e = g.start().await.expect_err("缺基准口必须拒启");
+        assert!(
+            matches!(&e, crate::Error::Refused(m) if m.contains("端口基准")),
+            "拒绝文案不对: {e}"
+        );
+        assert!(g.pid().is_none() && g.job_ref_is_none_for_test());
+    }
+
+    /// require_port 的双因子探针 + 本代没分配端口 = 判据自相矛盾,如实 Err(不降级成
+    /// 「只看进程」的假就绪,hanxi readyFact 的 `port > 0` 前件同一立场)。
+    #[tokio::test]
+    async fn wait_ready_requires_port_when_required() {
+        let mut r = rule(None);
+        r.ready_probe = Some(bg_artifact::spec::ReadyProbe::dual_factor("x.exe"));
+        let g = Guard::new("ready".into(), PathBuf::from("."), r);
+        let e = g.wait_ready().await.expect_err("无端口必须拒判");
+        assert!(matches!(&e, crate::Error::Refused(_)), "{e:?}");
+    }
+
+    /// ready_probe 未声明的降级档:spawn 过即账(frpc 型,spec.rs 注),没 spawn 即 false。
+    #[tokio::test]
+    async fn wait_ready_without_probe_follows_generation() {
+        let g = Guard::new("frpc-like".into(), PathBuf::from("."), rule(None));
+        assert_eq!(g.wait_ready().await.unwrap(), false, "未起却报就绪");
     }
 }

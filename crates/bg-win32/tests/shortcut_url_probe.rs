@@ -100,7 +100,15 @@ fn env_limited_api(api: &str) -> bool {
     )
 }
 
+/// **会在机主真桌面创建 `BgWin32Probe-<tag>.lnk` 图标**(用完自删)。
+/// 正常路径无残留,但**断言中途 panic 就会留一个死图标**,且前置条件要求桌面
+/// 无同名文件 —— 一旦残留,下次必红(自我毒化的闸)。故门控(档案 #32)。
+///
+/// 跑法(需机主点头):`cargo test -p bg-win32 --test shortcut_url_probe -- --ignored`
+/// 长期正解:让 `create_desktop_shortcut` 接受显式目标目录注入,测试改写到临时目录,
+/// 真桌面路径只留一条 `#[ignore]` 冒烟 —— 排进队列。
 #[test]
+#[ignore = "会在机主真桌面建 .lnk 图标,中断即留残留,需机主点头后单跑"]
 fn shortcut_success_creates_overwrites_and_cleans_up() {
     let tag = probe_tag();
     let name = format!("BgWin32Probe-{tag}");

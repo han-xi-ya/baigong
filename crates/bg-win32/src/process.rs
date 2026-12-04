@@ -10,6 +10,11 @@ pub struct Spawned {
     pub process: OwnedHandle,
     /// 主线程句柄(suspend_for_job 流程需要 Resume;非挂起路径也保留,语义一致)
     pub thread: OwnedHandle,
+    /// `SpawnOptions::with_stdio` 时的父用三端(跨代持有:spawn 建、
+    /// Quit/Stop/收口时关;新代必须用新管道,不得续用旧管 —— TASKS-PIIK §2 #1,
+    /// hanxi 靠「上一代 Wait 收口才许新代」保证 `instance.go:307-309`,百工在
+    /// `bg_process::guard::Guard::start` 的换代收口处执行同款)
+    pub stdio: Option<crate::spawn::StdioChannel>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -20,6 +25,22 @@ pub struct SpawnOptions {
     pub suspend_for_job: bool,
     /// CREATE_NEW_PROCESS_GROUP(信使/日志场景隔离 Ctrl+C 广播)
     pub new_group: bool,
+    /// **追加式**环境变量:继承现环境,本表逐项叠后(同名键后值赢)。
+    /// 逐字对齐 hanxi `packages/go/supervisor/proc.go:45` 的
+    /// `cmd.Env = append(os.Environ(), spec.Env...)`;空 = 不建块、原样继承(现状)。
+    /// 消费点 = [`crate::spawn::env_block`];spec 侧声明位 `ProcessRule::env`。
+    pub env: Vec<(String, String)>,
+    /// `STARTF_USESHOWWINDOW` + `wShowWindow=SW_HIDE`(Go `HideWindow:true` 的翻译,
+    /// `exec_windows.go:466-469`)。**必须与 CREATE_NO_WINDOW 双设**:单设一个仍闪黑框
+    /// (hanxi `piik/instance/child_windows.go:17-21` 双设 + TROUBLESHOOTING #131
+    /// 引用 elevate_windows.go:42 实测)。CREATE_NO_WINDOW 侧是本函数恒定旗,
+    /// spec 对应位见 `ProcessRule::spawn_flags`(bg-process 负责映射 HIDE_WINDOW)。
+    pub hide_window: bool,
+    /// 建匿名 stdio 三管道并接线 STARTUPINFO(继承面用
+    /// `_PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 白名单收紧到恰好三个子端 dup;
+    /// 时序 = CreateProcessW **之前**建好接完,见 [`crate::spawn`] 头注)。
+    /// 父用端随 [`Spawned::stdio`] 返回,跨代持有。
+    pub with_stdio: bool,
 }
 
 pub fn resume(thread: &OwnedHandle) -> Result<()> {
@@ -98,12 +119,21 @@ pub fn terminate(process: &OwnedHandle, code: u32) -> Result<()> {
 }
 
 /// CREATE_NO_WINDOW 恒定(托管工具不闪黑框);宽字符组装命令行。
+/// 服务型扩展(TASKS-PIIK §2 #1/#4/#5/#12):`with_stdio` 走 STARTUPINFOEXW +
+/// 句柄白名单、`env` 追加式环境块、`hide_window` 双旗之 STARTF 侧。
+/// 时序结论:**管道在 CreateProcessW 之前建好并接完**(标准句柄在进程对象创建
+/// 瞬间接线,suspend 只冻结主线程不影响句柄表);CREATE_SUSPENDED 的既有
+/// S4 流程(assign→resume)语义不变。
 #[cfg(windows)]
 pub fn spawn(exe: &Path, opts: &SpawnOptions) -> Result<Spawned> {
     use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Threading::{
-        CreateProcessW, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
+        CreateProcessW, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
+        PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES,
+        STARTUPINFOEXW, STARTUPINFOW,
     };
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
     let mut cmd = String::new();
     quote_arg(&mut cmd, &exe.to_string_lossy());
@@ -116,12 +146,64 @@ pub fn spawn(exe: &Path, opts: &SpawnOptions) -> Result<Spawned> {
         .working_dir
         .as_ref()
         .map(|d| crate::utf16(&d.to_string_lossy()));
-
-    let si = STARTUPINFOW {
-        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
-        ..Default::default()
+    // 空 env = 不建块、原样继承(现状零开销);非空 = 追加式(见 spawn::env_block)
+    let env_w = if opts.env.is_empty() {
+        None
+    } else {
+        Some(crate::spawn::env_block(&opts.env))
     };
-    let mut pi = PROCESS_INFORMATION::default();
+
+    // ── 管道必须先于 CreateProcessW 建好并接完(spawn.rs 头注的时序结论)──
+    let (mut child_ends, parent_stdio) = if opts.with_stdio {
+        let (ends, ch) = crate::spawn::make_stdio()?;
+        (Some(ends), Some(ch))
+    } else {
+        (None, None)
+    };
+
+    let mut sei = STARTUPINFOEXW {
+        StartupInfo: STARTUPINFOW {
+            // cb 的口径(本轮 0x80070057/ERROR_INVALID_PARAMETER 的定因,真靶实测):
+            // 挂 EXTENDED_STARTUPINFO_PRESENT 时,内层 STARTUPINFO.cb **必须报
+            // STARTUPINFOEXW 的大小**(MSDN CreateProcessW);不挂时仍是
+            // sizeof(STARTUPINFOW)。下面在定完 flags 后按同一判据一次性写死,
+            // 两处不许各说各话。Go 手设 STARTUPINFOEXW 时同样按 EXW 填 cb。
+            cb: 0,
+            ..Default::default()
+        },
+        lpAttributeList: LPPROC_THREAD_ATTRIBUTE_LIST(std::ptr::null_mut()),
+    };
+    if opts.hide_window {
+        // STARTF_USESHOWWINDOW+SW_HIDE 来自 Go `HideWindow:true` 的翻译
+        // (exec_windows.go:466-469);与恒定 CREATE_NO_WINDOW 双设,理由见
+        // SpawnOptions::hide_window 注释(hanxi child_windows.go:17-21)。
+        sei.StartupInfo.dwFlags |= STARTF_USESHOWWINDOW;
+        sei.StartupInfo.wShowWindow = SW_HIDE.0 as u16;
+    }
+
+    // 继承白名单属性列表(句柄数 = 恰好三个子端 dup):**生命周期钉在 Drop 上**
+    // (AttrList 文档:Go exec_windows.go:482-499 自动建/自动删的 Rust 手写等价,
+    // 早退路径不再需要布尔账;Delete 必在 CreateProcessW 返回后 → attrs 在函数尾 drop)
+    let mut attrs: Option<crate::spawn::AttrList> = None;
+    if let Some(ends) = &child_ends {
+        sei.StartupInfo.hStdInput = HANDLE(ends.stdin.raw() as *mut core::ffi::c_void);
+        sei.StartupInfo.hStdOutput = HANDLE(ends.stdout.raw() as *mut core::ffi::c_void);
+        sei.StartupInfo.hStdError = HANDLE(ends.stderr.raw() as *mut core::ffi::c_void);
+        // STARTF_USESTDHANDLES:Go 恒置(exec_windows.go:465-466),百工接线 stdio 时恒置
+        sei.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+
+        let mut a = crate::spawn::AttrList::init(1)?;
+        // 不带白名单的 bInheritHandles=TRUE 会把父进程全部可继承句柄泄给托管进程
+        let handles = [
+            HANDLE(ends.stdin.raw() as *mut core::ffi::c_void),
+            HANDLE(ends.stdout.raw() as *mut core::ffi::c_void),
+            HANDLE(ends.stderr.raw() as *mut core::ffi::c_void),
+        ];
+        a.update_handle_list(&handles)?; // Err 时 a drop→Delete,管道随 child_ends drop
+        sei.lpAttributeList = a.list();
+        attrs = Some(a);
+    }
+
     // 0x0800_0000 CREATE_NO_WINDOW;0x4 CREATE_SUSPENDED;0x200 NEW_PROCESS_GROUP
     let mut flags = 0x0800_0000u32;
     if opts.suspend_for_job {
@@ -130,29 +212,63 @@ pub fn spawn(exe: &Path, opts: &SpawnOptions) -> Result<Spawned> {
     if opts.new_group {
         flags |= 0x0000_0200;
     }
+    if env_w.is_some() {
+        // **CREATE_UNICODE_ENVIRONMENT(0x400)是环境块 legibility 的门票**(真靶定因,
+        // 本轮 ERROR_INVALID_PARAMETER 的正主):不置此位时内核把 lpEnvironment 按
+        // **ANSI** 解释 —— UTF-16 块被读成「B\0G\0P\0…」的碎条目,直接 87。
+        // Go 同款:`syscall/exec_windows.go` 在 attr.Env 非空时恒 OR CREATE_UNICODE_ENVIRONMENT;
+        // std::process::Command 亦然(对照实验:同形块 std 成、缺位 raw 败)。
+        flags |= 0x0000_0400;
+    }
+    if child_ends.is_some() {
+        // 使用 STARTUPINFOEXW(lpAttributeList)的门票
+        flags |= EXTENDED_STARTUPINFO_PRESENT.0;
+        // cb 与门票同一判据:挂 EXTENDED 时必须报 STARTUPINFOEXW 的大小(本轮
+        // 0x80070057 定因);不挂时维持 sizeof(STARTUPINFOW) —— 一处判据两处消费,
+        // 都从 child_ends.is_some() 派生,不存在各说各话的机会
+        sei.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+    } else {
+        sei.StartupInfo.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    }
 
-    unsafe {
+    let mut pi = PROCESS_INFORMATION::default();
+    let spawn_result = unsafe {
         CreateProcessW(
             PCWSTR::null(),
             Some(PWSTR(cmd_w.as_mut_ptr())),
             None,
             None,
-            false,
+            // 有 stdio:TRUE 但继承面被白名单收紧到三个子端 dup;
+            // 无 stdio:维持现状 FALSE(不继承任何父句柄)
+            child_ends.is_some(),
             PROCESS_CREATION_FLAGS(flags),
-            None,
+            env_w
+                .as_ref()
+                .map(|b| b.as_ptr() as *const core::ffi::c_void),
             PCWSTR(dir_w.as_ref().map_or(std::ptr::null(), |w| w.as_ptr())),
-            &si,
+            &sei.StartupInfo,
             &mut pi,
         )
-        .map_err(|e| Error::Win32 {
-            api: "CreateProcessW",
-            code: e.code().0 as u32,
-        })?;
+    };
+    // CreateProcessW 已同步消费属性列表(子进程侧拷贝完成)→ 此处为 attrs 唯一真实
+    // 释放点;管道等父侧句柄随后统一收
+    drop(attrs);
+    // **父侧子端原句柄立即关**(成败皆关;Go:StartProcess defer 关 dup、
+    // Cmd.Start defer closeDescriptors 关原件)。不关的后果见 spawn.rs 头注:
+    // 读泵永等不到 EOF、stdin 读端旁路泄漏。
+    if let Some(ends) = child_ends.as_mut() {
+        ends.close_all();
     }
+    spawn_result.map_err(|e| Error::Win32 {
+        api: "CreateProcessW",
+        code: e.code().0 as u32,
+    })?;
+
     Ok(Spawned {
         pid: pi.dwProcessId,
         process: OwnedHandle::from_raw(pi.hProcess.0 as isize),
         thread: OwnedHandle::from_raw(pi.hThread.0 as isize),
+        stdio: parent_stdio,
     })
 }
 

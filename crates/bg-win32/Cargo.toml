@@ -21,6 +21,14 @@ windows = { version = "0.62", features = [
     "Win32_Storage_Xps",
     "Win32_System_DataExchange",
     "Win32_System_JobObjects",
+    # 服务型执行面三件套(bg-win32/src/spawn.rs / process.rs::spawn):
+    # Pipes=CreatePipe;FileSystem=WriteFile(stdin 信令);System_IO **必需且不被
+    # FileSystem 连带** —— WriteFile 函数头挂 #[cfg(feature = "Win32_System_IO")]
+    # (windows-0.62.2 src/Windows/Win32/Storage/FileSystem/mod.rs:2870 实证;
+    # 档案 #31 口径:断符号可用性要 grep 符号本体,不读 manifest 推连带)。
+    "Win32_System_Pipes",
+    "Win32_System_IO",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Ole",
     "Win32_System_Registry",

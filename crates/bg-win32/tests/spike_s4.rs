@@ -37,6 +37,7 @@ fn s4_kill_on_close_no_orphans() {
         args: vec!["-NoProfile".into(), "-Command".into(), script],
         suspend_for_job: true, // S4 流程:挂起→入作业→唤醒,无逃逸窗口
         new_group: false,
+        ..Default::default() // 新增字段取默认=行为不变
     };
     let parent = spawn(
         &PathBuf::from(windir).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"),

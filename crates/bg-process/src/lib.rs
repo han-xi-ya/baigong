@@ -2,10 +2,14 @@
 //! Guard 不知道"模块"概念,只认 exe+规则;模块级编排在 bg-modules/bg-app。
 
 pub mod guard;
+pub mod logpump;
 pub mod msghost;
+pub mod ports;
+pub mod ready;
 pub mod status;
 
 pub use guard::Guard;
+pub use logpump::{ChannelSink, LogSink, PumpLine};
 pub use status::{InstanceState, Lifecycle};
 
 #[derive(Debug, thiserror::Error)]

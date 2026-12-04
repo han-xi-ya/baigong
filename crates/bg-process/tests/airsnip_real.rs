@@ -21,6 +21,10 @@ const CLASS_HIDDEN: &str = "airsnip.hidden";
 const CLASS_SETTINGS: &str = "airsnip.settings";
 const CMD_SETTINGS: u32 = 40003;
 
+/// 四用例共用系统全局态(窗口类枚举、进程名快照):owned 用例 spawn 期间,并行跑的
+/// "外部在场"判据会把它误认成用户实例,断言随调度时序漂移(坑 #22 的第二层)。
+/// 本二进制内全部用例互斥串行;cargo 默认二进制间顺序执行,覆盖已足够。
+static REAL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 靶子目录的 RAII 收口:用例**panic 也要删**掉那份 airsnip 副本。
 /// 原来只在断言全绿后 `remove_dir_all`,于是一批红就在 `%TEMP%` 留一批 1.6MB 垃圾
@@ -30,6 +34,13 @@ impl Drop for OwnedTempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+fn serialize_tests() -> std::sync::MutexGuard<'static, ()> {
+    // 前任 panic 不连锁:它 panic 时 unwind 已 drop Guard(Job kill-on-close 收尾)
+    REAL_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn rule() -> ProcessRule {
@@ -54,6 +65,7 @@ fn rule() -> ProcessRule {
 /// 用例 1:外部实例分档 + start 不重复 spawn(交接现实下必须短路)。
 #[test]
 fn airsnip_external_tier() {
+    let _serial = serialize_tests();
     if PathBuf::from(SRC)
         .parent()
         .map(|p| !p.exists())
@@ -90,6 +102,7 @@ fn airsnip_external_tier() {
 /// 以 settings 窗出现为判据;开完面板即关,零进程副作用)。
 #[test]
 fn airsnip_command_channel_real() {
+    let _serial = serialize_tests();
     let hidden = bg_win32::window::windows_by_class(CLASS_HIDDEN, None);
     let Some(&hwnd) = hidden.first() else {
         eprintln!("SKIP: 无 airsnip 实例在场(命令通道留给自有实例场景)");
@@ -134,6 +147,7 @@ fn airsnip_command_channel_real() {
 /// (自有实例的优雅停/兜底强杀由用例 3 覆盖;这里守"不误杀用户进程"这条红线)
 #[test]
 fn airsnip_external_stop_never_kills() {
+    let _serial = serialize_tests();
     let hidden = bg_win32::window::windows_by_class(CLASS_HIDDEN, None);
     let Some(&hwnd) = hidden.first() else {
         eprintln!("SKIP: 无外部实例在场(外部停止语义留给在场环境)");
@@ -170,6 +184,7 @@ fn airsnip_external_stop_never_kills() {
 /// (有在场者,我方 spawn 必交接自灭,属上游语义而非缺陷)。跳过即如实记录。
 #[test]
 fn airsnip_owned_lifecycle() {
+    let _serial = serialize_tests();
     let Some(src) = PathBuf::from(SRC).exists().then_some(PathBuf::from(SRC)) else {
         eprintln!("SKIP: hanxi airsnip 不在场");
         return;
@@ -178,16 +193,24 @@ fn airsnip_owned_lifecycle() {
         eprintln!("SKIP: 有用户实例在场 —— 自有链留待清场环境(不强杀外部)");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("baigong_airsnip_it_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::copy(&src, dir.join("airsnip_it.exe")).unwrap();
+    let dir = OwnedTempDir(
+        std::env::temp_dir().join(format!("baigong_airsnip_it_{}", std::process::id())),
+    );
+    std::fs::create_dir_all(&dir.0).unwrap();
+    std::fs::copy(&src, dir.0.join("airsnip_it.exe")).unwrap();
+
+    // 副本改名 airsnip_it.exe(收尾据此查残留),rule.exe 必须同步指它 ——
+    // 否则 Guard 解析 dir/airsnip.exe 撞 CreateProcessW ERROR_FILE_NOT_FOUND(坑 #22;
+    // 此前该用例总在"外部在场即跳"分支短路,名字脱节的断链从没被执行过)。
+    let mut owned_rule = rule();
+    owned_rule.exe = "airsnip_it.exe".into();
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     rt.block_on(async {
-        let mut g = Guard::new("own-lifecycle".into(), dir.clone(), rule());
+        let mut g = Guard::new("own-lifecycle".into(), dir.0.clone(), owned_rule);
         let pid = g.start().await.expect("start");
         println!("OWN: spawn pid={pid}");
         let st = g.probe().await.unwrap();
@@ -232,6 +255,6 @@ fn airsnip_owned_lifecycle() {
             "残留(在场口径下非空即真在场):{residue:?} 候选={candidates:?}"
         );
     });
-    let _ = std::fs::remove_dir_all(&dir);
+    // 靶子目录由 OwnedTempDir 的 Drop 收口(断言红时也一样删,不留 %TEMP% 垃圾)
     println!("OWN: 全链绿");
 }
