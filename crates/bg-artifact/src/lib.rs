@@ -12,6 +12,7 @@
 pub mod fetch;
 pub mod journal;
 pub mod msix;
+pub mod packagecache;
 pub mod releaseinfo;
 pub mod spec;
 pub mod tree;

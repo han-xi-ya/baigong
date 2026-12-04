@@ -10,18 +10,43 @@ use serde::Deserialize;
 use sha1::Sha1;
 use sha2::Sha256;
 
-use crate::spec::Source;
+use crate::spec::{Source, Spec};
 use crate::{Error, Result};
 
 /// 上游发布条目(归一化后;GitHub/Site 两核都折到这里)。
-#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, Deserialize)]
 pub struct Release {
+    /// 比较/展示之外的**归一化版本号**:GitHub tag 剥掉前导 `v` 的形态
+    /// (`versioncmp` 的输入,亦是资产选型的键)。比较行为与改动前逐字一致。
     pub version: String,
+    /// 上游 tag **原值**(GitHub `tag_name` 逐字保留)。
+    /// 空串 = 上游没有 tag 概念(官网下载页解析、导入兜底行),
+    /// **不拿 version 冒充**——版本表"直显原 tag,不剥 v"的判据是
+    /// hanxi `frontend/src/components/managed/ManagedVersionPanel.vue:268-270`,
+    /// 而 tag 前缀本就不统一(RustDesk 无 `v`、SubnetDesk 有,
+    /// hanxi `docs/TROUBLESHOOTING.md:684`)。
+    #[serde(default)]
+    pub tag: String,
     pub pre_release: bool,
     pub published_at: Option<String>,
     pub assets: Vec<Asset>,
     /// 正文(变更点,雷达详情用)
     pub notes: Option<String>,
+}
+
+impl Release {
+    /// `tag` 是否带前导 `v` —— [`crate::releaseinfo::release_url`] 的还原开关
+    /// (它要求显式给出前缀档,注释点名"绝不猜",`releaseinfo.rs:522-527`)。
+    ///
+    /// 判据是**逐字关系** `tag == "v" + version`(落成 strip_prefix 比对),不是
+    /// "tag 以 v 开头":后者会把 `V1.2.3`(大写 V,fetch 只剥小写 v)当成小写档,
+    /// 而 `release_url` 内部防御性剥 `v`/`V`(`releaseinfo.rs:543`)会把大写形态摊平成
+    /// `1.2.3`,拼出不存在的地址。判 false 时调用方仍拿 version 试拼,再回验结果是否
+    /// 以原 tag 结尾(见 `crates/bg-app/src/host_view.rs`),回验不过一律发 null。
+    /// `tag` 为空(无 tag 概念)→ false。
+    pub fn tag_had_v(&self) -> bool {
+        !self.tag.is_empty() && self.tag.strip_prefix('v') == Some(self.version.as_str())
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
@@ -97,6 +122,44 @@ pub async fn releases(source: &Source) -> Result<Vec<Release>> {
             url: String::new(),
             reason: format!("blocking join: {e}"),
         })?
+}
+
+/// **下限闸的列表层出局**:低于 `spec.min_version` 的 release 从结果列表整体剔除。
+///
+/// 落点选在**列表层**(取完列表、进任何消费面之前)而不是逐消费点,是照抄 hanxi 的
+/// 出局位置:piik 在 `parseReleasesBody` 循环里就 `continue` 掉下限以下的 tag
+/// (`version/remote.go:261-263` 的 `versioncmp.Compare(tag, minHostedVersion) < 0`,
+/// 常量与「宁拒不猜」理由 `:44-47`),而不是把全量列表发给 UI 再各处分叉隐藏 ——
+/// 一个判据写一处,四处消费点(ListRemote/Overview/Install/radar)天然同口径。
+/// 比较核复用 [`Spec::below_min_version`](数值分段 + 解析不了即出局,`spec.rs:1326`);
+/// `min_version = None` 直通零开销。
+///
+/// **接线的如实边界**(出处 `spec.rs::min_version` 注释第②条):
+/// - **导入链与 Start 链不经过本闸**——hanxi 那两条链本就不查下限
+///   (`piik/version/importlocal.go:26-35` 只过布局自检、`piik/service.go:726-746`
+///   startOwned 只 resolveActiveVersion)。这是它的缺口,不是百工偷懒,别"顺手"补成全链硬闸;
+/// - 下载原语(`download_to`/`download_blocking`)同样不查:闸管"进不进列表",
+///   链上拿到什么版本就下什么版本;
+/// - 出局不静默:计数打 `tracing::debug` 留痕,对用户的话术走 §2.1 的 `note` 字段
+///   (远端行已整体出局无从标注;本地账本兜底行由 `bg_app::host_view::min_floor_note` 补注)。
+pub fn gate_releases(spec: &Spec, list: Vec<Release>) -> Vec<Release> {
+    if spec.min_version.is_none() {
+        return list;
+    }
+    let total = list.len();
+    let kept: Vec<Release> = list
+        .into_iter()
+        .filter(|r| !spec.below_min_version(&r.version))
+        .collect();
+    if kept.len() < total {
+        tracing::debug!(
+            module = spec.id,
+            floor = spec.min_version.as_deref().unwrap_or_default(),
+            dropped = total - kept.len(),
+            "下限闸出局(列表层,hanxi piik remote.go:261-263 同位)"
+        );
+    }
+    kept
 }
 
 /// 源拉取闭包(每源型一个具体实现;统一签名)。
@@ -207,7 +270,10 @@ pub fn parse_releases_body(body: &[u8]) -> Result<Vec<Release>> {
         .into_iter()
         .filter(|r| !r.draft)
         .map(|r| Release {
+            // 归一化值(比较用)与原 tag(展示/链接用)并存:改造前只留前者,
+            // 原值从此处开始不丢(版本表 tag 列与逐版 Release 链接的依赖点)。
             version: r.tag_name.trim_start_matches('v').to_string(),
+            tag: r.tag_name,
             pre_release: r.prerelease,
             published_at: r.published_at,
             notes: r.body,
@@ -282,6 +348,9 @@ pub fn parse_site_page(page: &str, manifest: Option<&str>, name_pat: &str) -> Ve
         let url = href.to_string();
         seen.entry(ver.clone()).or_insert_with(|| Release {
             version: ver,
+            // 官网下载页没有 tag 概念:归档文件名(`Snipaste-2.9.2-Beta-x64.zip`)
+            // 不是 git tag,拿它当 tag 是假账 → 留空,UI 回落直显 version。
+            tag: String::new(),
             pre_release: false,
             published_at: None,
             notes: None,
@@ -559,6 +628,8 @@ mod tests {
         assert_eq!(list[0].assets[2].digest, None, "无 digest 资产保持 None");
         assert_eq!(list[0].assets[1].browser.as_deref(), Some("https://gh/zip"));
         assert_eq!(list[0].notes.as_deref(), Some("变更点 see CHANGELOG"));
+        assert_eq!(list[0].tag, "v1.1.1", "原 tag 必须留在结构体里");
+        assert!(list[0].tag_had_v());
         sort_releases(&mut list);
         assert_eq!(list[0].version, "1.2.0-rc1", "1.2 数值段 > 1.1");
         assert_eq!(list[1].version, "1.1.1");
@@ -579,6 +650,10 @@ mod tests {
             Some("sha1:a1b2c3d4e5f60718293a4b5c6d7e8f9012345678")
         );
         assert_eq!(list[1].version, "2.9.2-beta");
+        assert!(
+            list.iter().all(|r| r.tag.is_empty()),
+            "官网归档文件名不是 git tag,不得冒充"
+        );
     }
 
     /// 下载候选必须是"原直链 + 代理前缀",绝不能把 API 域名拼进下载 URL。
@@ -597,5 +672,63 @@ mod tests {
                 "原始路径被改写:{candidate}"
             );
         }
+    }
+
+    /// tag 原值保留全链(带 v / 不带 v / 导入兜底 / 大写 V / 双 v)。
+    /// `version` 口径必须与改造前逐字一致:只 `trim_start_matches('v')`(小写、可重复),
+    /// 大写 V 不剥 —— 本测试同时钉住"比较行为不变"。
+    #[test]
+    fn parses_keeps_original_tag() {
+        const FIX: &str = r#"[
+          {"tag_name":"v1.1.1","assets":[]},
+          {"tag_name":"1.2.3","assets":[]},
+          {"tag_name":"imported-3f2a1b9c8d7e","assets":[]},
+          {"tag_name":"V2.0.0","assets":[]},
+          {"tag_name":"vv3.0.0","assets":[]}
+        ]"#;
+        let list = parse_releases_body(FIX.as_bytes()).unwrap();
+        assert_eq!(
+            list.iter().map(|r| r.version.as_str()).collect::<Vec<_>>(),
+            // imported-* 首字符不是 v,剥前缀空转;V2.0.0 大写不剥(同改造前)
+            ["1.1.1", "1.2.3", "imported-3f2a1b9c8d7e", "V2.0.0", "3.0.0"],
+            "version 归一化口径不许因保留 tag 而改变"
+        );
+        assert_eq!(
+            list.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(),
+            [
+                "v1.1.1",
+                "1.2.3",
+                "imported-3f2a1b9c8d7e",
+                "V2.0.0",
+                "vv3.0.0"
+            ],
+            "tag 必须是上游原值"
+        );
+        assert!(list[0].tag_had_v(), "v1.1.1 → 带 v 档");
+        assert!(!list[1].tag_had_v(), "无前缀(RustDesk 型)→ 不带 v 档");
+        assert!(
+            !list[2].tag_had_v(),
+            "导入兜底 imported-<hash> 不是 v 前缀形态"
+        );
+        assert!(
+            !list[3].tag_had_v(),
+            "大写 V 不是小写剥前缀的产物,不能报\"带 v\""
+        );
+        assert!(
+            !list[4].tag_had_v(),
+            "vv3.0.0 还原不回去(version 已剥两个 v),交给调用方回验后发 null"
+        );
+    }
+
+    /// 旧数据/异形输入不能因新增 tag 字段而反序列化失败。
+    #[test]
+    fn release_deserializes_without_tag() {
+        let r: Release = serde_json::from_str(
+            r#"{"version":"1.0.0","pre_release":false,
+                "assets":[],"published_at":null,"notes":null}"#,
+        )
+        .unwrap();
+        assert!(r.tag.is_empty(), "缺 tag 键 → 空串(未知,不是猜测)");
+        assert!(!r.tag_had_v());
     }
 }

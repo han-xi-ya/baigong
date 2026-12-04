@@ -4,6 +4,8 @@
 use std::io::Read;
 use std::path::{Component, Path};
 
+use crate::packagecache;
+use crate::spec::PackageIdentity;
 use crate::{Error, Result};
 
 /// 解包条数上限(半路炸弹防护;heukms 5 条、openidea 数百条,顶到 2 万即异常)。
@@ -129,9 +131,33 @@ pub fn silent_nsis(_exe: &Path, _args: &[String]) -> Result<u32> {
     Err(Error::Tx("NSIS 链待波3批(recordly)".into()))
 }
 
-/// MSIX(nanazip,D5)。
-pub fn install_msix(_msix: &Path) -> Result<u32> {
-    Err(Error::Tx("MSIX 链待波4批".into()))
+/// MSIX(nanazip,D5):**路由到 packagecache 缓存通道**,不解包落位。
+///
+/// 本函数刻意**不**走 `unpack_zip` / tree.rs 锚点通道——msixbundle 是「原包整体缓存 +
+/// 系统部署」形态,`layout.tree_prefix`/`anchor`/`process.exe` 全空(TASKS-NANAZIP §1、
+/// DECISIONS.md:24 D5:绝不把 msixbundle 解到 versions 当便携跑;tree.rs:141 非 zip
+/// 拒绝分支正是给它准备的)。这里只做「下载落盘的原包 → 全链核验 → 原子提交缓存」一段;
+/// 后续 `Add-AppxPackage` 部署归 bg-app 装配根经 [`packagecache::PackageCache::deploy`]
+/// 的回调接缝执行(本 crate 零系统调用)。失败返回带原因的 Err,绝不返回假 u32 成功码。
+///
+/// 参数直接透传给 [`packagecache::PackageCache::commit`];调用方(bg-app 安装链)须先
+/// `PackageCache::lease(Install)` 取租约贯穿下载→提交→部署(hanxi service.go:262-275)。
+///
+/// 本函数按 `versions_dir/module` **重建**一个缓存视图,这与调用方手里的实例不冲突:
+/// 单槽的标识是**缓存根**而非实例(`packagecache::Slot::shared_for`),同根重建的视图
+/// 与调用方的 Clone 共用一把槽,既认账调用方的租约,也照样对在途操作互斥;
+/// 换根(别的模块/别的 versions 树)则互不相认,租约防伪仍然有效。
+pub fn install_msix(
+    versions_dir: &Path,
+    module: &str,
+    version: &str,
+    bundle: &Path,
+    expect: &packagecache::ExpectedAsset,
+    identity: &PackageIdentity,
+    lease: &packagecache::Lease,
+) -> Result<packagecache::CachedPackage> {
+    let cache = packagecache::PackageCache::new(versions_dir, module)?;
+    cache.commit(version, bundle, expect, identity, lease)
 }
 
 #[cfg(test)]

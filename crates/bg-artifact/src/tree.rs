@@ -139,10 +139,27 @@ impl<'a> Tree<'a> {
                 AssetRule::PortableRar5 { .. } => {
                     return Err(Error::Tx("rar5 链待波3(S3 已过)".into()))
                 }
+                // MSIX 包渠道形态分叉(TASKS-NANAZIP §1):本 tree 的解包/锚点/落位
+                // 对它全部无对应物——原包缓存 + 双层核验走 packagecache::PackageCache
+                // (lease→commit→plan_install→deploy),系统部署走 bg-win32::apppackage,
+                // 编排点在 bg-app 装配根。**绝不把 msixbundle 解进 versions/<module>/<ver>
+                // 当便携跑**(DECISIONS.md:24 D5;本拒绝分支正是它的归属位)。
+                AssetRule::Msix { .. } => {
+                    return Err(Error::Tx(
+                        "MSIX 包渠道不走解包落位:请经 packagecache 缓存通道 + apppackage 部署"
+                            .into(),
+                    ))
+                }
                 _ => return Err(Error::Tx("非 zip 形态走方言安装器路径".into())),
             }
             // 锚点定位:可能有一层包装目录(解包出 dir/anchor 而非 anchor 直落)
             let root = locate_anchor(&staging, &self.spec.layout)?;
+            // 多必含件自检(Layout.required)在**提升为正式落位名之前**跑:
+            // 拒装即 staging 删除、dest 不出现,与 hanxi 的调用位置同序 ——
+            // openidea/version/manager.go:257 在收割后、入账前 checkLayout,
+            // flclash/version/manager.go:306「不符即判定安装无效,调用方丢弃 staging」。
+            // 空清单(现有五份 spec 全为此档)在此零成本通过,行为不变。
+            check_required(&root, &self.spec.layout)?;
             // 根 = staging 本体或剥壳后的子目录,提升到正式落位名
             if root != staging {
                 std::fs::rename(&root, &dest).map_err(|e| Error::Io {
@@ -220,9 +237,21 @@ fn installed_dir_name(spec: &Spec, version: &str) -> String {
 
 /// 锚点定位:staging 里找 layout.anchor(大小写不敏感);直落失败则进单层子目录找;
 /// 再不行试 fallback。找到 → 返回"应提升为根"的目录。
+///
+/// **`layout.anchor_at_root` 为真时只认第一次命中**:包装目录收割与 fallback 全部失效,
+/// 根上没有锚点就拒装(出处 hanxi flclash/version/manager.go:304-313 的 checkLayout:
+/// 直接 stat `staging/FlClash.exe`,原文「不符即判定安装无效,调用方丢弃 staging」,
+/// 从不回看子目录;判据形状"存在 + 非目录 + 普通文件 + 非空"由 [`check_required`] 承接)。
 pub fn locate_anchor(staging: &Path, layout: &Layout) -> Result<PathBuf> {
     if has_anchor(staging, &layout.anchor) {
         return Ok(staging.to_path_buf());
+    }
+    if layout.anchor_at_root {
+        // 硬约束档:exe 必须躺在落位根本体,不做任何剥壳尝试
+        return Err(Error::AnchorMissing {
+            anchor: layout.anchor.clone(),
+            found: vec![],
+        });
     }
     // 单层包装目录(如 Snipaste/ 或 airsnip_v1/):前缀过滤
     let rd = std::fs::read_dir(staging).map_err(|e| Error::Io {
@@ -279,6 +308,65 @@ fn has_anchor(dir: &Path, anchor: &str) -> bool {
         .any(|e| e.path().is_file() && e.file_name().to_string_lossy().to_lowercase() == want)
 }
 
+/// 多必含件自检:落位前逐项校验 [`Layout::required`](TASKS-PIIK.md §2 #8)。
+/// 任一项不符即返错,调用方([`Tree::install`])按既有事务语义丢弃 staging、零落位。
+///
+/// **判据形状照抄 hanxi 的实证口径,不自创**:
+/// - 声明为目录的条目(末段带 `/` 或 `\`,与 zip 中央目录的目录条目写法一致)必须
+///   "存在且是目录" —— piik 的 `runtime/`(`piik/version/manager.go:474-476`
+///   「runtime 目录不在场(兄弟路径解析依赖整目录结构)」,判据 `derr != nil || !d.IsDir()`);
+/// - 其余条目必须"存在 + 非目录 + 普通文件 + **非空**" —— piik 的主 exe
+///   (`manager.go:469-472`:`err != nil || fi.IsDir() || !fi.Mode().IsRegular() || fi.Size() == 0`)
+///   与 `runtime/native/piik-capture.exe`、`runtime/tunnel/cloudflared.exe` 双 exe
+///   (`manager.go:477-482` 同判据逐条;两条相对路径常量在 manager.go:67-68),
+///   flclash 的单锚点同形(`flclash/version/manager.go:307-312`)。
+///   零字节文件在 hanxi 侧就是"损坏的包",不是"可用的 exe"。
+/// - 报错必须**点名缺哪条**:hanxi 三条拒装文案各自指名(`piik/version/manager.go:471、475、480`),
+///   含糊的"布局无效"会让人对着完整目录猜半天。
+///
+/// **拒装面只四条硬条件,文档族只看不拒**(事故 #146,docs/refactor/TROUBLESHOOTING.md:1889-1905):
+/// hanxi 曾把上游从未存在的 `NOTICES` 钉成拒装条件 → 远程下载与本地导入自始没装成过一个版本,
+/// 而测试夹具照实现反推所以全绿。piik 后来把它降级成观察项
+/// (`piik/version/manager.go:486-500` `observeDocEntries`:LICENSE(:41)/
+/// THIRD-PARTY-NOTICES.txt(:42)/REVISION(:26)缺位**只记 Debug 日志、绝不返错**,
+/// 原注「把它写成拒装条件已经造成过一次全版本装不上的事故(#146)」)。
+/// 故本清单每一项**只信上游真实包中央目录实测**(docs/refactor/TASKS-PIIK.md §3 第 1 条:
+/// HTTP Range 取中央目录、逐版核对,不许照实现反推夹具);
+/// 空清单 = 只认 [`Layout::anchor`],与本函数引入前行为完全一致(现有五份 spec 全为空)。
+pub fn check_required(root: &Path, layout: &Layout) -> Result<()> {
+    for rel in &layout.required {
+        let path = root.join(rel);
+        // 目录条目判据(末段分隔符声明):存在即是目录,不判空
+        let declared_dir = rel.ends_with('/') || rel.ends_with('\\');
+        let meta = std::fs::metadata(&path).map_err(|_| {
+            Error::Tx(format!(
+                "布局自检失败:必含件缺位 {rel}(落位根 {})",
+                root.display()
+            ))
+        })?;
+        if declared_dir {
+            if !meta.is_dir() {
+                return Err(Error::Tx(format!(
+                    "布局自检失败:{rel} 应为目录,实际不是(兄弟路径解析依赖整目录结构)"
+                )));
+            }
+            continue;
+        }
+        if meta.is_dir() {
+            return Err(Error::Tx(format!(
+                "布局自检失败:{rel} 应为文件,实际是目录(要声明目录请写成 {rel}/)"
+            )));
+        }
+        if meta.len() == 0 {
+            // hanxi 同判据:size==0 即"缺少可用的 <exe>",零字节不是可用的载荷
+            return Err(Error::Tx(format!(
+                "布局自检失败:{rel} 是零字节文件(包已损坏)"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn now_rfc3339() -> String {
     // 零 chrono 依赖:UNIX ms → "2026-12-03T..Z"(民用算法;仅展示/排序用,非严格校时)
     let ms = std::time::SystemTime::now()
@@ -321,9 +409,8 @@ mod tests {
                 pattern: ".*".into(),
             },
             layout: Layout {
-                tree_prefix: String::new(),
                 anchor: "Snip.exe".into(),
-                fallback: None,
+                ..Default::default()
             },
             process: ProcessRule {
                 exe: "Snip.exe".into(),
@@ -334,6 +421,9 @@ mod tests {
                 strip_suffixes: vec![],
             },
             quirks: Quirks::default(),
+            // 能力声明字段(actions/has_main_window/…/install_channel)与本测试无关,
+            // 一律取默认值:默认 = 便携解包通道,与 tree.rs 测的解包落位语义同档
+            ..Default::default()
         });
         &S
     }
@@ -350,6 +440,11 @@ mod tests {
                 tree_prefix: "Snipaste_".into(),
                 anchor: "Snip.exe".into(),
                 fallback: None,
+                // 多必含件自检与剥壳测试无关(本测只验包装目录收割),取默认空清单
+                required: Vec::new(),
+                // 本测正是"根上没有、单层包装目录里有"的收割场景 ⇒ 必须允许剥壳;
+                // anchor_at_root:true 会让 locate_anchor 只认根上那一次(本测就会失败)
+                anchor_at_root: false,
             },
             process: ProcessRule {
                 exe: "Snip.exe".into(),
@@ -360,6 +455,8 @@ mod tests {
                 strip_suffixes: vec![],
             },
             quirks: Quirks::default(),
+            // 同 flat_spec:能力声明字段取默认值(便携解包通道),与本测试的剥壳断言无关
+            ..Default::default()
         });
         &S
     }
@@ -418,6 +515,93 @@ mod tests {
         assert_eq!(t2.installed_dirs().unwrap().len(), 1, "失败安装不得留目录");
         assert_eq!(t2.list().unwrap()[0].version, "1.2.0", "旧版原封不动");
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 钉死:**缓存通道目录 `packages/` 不得被当成已装版本**。
+    /// packagecache 的真实布局是 `versions/<module>/packages/<ver>/`(+ meta.json,
+    /// 见 `PackageCache::new` 的 root 拼法),比便携解包多一层;而
+    /// [`Tree::installed_dirs`] 只枚举 `versions/<module>/` 的直接子项,两道闸叠着挡:
+    /// 1. **前缀过滤** `name.starts_with(layout.tree_prefix)` —— 有前缀的模块
+    ///    (Snipaste_ 形)连 `packages` 这个段都进不来;
+    /// 2. **尾段 `Version::parse`** —— 前缀为空的模块(本测 flat_spec)靠这道挡掉
+    ///    `packages`:`Version::parse("packages")` 是 None。
+    ///
+    /// ⚠ **缓存布局不得拍平到 `versions/<module>/<ver>`**:缓存版本号(真机 nanazip
+    /// 是 `6.5.1800.0` 这类)本身就是合法版本形状,拍平后两闸全过,便携列表会凭空
+    /// 多出一个「已装版本」——指向原包缓存目录,锚点/进程规则全无对应物。
+    /// 末段的哨兵分支把这个风险钉成**事实断言**(拍平即串),所以布局不许改;
+    /// 哪天真要拍平,必须同时给 installed_dirs 加显式排除,本测试随之改写。
+    #[test]
+    fn installed_dirs_skips_packagecache_channel() {
+        let root = std::env::temp_dir().join(format!("bgtree_pc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let versions = root.join("v");
+        let m = versions.join(flat_spec().id);
+        // 缓存通道原样两层 + 一个真已装版本目录
+        let cached = m.join("packages").join("6.5.1800.0");
+        std::fs::create_dir_all(&cached).unwrap();
+        std::fs::write(cached.join("meta.json"), b"{}").unwrap();
+        std::fs::create_dir_all(m.join("3.1.1422.0")).unwrap();
+        let t = Tree::open(versions.clone(), flat_spec());
+        let got: Vec<String> = t
+            .installed_dirs()
+            .unwrap()
+            .into_iter()
+            .map(|(v, _)| v)
+            .collect();
+        assert_eq!(
+            got,
+            vec!["3.1.1422.0".to_string()],
+            "缓存通道不得混进已装列表"
+        );
+        assert!(
+            !got.iter().any(|v| v == "packages"),
+            "缓存根段 packages 不是版本"
+        );
+        assert!(
+            !got.iter().any(|v| v == "6.5.1800.0"),
+            "缓存内层版本目录不是已装版本"
+        );
+        assert_eq!(
+            t.list().unwrap().len(),
+            1,
+            "缓存目录不得产出 Meta(账本与目录枚举同口径)"
+        );
+        // 双闸之一(尾段 Version::parse)的反向证据:packages 过不了版本形状
+        assert!(crate::versioncmp::Version::parse("packages").is_none());
+
+        // 双闸之二(前缀过滤)的反向证据:有 tree_prefix 的模块在第一道就挡下
+        let m2 = versions.join(wrapped_spec().id);
+        std::fs::create_dir_all(m2.join("packages").join("6.5.1800.0")).unwrap();
+        std::fs::create_dir_all(m2.join("Snipaste_2.10.0")).unwrap();
+        let t2 = Tree::open(versions.clone(), wrapped_spec());
+        let got2: Vec<String> = t2
+            .installed_dirs()
+            .unwrap()
+            .into_iter()
+            .map(|(v, _)| v)
+            .collect();
+        assert_eq!(
+            got2,
+            vec!["2.10.0".to_string()],
+            "前缀闸必须先把 packages 挡在枚举外"
+        );
+
+        // 哨兵(为什么不许拍平):同一根上把缓存版本目录摆到一层,两闸全过,
+        // 它就被当成已装版本——这条断言失效即说明另有显式排除闸,注释须同步改
+        std::fs::create_dir_all(m.join("6.5.1800.1")).unwrap();
+        let leaked: Vec<String> = t
+            .installed_dirs()
+            .unwrap()
+            .into_iter()
+            .map(|(v, _)| v)
+            .collect();
+        assert!(
+            leaked.iter().any(|v| v == "6.5.1800.1"),
+            "拍平一层仍不泄漏 ⇒ installed_dirs 已另有排除闸,本测试的前提需重写"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -531,5 +715,125 @@ mod tests {
         // 锚点:1970..2025 = 56*365+14 = 20454 天 → 2026-01-01;12-03 = +336
         assert_eq!(civil_from_days(20_454), (2026, 1, 1));
         assert_eq!(civil_from_days(20_790), (2026, 12, 3));
+    }
+
+    /// `Layout.required` 的判据形状(缺位 / 零字节 / 目录当文件声明 三放不过,
+    /// 齐全才通过)。**条目名取自 hanxi 实证常量**,不照实现反推(事故 #146):
+    /// `piik-app.exe` = piik/version/manager.go:22,`runtime/native/piik-capture.exe`
+    /// 与 `runtime/tunnel/cloudflared.exe` = manager.go:67-68,四条外一律不拒。
+    #[test]
+    fn check_required_pins_four_hard_conditions() {
+        let dir = std::env::temp_dir().join(format!("bgtree_req_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("runtime/native")).unwrap();
+        std::fs::create_dir_all(dir.join("runtime/tunnel")).unwrap();
+        let four = Layout {
+            anchor: "piik-app.exe".into(),
+            required: vec![
+                "piik-app.exe".into(),
+                // 末段 `/` = 声明为目录(piik 的 runtime/ 判据是 IsDir,不判空)
+                "runtime/".into(),
+                "runtime/native/piik-capture.exe".into(),
+                "runtime/tunnel/cloudflared.exe".into(),
+            ],
+            ..Default::default()
+        };
+        // ① 缺主 exe:必须点名缺哪条(hanxi 三条拒装文案各自指名,manager.go:471/475/480)
+        let e = check_required(&dir, &four).unwrap_err();
+        assert!(matches!(e, Error::Tx(_)), "拒装必须走事务错误档: {e:?}");
+        assert!(e.to_string().contains("piik-app.exe"), "未点名缺哪条: {e}");
+
+        std::fs::write(dir.join("piik-app.exe"), b"MZ").unwrap();
+        std::fs::write(dir.join("runtime/native/piik-capture.exe"), b"MZ").unwrap();
+        std::fs::write(dir.join("runtime/tunnel/cloudflared.exe"), b"MZ").unwrap();
+        // ② 四条齐 ⇒ 通过,**且全程没有 LICENSE/NOTICES/REVISION**
+        //    ——文档族只看不拒的正面断言(hanxi 把文档名钉进拒装条件才造的 #146)
+        assert!(!dir.join("LICENSE").exists() && !dir.join("REVISION").exists());
+        check_required(&dir, &four).expect("文档族缺位不得拒装");
+
+        // ③ 零字节 = 包损坏(hanxi 的 `Size()==0` 判据,piik manager.go:470、
+        //    flclash manager.go:309),同样必须点名到条目
+        std::fs::write(dir.join("runtime/tunnel/cloudflared.exe"), b"").unwrap();
+        let e = check_required(&dir, &four).unwrap_err();
+        assert!(
+            e.to_string().contains("cloudflared.exe"),
+            "未点名缺哪条: {e}"
+        );
+        std::fs::write(dir.join("runtime/tunnel/cloudflared.exe"), b"MZ").unwrap();
+        check_required(&dir, &four).unwrap();
+
+        // ④ 声明形态判据:文件写成目录条目(带尾斜杠)要拒,反之亦然
+        let as_dir = Layout {
+            required: vec!["piik-app.exe/".into()],
+            ..four.clone()
+        };
+        assert!(
+            check_required(&dir, &as_dir).is_err(),
+            "exe 是文件,不该通过『必须是目录』的判据"
+        );
+        // 空清单(现有五份 spec 全为此档)= 零成本通过,与本函数引入前行为一致
+        check_required(
+            &dir,
+            &Layout {
+                required: Vec::new(),
+                ..four.clone()
+            },
+        )
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `anchor_at_root` 的硬约束:根上没有锚点时**不剥包装目录、也不走 fallback**。
+    /// 实证 flclash `version/manager.go:304-313`:`checkLayout` 只 stat `staging/FlClash.exe`,
+    /// 原文「不符即判定安装无效,调用方丢弃 staging」—— 从不回看子目录。
+    /// 对照组是 airsnip/openidea 的"根或单层包装"两档(`airsnip/version/manager.go:382`)。
+    #[test]
+    fn anchor_at_root_refuses_wrapper_dir_and_fallback() {
+        let base = std::env::temp_dir().join(format!("bgtree_anch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        // 只有一层包装目录、根上没有 exe 的包(Snipaste 形)
+        let wrapped = base.join("only_wrap");
+        std::fs::create_dir_all(wrapped.join("Snipaste_1.2")).unwrap();
+        std::fs::write(wrapped.join("Snipaste_1.2/Snip.exe"), b"MZ").unwrap();
+
+        let soft = Layout {
+            tree_prefix: "Snipaste_".into(),
+            anchor: "Snip.exe".into(),
+            fallback: None,
+            anchor_at_root: false,
+            required: Vec::new(),
+        };
+        assert_eq!(
+            locate_anchor(&wrapped, &soft).unwrap(),
+            wrapped.join("Snipaste_1.2"),
+            "false 档:单层剥壳照旧(airsnip/openidea 的实证行为不得被本轮改动)"
+        );
+        // 同一条目只翻这一位 ⇒ 必须拒装 —— 两档的差别只在这里
+        let hard = Layout {
+            anchor_at_root: true,
+            ..soft.clone()
+        };
+        assert!(
+            matches!(
+                locate_anchor(&wrapped, &hard),
+                Err(Error::AnchorMissing { .. })
+            ),
+            "flclash 型硬约束:包装目录里有 exe 也不算命中"
+        );
+        // fallback 也不许当后门:根上没有、fallback 指向包装里那个文件时仍须拒
+        let backdoor = Layout {
+            fallback: Some("Snip.exe".into()),
+            ..hard.clone()
+        };
+        assert!(
+            locate_anchor(&wrapped, &backdoor).is_err(),
+            "anchor_at_root 优先于 fallback,否则约束形同虚设"
+        );
+        // 根上命中 → 通过(fallback/required 都不参与)
+        std::fs::write(wrapped.join("Snip.exe"), b"MZ").unwrap();
+        assert_eq!(locate_anchor(&wrapped, &hard).unwrap(), wrapped);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
