@@ -1,4 +1,19 @@
-// NavRail:模块中心列表(宫格改列表+折叠,波 1 裁决)+ 底部设置入口。
+// NavRail:模块中心列表(宫格改列表 + 折叠,波 1 裁决)+ 底部设置入口。
+//
+// 本轮补的三件事(机主 2026-12-04「友好、精致、人性化」):
+//   1. 键盘可达 —— 上一版每一行只有一个 TouchArea,鼠标点得动、Tab 永远走不到,
+//      键盘用户只能靠 Ctrl+K。现在每行都是 RailRow:Tab 停得上(2px 焦点环)、
+//      Enter / Space 进得去(焦点域写法同标准件 slint 1.19.1
+//      widgets/fluent/button.slint:112-125)。
+//   2. 状态不再只靠一颗小点 —— 行尾给状态词(运行 / 外部 / 有更新),
+//      整句解释挂 accessible-description(Slint 1.19 的 Tooltip 只吃字面量,
+//      运行期拼的句子进不去,已实测;Tooltip 方案作废)。
+//   3. 底部写清捷径(Ctrl+K 搜索 / Esc 回工作台),这两个键 main.slint 真接了,
+//      不是装饰话术。
+//
+// 状态词表与 components/hosted-console.slint 的 status_text 必须同词(同一动作全站同名);
+// 那张表在 ReleaseTableView 的文件里,这里只能镜像一份并标注 —— 已上报主会话:
+// 建议把「status → 人话 + 色档」提到共享 global,两边各一份迟早会漂。
 import { Theme } from "../theme.slint";
 
 export struct NavItem {
@@ -6,6 +21,131 @@ export struct NavItem {
     name: string,
     status: string,      // absent|stopped|running|external|unknown
     has_update: bool,
+}
+
+// 焦点环配色:与按钮同一档(hanxi tokens.css:121/286 --focus-ring 浅 α.8 / 深 α.65)
+global RailFocus {
+    out property <color> ring: Theme.teal.with-alpha(Theme.is-dark ? 0.65 : 0.8);
+}
+
+global NavWords {
+    // 行尾短词:只在「有事」时出现,未装 / 已停不打字(满屏状态字等于没有状态字)
+    public pure function badge(it: NavItem) -> string {
+        if (it.has_update) { return "有更新"; }
+        if (it.status == "running") { return "运行"; }
+        if (it.status == "external") { return "外部"; }
+        return "";
+    }
+    // Tooltip 说全:是什么状态 + 能干什么
+    public pure function tip(it: NavItem) -> string {
+        if (it.has_update) {
+            return it.name + " 有新版本可装,打开后在版本表里点「安装」。";
+        }
+        if (it.status == "running") { return it.name + " 正在百工里运行。"; }
+        if (it.status == "external") { return it.name + " 由外部启动着,百工能接管窗口。"; }
+        if (it.status == "stopped") { return it.name + " 已安装,当前没在运行。"; }
+        if (it.status == "absent") { return it.name + " 还没安装,打开后可以装。"; }
+        return it.name + " 状态未知,打开页面再取一次。";
+    }
+}
+
+// 一行 = 可聚焦的导航项(工作台 / 模块 / 设置共用)
+component RailRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> muted: false;         // 底部「设置」这类次级项
+    in property <bool> show-dot: false;
+    in property <color> dot-color: Theme.ok;
+    in property <string> badge: "";
+    in property <string> tip: "";
+    callback picked();
+
+    height: Theme.row_h;
+    min-width: 0px;
+    // 状态说明:Slint 1.19 的 Tooltip.text 只吃 @markdown("字面量")
+    // (builtin_elements.rs:3682-3686 + 实测 "Expected string literal"),
+    // 运行期拼出来的句子进不去 → 这里不用 Tooltip,改挂无障碍描述:
+    // 屏读能读到「为什么是这颗点」,视觉上由行尾状态词承担同一信息。
+    accessible-role: button;
+    accessible-label: label + (badge != "" ? "," + badge : "");
+    accessible-description: tip;
+
+    box := Rectangle {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.radius_chip;
+        background: root.active ? Theme.selected
+            : (ta.has-hover ? Theme.chrome_hover : transparent);
+        animate background { duration: 100ms; }
+        // 焦点环:outline 2px + offset 2px,与按钮同一形制(不是内发光)
+        ring := Rectangle {
+            visible: fs.has-focus;
+            x: -(Theme.gap_xs / 2); y: -(Theme.gap_xs / 2);
+            width: parent.width + Theme.gap_xs;
+            height: parent.height + Theme.gap_xs;
+            border-radius: Theme.radius_chip + Theme.gap_xs / 2;
+            border-width: 2px;
+            border-color: RailFocus.ring;
+        }
+        ta := TouchArea {
+            clicked => {
+                fs.focus();
+                root.picked();
+            }
+        }
+        row := HorizontalLayout {
+            x: 0; y: 0;
+            width: parent.width;
+            height: parent.height;
+            padding-left: Theme.gap_sm;
+            padding-right: Theme.gap_sm;
+            spacing: Theme.gap_sm;
+            dotcell := Rectangle {
+                width: Theme.gap_sm + Theme.gap_xs;   // 12px 点槽,与模块行对齐
+                horizontal-stretch: 0;
+                dot := Rectangle {
+                    visible: root.show-dot;
+                    background: root.dot-color;
+                    width: Theme.gap_sm;
+                    height: Theme.gap_sm;
+                    border-radius: Theme.gap-sm / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+            nametxt := Text {
+                text: root.label;
+                color: root.active ? Theme.teal
+                    : root.muted ? Theme.text_3 : Theme.text_1;
+                font-size: root.muted ? Theme.font_sm : Theme.font_md;
+                font-weight: root.active ? 600 : 400;
+                vertical-alignment: center;
+                min-width: 0px;
+                overflow: elide;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.badge != "": badgetxt := Text {
+                text: root.badge;
+                color: root.badge == "有更新" ? Theme.warn : Theme.text_3;
+                font-size: Theme.font_xs;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+            }
+        }
+    }
+    // 零尺寸焦点域:不吃点击,只管键盘(fluent 同构 widgets/fluent/button.slint:115-119)
+    fs := FocusScope {
+        x: 0; y: 0;
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.picked();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
 }
 
 export component NavRail inherits Rectangle {
@@ -23,12 +163,13 @@ export component NavRail inherits Rectangle {
         width: parent.width;
         height: parent.height;
         padding: Theme.gap_sm;
-        spacing: 2px;
+        spacing: Theme.gap_xs / 2;   // 2px:行缝比行内间距小一档,列表才成「一组」
         brand := Text {
-            text: "\u{767e}\u{5de5}"; // 百工
+            text: "百工";
             color: Theme.teal;
             font-size: Theme.font_xl;
             font-weight: 700;
+            vertical-stretch: 0;
         }
         Rectangle { height: Theme.gap_sm; }
         for it[idx] in root.items: Rectangle {
@@ -63,17 +204,29 @@ export component NavRail inherits Rectangle {
             }
         }
         Rectangle { vertical-stretch: 1; }
-        Rectangle {
-            height: 28px;
-            border-radius: Theme.radius;
-            ta2 := TouchArea { clicked => { root.open-settings(); } }
-            Text {
-                text: "\u{8bbe}\u{7f6e}"; // 设置
+        // 捷径说明:两个键 main.slint 都真接了(rootkeys.key-pressed)。
+        // Slint 1.19 的 Text 没有 line-height,两行就拆两个 Text 交给 VerticalLayout 排
+        shortcuts := VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 0px;
+            padding-left: Theme.gap_sm;
+            sc1 := Text {
+                text: "Ctrl+K 搜索";
                 color: Theme.text_3;
-                font-size: Theme.font_sm;
-                vertical-alignment: center;
-                x: Theme.gap_sm;
+                font-size: Theme.font_xs;
             }
+            sc2 := Text {
+                text: "Esc 回工作台";
+                color: Theme.text_3;
+                font-size: Theme.font_xs;
+            }
+        }
+        Rectangle { height: Theme.gap_sm; vertical-stretch: 0; }
+        RailRow {
+            label: "设置";
+            muted: true;
+            tip: "配色与数据目录都在这里。";
+            picked => { root.open-settings(); }
         }
     }
 }

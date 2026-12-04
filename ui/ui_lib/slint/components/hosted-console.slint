@@ -1,17 +1,22 @@
+import { BaigongButton, BtnTone } from "button.slint";
 // HostedConsole —— 35 托管共用的控制台。版式对齐 hanxi:
 // 页标题 font_xl + 状态 chip(软底)+ ver-pill + 单张版本表
 // (hanxi 原型就是一张表:每行 = 版本 + 动作钮;双栏在窄窗必挤掉按钮,已废)。
+// 版本表本体检出至 components/version-table.slint(T-A);本文件保留壳与辅助区:
+// 操作条、分通道错误、能力元信息、进度、日志。
+// 辅助区按能力渲染(TASKS §3 T-A:空/false 不渲染)—— hanxi 未实现,百工新增:
+// §2.1 的 config_dir/repo_url/pid/has_main_window/has_stdout_log/actions 空值即整区缺席,
+// 错误分 本地账本/远端 两通道各自重试(hanxi 仅 Snipaste 方言视图有,§1 超越点 6)。
 import { Theme } from "../theme.slint";
-import { BaigongButton, BtnTone } from "button.slint";
+import { VersionRow, ActionItem } from "../state.slint";
+import { BaigongButton, BtnTone, BtnGlyph } from "button.slint";
 import { LogStream, LogLine } from "logstream.slint";
+import { VersionTable } from "version-table.slint";
 import { ScrollView } from "std-widgets.slint";
 
-export struct VersionRow {
-    version: string,
-    installed: bool,
-    is_pre: bool,
-    origin: string,
-}
+// main.slint 既有 `import { VersionRow } from "components/hosted-console.slint"` 不动,
+// 契约 §2.2 后 struct 单源在 state.slint,此处只作兼容再导出(勿删)。
+export { VersionRow } from "../state.slint";
 
 // hanxi .ver-pill:mono 小胶囊(页头当前版本位)
 component VersionBadgeLite inherits Rectangle {
@@ -34,153 +39,348 @@ component VersionBadgeLite inherits Rectangle {
     }
 }
 
-// 版本胶囊单元(直接量 Text 子元素;内层 Rectangle 只铺底)
-component PillCell inherits Rectangle {
+// 能力元信息胶囊(PID / 运行时长 / 配置目录);cap>0 时长文省略(路径截断,全文仅视觉截断)
+component MetaChip inherits Rectangle {
     in property <string> text;
-    in property <color> fg: Theme.text_1;
+    in property <length> cap: 0px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    width: lab.preferred-width + 16px;
-    height: 100%;
-    bg := Rectangle {
-        height: 20px;
-        y: (parent.height - self.height) / 2;
-        width: parent.width;
-        border-radius: Theme.radius_pill;
-        background: Theme.hover;
-        border-width: 1px;
-        border-color: Theme.border;
-    }
+    height: 20px;
+    width: cap > 0px ? Math.min(lab.preferred-width + 16px, cap) : lab.preferred-width + 16px;
+    border-radius: Theme.radius_pill;
+    background: Theme.soft;
+    border-width: 1px;
+    border-color: Theme.border;
     lab := Text {
         x: 8px;
+        width: parent.width - 16px;
         vertical-alignment: center;
         text: root.text;
-        color: root.fg;
-        font-size: Theme.font_sm;
+        color: Theme.text_2;
+        font-size: Theme.font_xs;
         font-family: Theme.mono_font;
-    }
-}
-
-// table-container + 行(hanxi:panel 底、1px 边、radius_element;行 hover、ver-pill、右钮)
-export component VersionTable inherits Rectangle {
-    in property <string> title;
-    in property <[VersionRow]> rows;
-    in property <bool> busy: false;
-    callback install(version: string);
-    callback uninstall(version: string);
-
-    preferred-height: 30px + Math.max(1, root.rows.length) * 34px + 16px;
-    min-width: 0px;
-
-    container := Rectangle {
-        width: parent.width;
-        border-radius: Theme.radius_element;
-        background: Theme.panel;
-        border-width: 1px;
-        border-color: Theme.border;
-        tbl := VerticalLayout {
-            x: 0; y: 0;
-            width: parent.width;
-            height: parent.height;
-            spacing: 0px;
-            head := Rectangle {
-                height: 30px;
-                border-radius: Theme.radius_element;
-                background: Theme.soft;
-                htxt := Text {
-                    x: 14px;
-                    vertical-alignment: center;
-                    text: root.title;
-                    color: Theme.text_2;
-                    font-size: Theme.font_xs;
-                }
-            }
-            for r[idx] in root.rows: Rectangle {
-                height: 34px;
-                background: ta2.has-hover ? Theme.hover : transparent;
-                animate background { duration: 100ms; }
-                ta2 := TouchArea {}
-                rowlay := HorizontalLayout {
-                    // 坑 #2 再现:Rectangle 直接子布局不自动铺满,显式绑
-                    x: 0; y: 0;
-                    width: parent.width;
-                    height: parent.height;
-                    spacing: Theme.gap_sm;
-                    padding-left: 14px;
-                    padding-right: 10px;
-                    PillCell {
-                        text: r.version;
-                        fg: r.is_pre ? Theme.warn : Theme.text_1;
-                    }
-                    precell := Rectangle {
-                        visible: r.is_pre;
-                        horizontal-stretch: 0;
-                        vertical-stretch: 0;
-                        width: pclab.preferred-width + 14px;
-                        height: 100%;
-                        pcinner := Rectangle {
-                            height: 18px;
-                            y: (parent.height - self.height) / 2;
-                            width: parent.width;
-                            border-radius: Theme.radius_pill;
-                            background: Theme.warn_soft;
-                        }
-                        pclab := Text {
-                            x: 7px;
-                            vertical-alignment: center;
-                            text: "预发布";
-                            color: Theme.warn;
-                            font-size: Theme.font_micro;
-                        }
-                    }
-                    tag := Text {
-                        visible: r.installed;
-                        vertical-alignment: center;
-                        horizontal-stretch: 0;
-                        text: "已装";
-                        color: Theme.ok;
-                        font-size: Theme.font_xs;
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    BaigongButton {
-                        text: r.installed ? "卸载" : "安装";
-                        tone: r.installed ? BtnTone.danger : BtnTone.primary;
-                        enabled-state: !root.busy;
-                        btn-min-w: 56px;
-                        pad-x: 10px;
-                        height: Theme.control_h_sm;
-                        vertical-stretch: 0;
-                        clicked => {
-                            if (r.installed) { root.uninstall(r.version); }
-                            else { root.install(r.version); }
-                        }
-                    }
-                }
-                sep := Rectangle {
-                    visible: idx < root.rows.length - 1;
-                    height: 1px;
-                    y: parent.height - 1px;
-                    background: Theme.border;
-                }
-            }
-            emptycell := Rectangle {
-                visible: root.rows.length == 0;
-                height: 44px;
-                etxt := Text {
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    text: "暂无版本(点刷新拉取远端)";
-                    color: Theme.text_3;
-                    font-size: Theme.font_sm;
-                }
-            }
-        }
+        overflow: elide;
     }
 }
 
 export component HostedConsole inherits Rectangle {
     in property <string> module_name;
-    in property <string> status; // absent|stopped|running|external|unknown
+    in property <string> status; // absent|stopped|running|external|starting|failed|quitting|unconfirmed(§2.1)
+    in property <[VersionRow]> versions;
+    in property <string> installed_version;
+    in property <bool> busy: false;
+    in property <float> progress: 0.0;
+    in property <string> progress_desc: "";
+    in property <string> operation_message: "";
+    in property <bool> operation_failed: false;
+    in property <[LogLine]> log_lines;
+
+    // ── §2.2 追加输入(hosted-view 转发接线前,能力位默认取「不劣于现状」档,见各行注) ──
+    // chip 色档 0 中性 1 绿 2 蓝 3 红 4 琥珀;-1 = Rust 未下发,回落 status 串推导(旧行为)
+    in property <int> status_tone: -1;
+    in property <string> pid_text: "";
+    in property <string> uptime_text: "";
+    in property <string> installed_error: "";
+    in property <string> remote_error: "";
+    in property <string> config_dir: "";
+    in property <string> repo_url: "";
+    in property <bool> has_main_window: true;  // 未接线=显示唤窗钮(现状行为);spec 判定后由 Rust 置 false
+    in property <bool> has_stdout_log: true;   // 未接线=日志区在场(现状行为);T-C 声明后空则隐藏
+    in property <[ActionItem]> actions;
+
+    callback install(version: string);
+    callback uninstall(version: string);
+    callback start();
+    callback stop();
+    callback activate();
+    callback refresh();
+    callback copy-line(line: string);
+    // 逐版本 Release 链接 + 仓库链接共用出口(超越点 3;Rust 侧交 shell 打开,UI 不碰系统 API)
+    callback open-url(url: string);
+    // 分通道重试:channel = "local"(本地账本)| "remote"(远端),互不拖累(§2.1)
+    callback retry(channel: string);
+    callback run-action(id: string);
+
+    // 色档解析:tone 有效值 0..4,越界按中性;-1 回落旧映射(running 绿/external 蓝/absent 灰/其余琥珀)
+    property <int> eff_tone: root.status_tone >= 0 && root.status_tone <= 4 ? root.status_tone
+        : root.status_tone == -1 ? (root.status == "running" ? 1
+            : root.status == "external" ? 2
+            : root.status == "absent" ? 0 : 4) : 0;
+    property <color> chip_fg: root.eff_tone == 1 ? Theme.ok
+        : root.eff_tone == 2 ? Theme.info
+        : root.eff_tone == 3 ? Theme.danger
+        : root.eff_tone == 4 ? Theme.warn : Theme.text_2;
+    property <color> chip_bg: root.eff_tone == 1 ? Theme.ok_soft
+        : root.eff_tone == 2 ? Theme.info_soft
+        : root.eff_tone == 3 ? Theme.danger_soft
+        : root.eff_tone == 4 ? Theme.warn_soft : Theme.soft;
+    // 状态文案全档(§2.1 八档 + 兜底直显原串);配色不再由字符串推断,交给 status_tone
+    property <string> status_text: root.status == "running" ? "运行中"
+        : root.status == "external" ? "外部实例"
+        : root.status == "absent" ? "未安装"
+        : root.status == "stopped" ? "已停止"
+        : root.status == "starting" ? "启动中"
+        : root.status == "quitting" ? "退出中"
+        : root.status == "failed" ? "失败"
+        : root.status == "unconfirmed" ? "状态未确认" : root.status;
+
+    // Rectangle 根的直接子布局不自动铺满(实测):显式绑 parent
+    rootvl := VerticalLayout {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        spacing: Theme.gap_md;
+        padding: Theme.gap_lg;
+
+        // ── 页头:标题行(标题 + chip + 版本徽标) ──
+        header := HorizontalLayout {
+            spacing: Theme.gap_sm;
+            title := Text {
+                text: root.module_name;
+                color: Theme.text_1;
+                font-size: Theme.font_xl;
+                font-weight: 700;
+                horizontal-stretch: 1;
+                // elide 只管渲染;布局最小宽仍=隐式,必须显式 0 才允许压缩
+                min-width: 0px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            status_chip := Rectangle {
+                horizontal-stretch: 0;
+                vertical-stretch: 0;
+                height: 22px;
+                width: schip.preferred-width + 18px;
+                border-radius: Theme.radius_pill;
+                background: root.chip_bg;
+                schip := Text {
+                    x: 9px;
+                    vertical-alignment: center;
+                    text: root.status_text;
+                    color: root.chip_fg;
+                    font-size: Theme.font_xs;
+                }
+            }
+            if root.installed_version != "": VersionBadgeLite { version: root.installed_version; }
+        }
+
+        // ── 操作条:独立一行(窄窗塞不下 4 钮 + 标题,拆行是 hanxi 控制条同构) ──
+        toolbar := HorizontalLayout {
+            spacing: Theme.gap_sm;
+            BaigongButton {
+                text: "刷新";
+                glyph: BtnGlyph.refresh;
+                tone: BtnTone.secondary;
+                enabled-state: !root.busy;
+                clicked => { root.refresh(); }
+            }
+            BaigongButton {
+                // 一屏唯一 primary(ControlSystem 权重纪律 2026-12-04):页头主操作档 34px
+                text: "启动";
+                glyph: BtnGlyph.play;
+                tone: BtnTone.primary;
+                height: Theme.btn_h_cta;
+                enabled-state: (root.status == "stopped" || root.status == "external") && !root.busy;
+                clicked => { root.start(); }
+            }
+            // 唤窗按能力渲染:has_main_window=false 整钮不实例化(§3 T-A「辅助区按能力渲染」;
+            // Slint 布局对 visible=false 仍留位,故必须 if;置灰留着只会误导「稍后可点」)
+            if root.has_main_window: BaigongButton {
+                text: "唤窗";
+                glyph: BtnGlyph.window;
+                tone: BtnTone.secondary;
+                enabled-state: (root.status == "running" || root.status == "external") && !root.busy;
+                clicked => { root.activate(); }
+            }
+            BaigongButton {
+                text: "停止";
+                glyph: BtnGlyph.stop;
+                tone: BtnTone.secondary;
+                enabled-state: root.status == "running" && !root.busy;
+                clicked => { root.stop(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            // spec 自定义动作(T-C actions[],如 AirSnip「截图」);空数组不渲染
+            for a in root.actions: BaigongButton {
+                text: a.label;
+                tone: BtnTone.secondary;
+                enabled-state: !root.busy;
+                clicked => { root.run-action(a.id); }
+            }
+        }
+
+        // ── 分通道错误(§1 超越点 6:hanxi 未实现,百工新增 —— 只有 Snipaste 方言视图有;
+        //    §2.1 installed_error/remote_error 互不拖累,各自带重试) ──
+        if root.remote_error != "": HorizontalLayout {
+            spacing: Theme.gap_sm;
+            vertical-stretch: 0;
+            rtxt := Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                vertical-alignment: top;
+                text: "远端通道失败(不影响已装列表):" + root.remote_error;
+                color: Theme.danger;
+                font-size: Theme.font_sm;
+                wrap: word-wrap;
+            }
+            BaigongButton {
+                text: "重试";
+                tone: BtnTone.secondary;
+                height: Theme.btn_h_row;
+                btn-min-w: 52px;
+                enabled-state: !root.busy;
+                vertical-stretch: 0;
+                clicked => { root.retry("remote"); }
+            }
+        }
+        if root.installed_error != "": HorizontalLayout {
+            spacing: Theme.gap_sm;
+            vertical-stretch: 0;
+            ltxt := Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                vertical-alignment: top;
+                text: "本地账本失败(不影响远端列表):" + root.installed_error;
+                color: Theme.danger;
+                font-size: Theme.font_sm;
+                wrap: word-wrap;
+            }
+            BaigongButton {
+                text: "重试";
+                tone: BtnTone.secondary;
+                height: Theme.btn_h_row;
+                btn-min-w: 52px;
+                enabled-state: !root.busy;
+                vertical-stretch: 0;
+                clicked => { root.retry("local"); }
+            }
+        }
+
+        // ── 能力元信息条:空项不渲染(§3 T-A) ──
+        if root.pid_text != "" || root.uptime_text != ""
+            || root.config_dir != "" || root.repo_url != "": HorizontalLayout {
+            spacing: Theme.gap_sm;
+            vertical-stretch: 0;
+            if root.pid_text != "": MetaChip { text: "PID " + root.pid_text; }
+            if root.uptime_text != "": MetaChip { text: "运行 " + root.uptime_text; }
+            if root.config_dir != "": MetaChip { text: "配置 " + root.config_dir; cap: 260px; }
+            if root.repo_url != "": BaigongButton {
+                text: "仓库";
+                tone: BtnTone.secondary;
+                height: Theme.btn_h_row;
+                btn-min-w: 56px;
+                enabled-state: !root.busy;
+                vertical-stretch: 0;
+                clicked => { root.open-url(root.repo_url); }
+            }
+        }
+
+        // ── 进度(hanxi dl-bar:6px 胶囊软轨 + 主色填充) ──
+        if root.busy: Rectangle {
+            height: 26px;
+            track := Rectangle {
+                height: 6px;
+                y: (parent.height - self.height) / 2;
+                width: parent.width - 160px;
+                border-radius: Theme.radius_pill;
+                background: Theme.hover;
+                fill := Rectangle {
+                    border-radius: Theme.radius_pill;
+                    background: Theme.teal;
+                    width: parent.width * Math.max(0, Math.min(1, root.progress));
+                    animate width { duration: 150ms; }
+                }
+            }
+            ptext := Text {
+                x: parent.width - 152px;
+                width: 152px;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+                text: root.progress_desc;
+                color: Theme.text_2;
+                font-size: Theme.font_sm;
+                overflow: elide;
+            }
+        }
+
+        // ── 版本表:单张(列序/折叠/圆点/行内进度见 version-table.slint) ──
+        vt := ScrollView {
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            content-height: version_content.preferred-height;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            version_content := VerticalLayout {
+                x: 0; y: 0;
+                width: vt.visible-width;
+                height: self.preferred-height;
+                spacing: root.operation_message == "" ? 0px : Theme.gap_sm;
+                if root.operation_message != "": Text {
+                    min-width: 0px;
+                    vertical-stretch: 0;
+                    text: root.operation_message;
+                    color: root.operation_failed ? Theme.danger : Theme.text_2;
+                    font-size: Theme.font_sm;
+                    wrap: word-wrap;
+                }
+                vtable := VersionTable {
+                    vertical-stretch: 0;
+                    height: self.preferred-height;
+                    title: "版本";
+                    rows: root.versions;
+                    busy: root.busy;
+                    install(v) => { root.install(v); }
+                    uninstall(v) => { root.uninstall(v); }
+                    open-release(u) => { root.open-url(u); }
+                }
+            }
+        }
+
+        // 日志按能力渲染:has_stdout_log=false 整区不实例化(T-C spec 声明)
+        if root.has_stdout_log: LogStream {
+            lines: root.log_lines;
+            title: "运行日志";
+            copy-line(l) => { root.copy-line(l); }
+        }
+    }
+
+}
+
+
+// hanxi .ver-pill:mono 小胶囊(页头当前版本位)
+component VersionBadgeLite inherits Rectangle {
+    in property <string> version;
+    visible: version != "";
+    horizontal-stretch: 0;
+    height: 20px;
+    width: vlab.preferred-width + 16px;
+    border-radius: Theme.radius_pill;
+    background: Theme.hover;
+    border-width: 1px;
+    border-color: Theme.border;
+    vlab := Text {
+        x: 8px;
+        vertical-alignment: center;
+        text: version;
+        color: Theme.text_1;
+        font-size: Theme.font_sm;
+        font-family: Theme.mono_font;
+    }
+}
+
+    in property <string> text;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    lab := Text {
+        x: 8px;
+        vertical-alignment: center;
+        text: root.text;
+        font-family: Theme.mono_font;
+    }
+}
+
+export component HostedConsole inherits Rectangle {
+    in property <string> module_name;
     in property <[VersionRow]> versions;
     in property <string> installed_version;
     in property <bool> busy: false;
@@ -226,19 +426,9 @@ export component HostedConsole inherits Rectangle {
                 height: 22px;
                 width: schip.preferred-width + 18px;
                 border-radius: Theme.radius_pill;
-                background: root.status == "running" ? Theme.ok_soft :
-                    root.status == "external" ? Theme.info_soft :
-                    root.status == "absent" ? Theme.soft : Theme.warn_soft;
                 schip := Text {
                     x: 9px;
                     vertical-alignment: center;
-                    text: root.status == "running" ? "运行中" :
-                        root.status == "external" ? "外部实例" :
-                        root.status == "absent" ? "未安装" :
-                        root.status == "stopped" ? "已停止" : "未知";
-                    color: root.status == "running" ? Theme.ok :
-                        root.status == "external" ? Theme.info :
-                        root.status == "absent" ? Theme.text_2 : Theme.warn;
                     font-size: Theme.font_xs;
                 }
             }
@@ -304,7 +494,6 @@ export component HostedConsole inherits Rectangle {
             }
         }
 
-        // ── 版本表:单张(hanxi 原型) ──
         vt := ScrollView {
             horizontal-stretch: 1;
             vertical-stretch: 1;

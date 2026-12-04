@@ -1,0 +1,122 @@
+// specimens/table.slint —— 版本表渲染自检(T-A;契约 docs/refactor/TASKS-RELEASE-TABLE.md §3)。
+// 本件是「无导航栏」的表体 specimen，只验折叠档位边界；真 AppWindow 另多占
+// Theme.rail_w 200 + 分隔线 1 + 页内衬 gap_lg×2 = 233px，同窗宽下表窄 233。
+// **默认窗的判据不许拿本件当证据**，看 main.slint 注释与真窗出图。
+//
+// 出图(仓库根;本件表宽 = 窗宽 − console 内衬 gap_lg×2 = 窗宽 − 32):
+//   slint-viewer.exe ui/ui_lib/slint/specimens/table.slint --component TableWide   --screenshot target/table-wide.png
+//   slint-viewer.exe ui/ui_lib/slint/specimens/table.slint --component TableMid    --screenshot target/table-mid.png
+//   slint-viewer.exe ui/ui_lib/slint/specimens/table.slint --component TableNarrow --screenshot target/table-narrow.png
+// --screenshot 取的是窗口 min-width/min-height：preferred 与 --size 都被忽略(实测:
+// AppWindow preferred 改 900 出图仍 640;min-width 改 900 出图才 900;specimen 不给
+// min-* 时直接报 "take_snapshot() called on window with invalid size")。
+// 所以档位写死在各窗口的 min-* 两行里，改档就改那里，别指望命令行。
+// 三档各验一个折叠边界(阈值 = 列宽逐项累加，推导见 components/version-table.slint 文件头):
+//   Wide   1000 → 表宽 968 ≥ 756 → tier4：全七列 + 操作。
+//   Mid     700 → 表宽 668 ∈ [624, 684) → tier2：机主点名的五列(版本/状态/大小/发布/架构)齐，
+//                                          形态/可信度收起 —— 验「五列优先于方言列」这条拆档。
+//   Narrow  412 → 表宽 380 = t_basic 下限 → tier0：只剩 版本/状态/操作，操作列按钮不裁。
+// 数据是 §2.1 releases[] 的展示态样本(含 hanxi 怪癖:恰好 1 MB→「1024 KB」、tag 不剥 v、
+// 下载封顶 99、note 禁装、digest 三档配色);has_stdout_log=false 验「能力区 false 不渲染」。
+import { Theme } from "../theme.slint";
+import { VersionRow } from "../state.slint";
+import { HostedConsole } from "../components/hosted-console.slint";
+
+// §2.2 六行样本:已装+当前+运行 / 下载中 97→99 / 失败 41% / 可装但仅 ARM 包 / 已装非当前(1024 KB 怪癖) / 无匹配资产
+global MockRows {
+    out property <[VersionRow]> rows: [
+        { version: "1.1.1", tag: "v1.1.1", installed: true, is_current: true, is_running: true,
+          is_pre: false, size_text: "717 KB", date_text: "2026-11-20", arch_text: "x64",
+          form_text: "zip", digest_text: "官方 SHA-256", note: "",
+          release_url: "https://github.com/bd-dxg/airsnip/releases/tag/v1.1.1",
+          state: 1, state_text: "已安装", progress: 100 },
+        { version: "1.2.0", tag: "v1.2.0-rc.1", installed: false, is_current: false, is_running: false,
+          is_pre: true, size_text: "4.2 MB", date_text: "2026-12-01", arch_text: "x64、arm64",
+          form_text: "7z、zip", digest_text: "弱摘要(SHA-1/MD5)", note: "",
+          release_url: "https://github.com/bd-dxg/airsnip/releases/tag/v1.2.0-rc.1",
+          // progress=100 而 state=2:验「下载封顶 99」(managedProgress.ts:24-29)
+          state: 2, state_text: "下载中", progress: 100 },
+        { version: "1.1.0", tag: "1.1.0", installed: false, is_current: false, is_running: false,
+          is_pre: false, size_text: "12.4 MB", date_text: "2026-10-05", arch_text: "x64",
+          form_text: "msi", digest_text: "无摘要", note: "",
+          release_url: "https://github.com/bd-dxg/airsnip/releases/tag/1.1.0",
+          state: 3, state_text: "失败", progress: 41 },
+        { version: "1.0.9", tag: "v1.0.9", installed: false, is_current: false, is_running: false,
+          is_pre: false, size_text: "3.1 GB", date_text: "2026-09-14", arch_text: "arm64",
+          form_text: "exe", digest_text: "官方 SHA-256", note: "仅 ARM 包",
+          release_url: "https://github.com/bd-dxg/airsnip/releases/tag/v1.0.9",
+          state: 0, state_text: "可安装", progress: -1 },
+        { version: "1.0.5", tag: "release-1.0.5", installed: true, is_current: false, is_running: false,
+          is_pre: false, size_text: "1024 KB", date_text: "2026-08-01", arch_text: "x64",
+          form_text: "zip", digest_text: "—", note: "",
+          release_url: "https://github.com/bd-dxg/airsnip/releases/tag/release-1.0.5",
+          state: 1, state_text: "已安装", progress: -1 },
+        { version: "0.9.0", tag: "v0.9.0", installed: false, is_current: false, is_running: false,
+          is_pre: false, size_text: "—", date_text: "—", arch_text: "—",
+          form_text: "—", digest_text: "—", note: "无匹配资产",
+          release_url: "https://github.com/bd-dxg/airsnip/releases/tag/v0.9.0",
+          state: 0, state_text: "可安装", progress: -1 },
+    ];
+}
+
+component SpecConsoleBody inherits Rectangle {
+    c := HostedConsole {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        module_name: "AirSnip";
+        status: "running";
+        status_tone: 1;
+        versions: MockRows.rows;
+        installed_version: "1.1.1";
+        busy: false;
+        progress: 0.0;
+        progress_desc: "";
+        operation_message: "已拉取远端 6 个版本";
+        operation_failed: false;
+        // 断网场景半边:远端通道报错,本地已装列表照常(§5 验收判据 3 的 UI 侧)
+        remote_error: "GitHub API 超时:connect timed out";
+        installed_error: "";
+        pid_text: "8312";
+        uptime_text: "3m12s";
+        config_dir: "%APPDATA%\\airsnip";
+        repo_url: "https://github.com/bd-dxg/airsnip";
+        has_main_window: true;
+        has_stdout_log: false;   // false → 日志区整块不渲染(T-A 交付点)
+        actions: [{ id: "shot", label: "截图" }];
+    }
+}
+
+export component TableWide inherits Window {
+    title: "版本表·宽窗 tier4 全七列";
+    // min-* 是 --screenshot 实际取用的尺寸(见文件头),与 preferred 同值即可
+    preferred-width: 1000px;
+    preferred-height: 680px;
+    min-width: 1000px;
+    min-height: 680px;
+    background: Theme.surface;
+    default-font-family: Theme.ui_font;
+    body := SpecConsoleBody { x: 0; y: 0; width: parent.width; height: parent.height; }
+}
+
+export component TableMid inherits Window {
+    title: "版本表·中窗 tier2 五列齐";
+    preferred-width: 700px;
+    preferred-height: 680px;
+    min-width: 700px;
+    min-height: 680px;
+    background: Theme.surface;
+    default-font-family: Theme.ui_font;
+    body := SpecConsoleBody { x: 0; y: 0; width: parent.width; height: parent.height; }
+}
+
+export component TableNarrow inherits Window {
+    title: "版本表·窄窗 tier0 保底列";
+    preferred-width: 412px;
+    preferred-height: 680px;
+    min-width: 412px;
+    min-height: 680px;
+    background: Theme.surface;
+    default-font-family: Theme.ui_font;
+    body := SpecConsoleBody { x: 0; y: 0; width: parent.width; height: parent.height; }
+}

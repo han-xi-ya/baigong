@@ -142,13 +142,8 @@ export component AppWindow inherits Window {
     }
 
     PopupWindow {
-        width: 460px;
-        height: palette.preferred-height;
-        x: (root.width - 460px) / 2;
-        y: 90px;
         visible: root.palette_open && !root.confirm_open;
         palette := SearchPalette {
-            width: 460px;
             hits: root.search_hits;
             query <=> root.query;
             submit(id) => { root.command("open", id, ""); root.palette_open = false; }

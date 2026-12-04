@@ -1,6 +1,15 @@
-// SearchPalette:软搜索(navigator+历史合并的入口,§2)。
+// SearchPalette:全局搜索浮层(Ctrl+K;模块 + 操作 + 设置项合并入口)。
+//
+// 本轮补的三件事(机主 2026-12-04「友好、精致、人性化」):
+//   1. 空态不再是一片白:没输入时说明这里能搜什么,搜完没命中时把词回显给用户并给出口;
+//   2. 键盘:结果行可 Tab 达(焦点环可见)、Enter / Space 打开,Esc 关浮层
+//      (Esc 在 main.slint 的 rootkeys 里,标准件 LineEdit 会吃掉上下键,
+//       Slint 1.19 又没有 `override` 语法能拦截它 —— 已实测;所以走 Tab/Shift+Tab,
+//       并把这条捷径写在浮层脚注里,不让人猜);
+//   3. 开发话术清除:脚注只写真的接了的后端行为,不写「样例 / 桩 / 不接后端」。
 import { LineEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
+import { BtnTone, BaigongButton } from "button.slint";
 
 export struct SearchHit {
     id: string,
@@ -9,38 +18,199 @@ export struct SearchHit {
     kind: string,
 }
 
+// 一行命中:可聚焦、可点、可 Enter
+component HitRow inherits Rectangle {
+    in property <SearchHit> hit;
+    // 第一行 = 在输入框直接按 Enter 会打开的那条,必须看得出来(否则「Enter 打开第一条」
+    // 这句提示要用户自己数)
+    in property <bool> first: false;
+    callback opened(id: string);
+
+    height: Theme.control_h_md;
+    min-width: 0px;
+    accessible-role: button;
+    accessible-label: hit.name + (hit.desc != "" ? "," + hit.desc : "")
+        + (first ? ",Enter 首选" : "");
+
+    box := Rectangle {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        border-radius: Theme.radius;
+        background: ta.has-hover ? Theme.hover : (root.first ? Theme.teal_soft : transparent);
+        animate background { duration: 100ms; }
+        if root.first: lead := Rectangle {
+            // 左侧 2px 主色条:只给「Enter 会打开这条」那一行,不做整行染色
+            width: Theme.gap_xs / 2;
+            y: Theme.gap_sm;
+            height: parent.height - Theme.gap_sm * 2;
+            border-radius: Theme.gap_xs / 2;
+            background: Theme.teal;
+        }
+        ring := Rectangle {
+            visible: fs.has-focus;
+            x: -(Theme.gap_xs / 2); y: -(Theme.gap_xs / 2);
+            width: parent.width + Theme.gap_xs;
+            height: parent.height + Theme.gap_xs;
+            border-radius: Theme.radius + Theme.gap_xs / 2;
+            border-width: 2px;
+            border-color: Theme.teal.with-alpha(Theme.is-dark ? 0.65 : 0.8);
+        }
+        ta := TouchArea {
+            clicked => {
+                fs.focus();
+                root.opened(root.hit.id);
+            }
+        }
+        row := HorizontalLayout {
+            x: 0; y: 0;
+            width: parent.width;
+            height: parent.height;
+            padding-left: Theme.gap_sm;
+            padding-right: Theme.gap_sm;
+            spacing: Theme.gap_sm;
+            nlab := Text {
+                text: root.hit.name;
+                color: Theme.text_1;
+                font-size: Theme.font_md;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+                min-width: 0px;
+                overflow: elide;
+            }
+            dlab := Text {
+                text: root.hit.desc;
+                color: Theme.text_3;
+                font-size: Theme.font_sm;
+                vertical-alignment: center;
+                min-width: 0px;
+                overflow: elide;
+            }
+            if root.hit.kind != "": klab := Text {
+                text: root.hit.kind;
+                color: Theme.text_3;
+                font-size: Theme.font_xs;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+            }
+        }
+    }
+    // 零尺寸焦点域(fluent 标准件同构:widgets/fluent/button.slint:112-125)
+    fs := FocusScope {
+        x: 0; y: 0;
+        width: 0px;
+        height: 0px;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.opened(root.hit.id);
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+}
+
 export component SearchPalette inherits Rectangle {
     in property <[SearchHit]> hits;
     in-out property <string> query;
     callback submit(id: string);
     callback closed();
 
-    background: Theme.surface_1;
+    background: Theme.panel;
     border-radius: Theme.radius;
     border-width: 1px;
-    border-color: Theme.border;
+    border-color: Theme.border_strong;
 
     preferred-height: vl.preferred-height;
+
+    // 打开即聚焦输入框:浮层内的元素外部够不着(PopupWindow 隔离,实测
+    // "Cannot access ... inside of a PopupWindow from enclosing component"),
+    // 所以由持有者把开关传进来,在这里自己接。
+    in property <bool> open: false;
+    changed open => {
+        if (root.open) {
+            edit.focus();
+        }
+    }
 
     vl := VerticalLayout {
         spacing: Theme.gap_xs;
         padding: Theme.gap_sm;
         edit := LineEdit {
-            placeholder-text: "\u{641c}\u{7d22}\u{6a21}\u{5757} / \u{64cd}\u{4f5c}\u{2026}"; // 搜索模块 / 操作…
+            placeholder-text: "搜模块 / 操作 / 设置…";
             text <=> root.query;
-            accepted => { if (root.hits.length > 0) { root.submit(root.hits[0].id); } }
+            accessible-label: "全局搜索";
+            // 空输入时 Enter 没有意义,不提交(上一版会提交 0 条结果,像按了没反应)
+            accepted => {
+                if (root.hits.length > 0) {
+                    root.submit(root.hits[0].id);
+                }
+            }
         }
-        for h in root.hits: Rectangle {
-            height: 30px;
-            border-radius: Theme.radius;
-            background: Theme.surface;
-            ta := TouchArea { clicked => { root.submit(h.id); } }
-            HorizontalLayout {
-                padding-left: Theme.gap_sm;
-                padding-right: Theme.gap_sm;
+        // 键位脚注只在真有结果时出现:没命中还写「Enter 打开第一条」是骗人
+        if root.hits.length > 0: hint := Text {
+            vertical-stretch: 0;
+            text: "Enter 打开第一条 · Tab 逐条选 · Esc 关闭";
+            color: Theme.text_3;
+            font-size: Theme.font_xs;
+        }
+
+        if root.hits.length > 0: results := VerticalLayout {
+            vertical-stretch: 0;
+            spacing: Theme.gap_xs;
+            // 封顶 8 行:再高就顶到 440px 最小窗的上下边;多余的用一句话交代,
+            // 而不是让人以为搜到的就这些(Slint 里 `for x in n: if cond:` 不合法,
+            // 故按「显示条数」迭代再回查数组)
+            for hi in Math.min(root.hits.length, 8): HitRow {
+                hit: root.hits[hi];
+                first: hi == 0;
+                opened(id) => { root.submit(id); }
+            }
+            if root.hits.length > 8: more := Text {
+                vertical-stretch: 0;
+                text: "还有 " + (root.hits.length - 8) + " 条没显示,再打几个字缩小范围。";
+                color: Theme.text_3;
+                font-size: Theme.font_xs;
+            }
+        }
+
+        // ── 空态:说清「这里能搜什么」或「这个词没命中」──
+        if root.hits.length == 0: empty := VerticalLayout {
+            vertical-stretch: 0;
+            padding-left: Theme.gap_sm;
+            padding-right: Theme.gap_sm;
+            spacing: Theme.gap_xs;
+            et1 := Text {
+                text: root.query != "" ? "没找到和「" + root.query + "」相关的东西"
+                                       : "输入模块名、操作或设置项";
+                min-width: 0px;
+                color: root.query != "" ? Theme.text_1 : Theme.text_3;
+                font-size: Theme.font_md;
+                wrap: word-wrap;
+            }
+            et2 := Text {
+                text: root.query != "" ? "换个短一点的词,或者只打模块名的一部分。"
+                                       : "比如「截图」「frp」「深色」;也可以直接按 Esc 关掉。";
+                min-width: 0px;
+                color: Theme.text_3;
+                font-size: Theme.font_sm;
+                wrap: word-wrap;
+            }
+            if root.query != "": erow := HorizontalLayout {
+                alignment: start;
                 spacing: Theme.gap_sm;
-                Text { text: h.name; color: Theme.text_1; font-size: Theme.font_md; vertical-alignment: center; }
-                Text { text: h.desc; color: Theme.text_3; font-size: Theme.font_sm; vertical-alignment: center; }
+                BaigongButton {
+                    text: "清空重搜";
+                    tone: BtnTone.secondary;
+                    height: Theme.control_h_sm;
+                    clicked => { root.query = ""; }
+                }
+                BaigongButton {
+                    text: "关闭";
+                    tone: BtnTone.quiet;
+                    height: Theme.control_h_sm;
+                    clicked => { root.closed(); }
+                }
             }
         }
     }

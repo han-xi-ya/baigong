@@ -1,6 +1,18 @@
-// 托管模块页:页面状态取自 HostedState global(U1);差异由 HostedConsole props 表达,
+// 托管模块页:页面状态取自 HostedState global(U1);控制台版式在 components/hosted-console.slint,
 // 方言页(frpc/paseo/rustdesk 类)另建。
+//
+// 本文件只负责一件事:控制台之外补「整页没有内容可显示」的三态。
+// 判据只用拿得到的事实,不编:
+//   版本表 0 行 + 本地没装 + 状态 absent —— 这时工具栏的启动 / 停止 / 唤窗本来就全灰,
+//   遮一层不会挡住任何可用操作;只要本地装了东西或有非 absent 状态,就让位给控制台
+//   (它自带分通道错误与重试,两处都出话就是重复播报)。
+// 文案纪律(与 components/feedback.slint 文件头同源):
+//   标题说「发生了什么」,一行说「影响范围」,钮说「下一步做什么」;
+//   错误态必须给重试,且讲清重试只是再读一次、不会改机器上的东西;
+//   数值(大小 / 时间 / 进度)一律来自 releaseinfo.rs,UI 不加工、不换算。
+import { Theme } from "../theme.slint";
 import { HostedConsole } from "../components/hosted-console.slint";
+import { LoadingState, ErrorState, EmptyState } from "../components/feedback.slint";
 import { HostedState } from "../state.slint";
 
 export component HostedView inherits Rectangle {
@@ -14,6 +26,21 @@ export component HostedView inherits Rectangle {
     callback activate();
     callback refresh();
     callback copy-line(line: string);
+    // 逐版本 Release 页 / 仓库链接 / spec 自定义动作:UI 侧只发语义事件,
+    // 由 main.slint 折叠成 command("open-url" | "action")。pump.rs 目前对未识别
+    // 命令走 tracing::warn 空转(pump.rs:395),所以这三颗钮现在点了没反应 ——
+    // 但出口已经接通,装配根加一条 match 分支就亮(已同步 ReleaseDataWiring)。
+    callback open-url(url: string);
+    callback run-action(id: string);
+
+    // 三态判定(见文件头判据)
+    property <bool> no-data: HostedState.versions.length == 0
+        && HostedState.installed == "" && HostedState.status == "absent";
+    property <bool> loading: root.no-data && HostedState.busy;
+    property <bool> remote-bad: HostedState.remote_error != "";
+    property <bool> local-bad: HostedState.installed_error != "";
+    property <bool> errored: root.no-data && !HostedState.busy && (root.remote-bad || root.local-bad);
+    property <bool> blank: root.no-data && !HostedState.busy && !root.errored;
 
     console := HostedConsole {
         // 非布局子元素:显式铺满父(坑 #2)
@@ -30,6 +57,17 @@ export component HostedView inherits Rectangle {
         operation_message: HostedState.operation_message;
         operation_failed: HostedState.operation_failed;
         log_lines: HostedState.log_lines;
+        // ── §2.2 追加字段转发(装配根已下发,这里不接就等于白扔)──
+        status_tone: HostedState.status_tone;
+        pid_text: HostedState.pid_text;
+        uptime_text: HostedState.uptime_text;
+        installed_error: HostedState.installed_error;
+        remote_error: HostedState.remote_error;
+        config_dir: HostedState.config_dir;
+        repo_url: HostedState.repo_url;
+        has_main_window: HostedState.has_main_window;
+        has_stdout_log: HostedState.has_stdout_log;
+        actions: HostedState.actions;
         install(v) => { root.install(v); }
         uninstall(v) => { root.uninstall(v); }
         start() => { root.start(); }
@@ -37,5 +75,64 @@ export component HostedView inherits Rectangle {
         activate() => { root.activate(); }
         refresh() => { root.refresh(); }
         copy-line(l) => { root.copy-line(l); }
+        // 分通道重试:Rust 侧目前没有 retry / open-url / run-action 三个命令出口
+        // (pump.rs 只认 refresh 等旧命令)。retry 折叠成 refresh —— 语义就是
+        // 「把两条通道再读一遍」,今天就能用,不是假按钮;open-url / run-action
+        // 原样往外发(见上面的 callback 声明)。
+        // TODO(ReleaseDataWiring): command 面需要 "open-url"(交 shell 打开 Release 页 /
+        //   仓库)与 "action"(spec 自定义动作,如 AirSnip「截图」);
+        //   "retry" 若要分通道(local / remote)再加,当前 refresh 已覆盖。
+        retry(channel) => { root.refresh(); }
+        open-url(url) => { root.open-url(url); }
+        run-action(id) => { root.run-action(id); }
+    }
+
+    // ── 整页三态遮罩(只在「没有任何可用操作」时出现)──
+    if root.no-data: veil := Rectangle {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: Theme.surface;
+        // 不拦指针:这个状态下被盖住的工具钮只剩灰的(未装 → 启动 / 停止 / 唤窗
+        // 全不使),唯一还有效的是「刷新」,它和这里的「再取一次」同义。
+        // 拦了鼠标反而让 Tab 与鼠标行为不一致(键盘照样能走到被盖的钮)。
+
+        if root.loading: LoadingState {
+            x: 0; y: 0;
+            width: parent.width;
+            height: parent.height;
+            glyph: "download";
+            title: "正在取 " + root.module_name + " 的版本列表";
+            body: "这一步只要联网读一次发布页,不会动这台机器上的东西。";
+            progress: HostedState.busy && HostedState.progress > 0.0 ? HostedState.progress : -1;
+            // 进度文字只在「有确定进度」时出现:拉清单这一步标题已经写了「正在取…
+            // 的版本列表」,再把 progress_desc 复读一遍就是两句一样的话占两行
+            progress-text: HostedState.progress > 0.0 ? HostedState.progress_desc : "";
+        }
+        if root.errored: ErrorState {
+            x: 0; y: 0;
+            width: parent.width;
+            height: parent.height;
+            glyph: "alert";
+            title: root.remote-bad ? "没拿到 " + root.module_name + " 的版本列表"
+                                   : "读不出这台机器装了什么";
+            body: root.remote-bad
+                ? "远端这次没连上。已装好的模块照常能跑,这里只是看不到新版本。"
+                : "本地账本没读出来,所以现在连「装过哪个版本」都不确定;远端清单不受影响。";
+            detail: root.remote-bad ? HostedState.remote_error : HostedState.installed_error;
+            retry-text: "再取一次";
+            retry() => { root.refresh(); }
+        }
+        if root.blank: EmptyState {
+            x: 0; y: 0;
+            width: parent.width;
+            height: parent.height;
+            glyph: "inbox";
+            title: root.module_name + " 还没有可安装的版本";
+            body: "远端返回了空清单:要么这个模块没发过版本,要么它换了发布方式。";
+            primary-text: "再取一次";
+            hint: "也可以回工作台按「检查更新」,一次把所有模块的远端清单都扫一遍。";
+            primary() => { root.refresh(); }
+        }
     }
 }

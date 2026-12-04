@@ -1,0 +1,194 @@
+// specimens/controls.slint —— 控件体系渲染对照图(层级四档 × 交互四态 × 图标/无图标 × 高度三档)。
+// 出图(仓库根):
+//   slint-viewer.exe ui/ui_lib/slint/specimens/controls.slint --component ControlsLight --backend winit-software --screenshot target/controls-light.png --size 860x680
+//   slint-viewer.exe ui/ui_lib/slint/specimens/controls.slint --component ControlsDark  --backend winit-software --screenshot target/controls-dark.png  --size 860x680
+// 状态格靠 sim-hover/sim-pressed/keyboard-focused 钩子摆拍(命令行渲染无法悬停)。
+// 布局纪律:显式坐标,不进嵌套布局(坑 #2)。
+import { Theme } from "../theme.slint";
+import { BaigongButton, BtnTone, BtnGlyph } from "../components/button.slint";
+
+// 一格:上标题 + 一颗钮(内容自适应宽,左对齐)
+component Cell inherits Rectangle {
+    in property <string> caption;
+    in property <string> text;
+    in property <BtnTone> tone: BtnTone.secondary;
+    in property <BtnGlyph> glyph: BtnGlyph.none;
+    in property <bool> sh: false;
+    in property <bool> sp: false;
+    in property <bool> skf: false;
+    in property <bool> sen: true;
+    in property <length> h: Theme.btn_h;
+
+    width: 128px;
+    height: cap.preferred-height + 6px + root.h;
+    cap := Text {
+        x: 0; y: 0;
+        text: root.caption;
+        color: Theme.text_3;
+        font-size: Theme.font_xs;
+    }
+    btn := BaigongButton {
+        x: 0; y: cap.y + cap.preferred-height + 6px;
+        height: root.h;
+        text: root.text;
+        tone: root.tone;
+        glyph: root.glyph;
+        sim-hover: root.sh;
+        sim-pressed: root.sp;
+        keyboard-focused: root.skf;
+        enabled-state: root.sen;
+    }
+}
+
+component SecTitle inherits Text {
+    in property <string> t;
+    text: root.t;
+    color: Theme.text_2;
+    font-size: Theme.font_sm;
+    font-weight: 600;
+}
+
+component Body inherits Rectangle {
+    in-out property <bool> dark;
+    dark <=> Theme.is-dark;
+    width: 860px;
+    height: 680px;
+
+    // ── 1. 层级四档静置对照(主次一眼可辨) ──
+    s1 := SecTitle { t: "① 层级四档 · 静置 —— primary 一屏一颗(实心+反白),secondary 透明细边,quiet 无边无底,danger 默认不红"; x: Theme.gap_lg; y: Theme.gap_md; }
+    r1 := Rectangle { x: Theme.gap_lg; y: 34px; width: parent.width - Theme.gap_lg * 2; height: 58px;
+        c1 := Cell { x: 0; text: "启动"; tone: BtnTone.primary; glyph: BtnGlyph.play; h: Theme.btn_h_cta; caption: "primary · cta 34"; }
+        c2 := Cell { x: 150px; text: "刷新"; glyph: BtnGlyph.refresh; caption: "secondary · 30"; }
+        c3 := Cell { x: 300px; text: "卸载"; tone: BtnTone.quiet; h: Theme.btn_h_row; caption: "quiet · row 24"; }
+        c4 := Cell { x: 450px; text: "卸载"; glyph: BtnGlyph.trash; h: Theme.btn_h_row; caption: "danger · row 静置=中性"; }
+    }
+
+    // ── 2. 四档 × 四态+禁用 ──
+    s2 := SecTitle { t: "② 交互态 —— hover 底色上浮 / pressed 再深+1px 下沉 / 键盘焦点环 / 禁用灰化(每态至少 1px 边框差或 ≥2% 底色差)"; x: Theme.gap_lg; y: 104px; }
+    r2 := Rectangle { x: Theme.gap_lg; y: 126px; width: parent.width - Theme.gap_lg * 2; height: 210px;
+        // 列头
+        ch0 := Text { x: 108px; y: 0; text: "默认"; color: Theme.text_3; font-size: Theme.font_xs; }
+        ch1 := Text { x: 250px; y: 0; text: "hover"; color: Theme.text_3; font-size: Theme.font_xs; }
+        ch2 := Text { x: 392px; y: 0; text: "按下"; color: Theme.text_3; font-size: Theme.font_xs; }
+        ch3 := Text { x: 534px; y: 0; text: "键盘聚焦"; color: Theme.text_3; font-size: Theme.font_xs; }
+        ch4 := Text { x: 676px; y: 0; text: "禁用"; color: Theme.text_3; font-size: Theme.font_xs; }
+        rl0 := Text { x: 0; y: 34px; text: "primary"; color: Theme.text_3; font-size: Theme.font_xs; vertical-alignment: center; height: Theme.btn_h; }
+        rl1 := Text { x: 0; y: 76px; text: "secondary"; color: Theme.text_3; font-size: Theme.font_xs; vertical-alignment: center; height: Theme.btn_h; }
+        rl2 := Text { x: 0; y: 118px; text: "quiet"; color: Theme.text_3; font-size: Theme.font_xs; vertical-alignment: center; height: Theme.btn_h; }
+        rl3 := Text { x: 0; y: 160px; text: "danger"; color: Theme.text_3; font-size: Theme.font_xs; vertical-alignment: center; height: Theme.btn_h; }
+
+        p1 := Cell { x: 104px; y: 18px; caption: ""; text: "启动"; glyph: BtnGlyph.play; tone: BtnTone.primary; }
+        p2 := Cell { x: 246px; y: 18px; caption: ""; text: "启动"; glyph: BtnGlyph.play; tone: BtnTone.primary; sh: true; }
+        p3 := Cell { x: 388px; y: 18px; caption: ""; text: "启动"; glyph: BtnGlyph.play; tone: BtnTone.primary; sp: true; }
+        p4 := Cell { x: 530px; y: 18px; caption: ""; text: "启动"; glyph: BtnGlyph.play; tone: BtnTone.primary; skf: true; }
+        p5 := Cell { x: 672px; y: 18px; caption: ""; text: "启动"; glyph: BtnGlyph.play; tone: BtnTone.primary; sen: false; }
+
+        q1 := Cell { x: 104px; y: 60px; caption: ""; text: "刷新"; glyph: BtnGlyph.refresh; }
+        q2 := Cell { x: 246px; y: 60px; caption: ""; text: "刷新"; glyph: BtnGlyph.refresh; sh: true; }
+        q3 := Cell { x: 388px; y: 60px; caption: ""; text: "刷新"; glyph: BtnGlyph.refresh; sp: true; }
+        q4 := Cell { x: 530px; y: 60px; caption: ""; text: "刷新"; glyph: BtnGlyph.refresh; skf: true; }
+        q5 := Cell { x: 672px; y: 60px; caption: ""; text: "刷新"; glyph: BtnGlyph.refresh; sen: false; }
+
+        u1 := Cell { x: 104px; y: 102px; caption: ""; text: "打开目录"; tone: BtnTone.quiet; }
+        u2 := Cell { x: 246px; y: 102px; caption: ""; text: "打开目录"; tone: BtnTone.quiet; sh: true; }
+        u3 := Cell { x: 388px; y: 102px; caption: ""; text: "打开目录"; tone: BtnTone.quiet; sp: true; }
+        u4 := Cell { x: 530px; y: 102px; caption: ""; text: "打开目录"; tone: BtnTone.quiet; skf: true; }
+        u5 := Cell { x: 672px; y: 102px; caption: ""; text: "打开目录"; tone: BtnTone.quiet; sen: false; }
+
+        d1 := Cell { x: 104px; y: 144px; caption: ""; text: "卸载"; glyph: BtnGlyph.trash; tone: BtnTone.danger; }
+        d2 := Cell { x: 246px; y: 144px; caption: ""; text: "卸载"; glyph: BtnGlyph.trash; tone: BtnTone.danger; sh: true; }
+        d3 := Cell { x: 388px; y: 144px; caption: ""; text: "卸载"; glyph: BtnGlyph.trash; tone: BtnTone.danger; sp: true; }
+        d4 := Cell { x: 530px; y: 144px; caption: ""; text: "卸载"; glyph: BtnGlyph.trash; tone: BtnTone.danger; skf: true; }
+        d5 := Cell { x: 672px; y: 144px; caption: ""; text: "卸载"; glyph: BtnGlyph.trash; tone: BtnTone.danger; sen: false; }
+    }
+
+    // ── 3. 图标库(16 网格矢量 path,1.5px 描边圆头不填色) ──
+    s3 := SecTitle { t: "③ 图标库 —— 纯图标钮自动收成方形(宽=高);文字钮图标文间距固定 7px"; x: Theme.gap_lg; y: 348px; }
+    iconrow := Rectangle { x: Theme.gap_lg; y: 370px; width: 620px; height: 56px;
+        g0 := Cell { x: 0; caption: "刷新"; glyph: BtnGlyph.refresh; text: ""; }
+        g1 := Cell { x: 76px; caption: "播放"; glyph: BtnGlyph.play; text: ""; }
+        g2 := Cell { x: 152px; caption: "停止"; glyph: BtnGlyph.stop; text: ""; }
+        g3 := Cell { x: 228px; caption: "唤窗"; glyph: BtnGlyph.window; text: ""; }
+        g4 := Cell { x: 304px; caption: "安装"; glyph: BtnGlyph.download; text: ""; }
+        g5 := Cell { x: 380px; caption: "卸载"; glyph: BtnGlyph.trash; text: ""; }
+        g6 := Cell { x: 456px; caption: "设置"; glyph: BtnGlyph.settings; text: ""; }
+        g7 := Cell { x: 532px; caption: "搜索"; glyph: BtnGlyph.search; text: ""; }
+    }
+    // Cell 的 btn-min-w 走钮默认 64 会撑宽方形钮 —— 方形钮单独排一组验证
+    sqrow := Rectangle { x: Theme.gap_lg; y: 432px; width: 620px; height: 40px;
+        sq0 := BaigongButton { x: 0; glyph: BtnGlyph.refresh; text: ""; }
+        sq1 := BaigongButton { x: 40px; glyph: BtnGlyph.play; text: ""; tone: BtnTone.primary; }
+        sq2 := BaigongButton { x: 80px; glyph: BtnGlyph.stop; text: ""; }
+        sq3 := BaigongButton { x: 120px; glyph: BtnGlyph.window; text: ""; }
+        sq4 := BaigongButton { x: 160px; glyph: BtnGlyph.download; text: ""; tone: BtnTone.quiet; }
+        sq5 := BaigongButton { x: 200px; glyph: BtnGlyph.trash; text: ""; tone: BtnTone.danger; }
+        sq6 := BaigongButton { x: 240px; glyph: BtnGlyph.settings; text: ""; }
+        sq7 := BaigongButton { x: 280px; glyph: BtnGlyph.search; text: ""; enabled-state: false; }
+    }
+
+    // ── 4. 高度三档 + 图文组合 + 内联内容 ──
+    s4 := SecTitle { t: "④ 高度三档(34/30/24)+ 图文组合 + @children 内联内容"; x: Theme.gap_lg; y: 486px; }
+    hrow := Rectangle { x: Theme.gap_lg; y: 508px; width: 700px; height: 46px;
+        h1a := BaigongButton { x: 0; text: "启动"; tone: BtnTone.primary; glyph: BtnGlyph.play; height: Theme.btn_h_cta; }
+        h1b := BaigongButton { x: 110px; text: "检查更新"; glyph: BtnGlyph.refresh; }
+        h1c := BaigongButton { x: 236px; text: "卸载"; glyph: BtnGlyph.trash; tone: BtnTone.danger; height: Theme.btn_h_row; }
+        h1d := BaigongButton { x: 330px; text: "安装"; glyph: BtnGlyph.download; height: Theme.btn_h_row; tone: BtnTone.quiet; }
+        // @children:钮内内联徽标(如带版本号的安装钮)
+        h1e := BaigongButton { x: 430px; tone: BtnTone.secondary;
+            Text { text: "安装"; horizontal-stretch: 0; color: Theme.text_1; font-size: Theme.font_md; vertical-alignment: center; }
+            chip := Rectangle {
+                horizontal-stretch: 0;
+                min-width: 34px; max-width: 34px;
+                min-height: 16px; max-height: 16px;
+                border-radius: Theme.radius_pill;
+                background: Theme.teal_soft;
+                chiplab := Text {
+                    x: 0; y: 0; width: parent.width; height: parent.height;
+                    text: "1.1.1";
+                    color: Theme.teal;
+                    font-size: Theme.font_micro;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    // ── 5. 工具栏组:一屏一颗 primary 的层级示范(spacing 8) ──
+    s5 := SecTitle { t: "⑤ 工具栏组(spacing=gap_sm 8)—— 主操作唯一实心,其余退到边框档"; x: Theme.gap_lg; y: 562px; }
+    bar := HorizontalLayout {
+        x: Theme.gap_lg; y: 584px; width: 560px; height: Theme.btn_h;
+        spacing: Theme.gap_sm;
+        b1 := BaigongButton { text: "刷新"; glyph: BtnGlyph.refresh; horizontal-stretch: 0; }
+        b2 := BaigongButton { text: "启动"; glyph: BtnGlyph.play; tone: BtnTone.primary; horizontal-stretch: 0; }
+        b3 := BaigongButton { text: "唤窗"; glyph: BtnGlyph.window; horizontal-stretch: 0; }
+        b4 := BaigongButton { text: "停止"; glyph: BtnGlyph.stop; horizontal-stretch: 0; }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    note := Text {
+        x: Theme.gap_lg; y: 626px;
+        text: "破坏性动作:静置中性 → hover 转红 → 弹 ConfirmDialog 二段确认后才执行(调用方纪律)。";
+        color: Theme.text_3;
+        font-size: Theme.font_xs;
+    }
+}
+
+export component ControlsLight inherits Window {
+    title: "控件对照 · 浅";
+    preferred-width: 860px;
+    preferred-height: 680px;
+    // 截图判据用:slint-viewer 无 min-* 时 take_snapshot 偶发「invalid size」(2026-12-04 实测)
+    min-width: 860px;
+    min-height: 680px;
+    background: Theme.surface;
+    body := Body { dark: false; x: 0; y: 0; width: parent.width; height: parent.height; }
+}
+
+export component ControlsDark inherits Window {
+    title: "控件对照 · 深";
+    preferred-width: 860px;
+    preferred-height: 680px;
+    min-width: 860px;
+    min-height: 680px;
+    background: Theme.surface;
+    body := Body { dark: true; x: 0; y: 0; width: parent.width; height: parent.height; }
+}

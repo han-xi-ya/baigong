@@ -1,0 +1,133 @@
+// specimens/buttons.slint —— BaigongButton 渲染自检(三档 × 五态 × 浅/深 + 高度三档/图标位)。
+// 出图(仓库根):
+//   slint-viewer.exe ui/ui_lib/slint/specimens/buttons.slint --component BtnLight --screenshot target/btn-light.png --size 760x430
+//   slint-viewer.exe ui/ui_lib/slint/specimens/buttons.slint --component BtnDark  --screenshot target/btn-dark.png  --size 760x430
+// 状态格靠组件的 sim-hover/sim-pressed/keyboard-focused 钩子摆拍(命令行渲染无法悬停)。
+import { Theme } from "../theme.slint";
+import { BaigongButton, BtnTone } from "../components/button.slint";
+
+// 一格:列标题 + 一颗钮(钮宽=内容自适应,居中摆放;显式坐标,不进嵌套布局——坑 #2)
+component DemoCell inherits Rectangle {
+    in property <string> caption;
+    in property <string> text;
+    in property <BtnTone> tone: BtnTone.secondary;
+    in property <bool> sh: false;
+    in property <bool> sp: false;
+    in property <bool> skf: false;
+    in property <bool> sen: true;
+    in property <length> h: Theme.control_h_lg;
+    in property <string> icon: "";
+    in property <length> bw: 132px;
+
+    width: bw;
+    height: cap.preferred-height + 6px + h;
+    cap := Text {
+        x: 0; y: 0; width: parent.bw;
+        text: root.caption;
+        color: Theme.text_3;
+        font-size: Theme.font_xs;
+        horizontal-alignment: center;
+    }
+    btn := BaigongButton {
+        x: Math.max(0px, (parent.bw - self.width) / 2);
+        y: cap.y + cap.preferred-height + 6px;
+        height: root.h;
+        text: root.text;
+        icon: root.icon;
+        tone: root.tone;
+        sim-hover: root.sh;
+        sim-pressed: root.sp;
+        keyboard-focused: root.skf;
+        enabled-state: root.sen;
+    }
+}
+
+component SpecBody inherits Rectangle {
+    in-out property <bool> dark;
+    dark <=> Theme.is-dark;
+
+    width: 760px;
+    height: 430px;
+
+    title := Text {
+        x: Theme.gap_lg; y: Theme.gap_md;
+        text: "BaigongButton 旧 API 兼容自检(正典对照图 = specimens/controls.slint;" + (root.dark ? "深色档)" : "浅色档)");
+        color: Theme.text_2;
+        font-size: Theme.font_sm;
+    }
+
+    // 三档 × 五态
+    rowA := Rectangle { x: Theme.gap_lg; y: 40px; width: parent.width - Theme.gap_lg * 2; height: 58px;
+        a1 := DemoCell { x: 0; caption: "默认"; text: "安装"; tone: BtnTone.primary; }
+        a2 := DemoCell { x: 128px; caption: "hover"; text: "安装"; tone: BtnTone.primary; sh: true; }
+        a3 := DemoCell { x: 256px; caption: "按下"; text: "安装"; tone: BtnTone.primary; sp: true; }
+        a4 := DemoCell { x: 384px; caption: "聚焦(键盘)"; text: "安装"; tone: BtnTone.primary; skf: true; }
+        a5 := DemoCell { x: 512px; caption: "禁用"; text: "安装"; tone: BtnTone.primary; sen: false; }
+    }
+    rowB := Rectangle { x: Theme.gap_lg; y: 104px; width: parent.width - Theme.gap_lg * 2; height: 58px;
+        b1 := DemoCell { x: 0; caption: "默认"; text: "刷新"; }
+        b2 := DemoCell { x: 128px; caption: "hover"; text: "刷新"; sh: true; }
+        b3 := DemoCell { x: 256px; caption: "按下"; text: "刷新"; sp: true; }
+        b4 := DemoCell { x: 384px; caption: "聚焦(键盘)"; text: "刷新"; skf: true; }
+        b5 := DemoCell { x: 512px; caption: "禁用"; text: "刷新"; sen: false; }
+    }
+    rowC := Rectangle { x: Theme.gap_lg; y: 168px; width: parent.width - Theme.gap_lg * 2; height: 58px;
+        e1 := DemoCell { x: 0; caption: "默认"; text: "卸载"; tone: BtnTone.danger; }
+        e2 := DemoCell { x: 128px; caption: "hover"; text: "卸载"; tone: BtnTone.danger; sh: true; }
+        e3 := DemoCell { x: 256px; caption: "按下"; text: "卸载"; tone: BtnTone.danger; sp: true; }
+        e4 := DemoCell { x: 384px; caption: "聚焦(键盘)"; text: "卸载"; tone: BtnTone.danger; skf: true; }
+        e5 := DemoCell { x: 512px; caption: "禁用"; text: "卸载"; tone: BtnTone.danger; sen: false; }
+    }
+
+    // 高度三档(36/30/24 → 字号 13/12/11、padding 14/12/8、圆角 8/8/6)+ 图标位 7px
+    lbl := Text {
+        x: Theme.gap_lg; y: 236px;
+        text: "高度三档 36/30/24(hanxi .btn/.btn-small/.btn-micro)+ 图标钮";
+        color: Theme.text_3;
+        font-size: Theme.font_xs;
+    }
+    rowD := Rectangle { x: Theme.gap_lg; y: 256px; width: parent.width - Theme.gap_lg * 2; height: 58px;
+        d1 := DemoCell { x: 0; caption: "lg 36px"; text: "启动"; tone: BtnTone.primary; }
+        d2 := DemoCell { x: 128px; caption: "md 30px"; text: "启动"; tone: BtnTone.primary; h: Theme.control_h_md; }
+        d3 := DemoCell { x: 256px; caption: "sm 24px"; text: "启动"; tone: BtnTone.primary; h: Theme.control_h_sm; }
+        d4 := DemoCell { x: 384px; caption: "图标+文"; text: "检查更新"; icon: "⟳"; }
+        d5 := DemoCell { x: 512px; caption: "窄行钮(调用方 56px)"; text: "卸载"; tone: BtnTone.danger; h: Theme.control_h_sm; bw: 150px; }
+    }
+
+    // 按钮组间距 8px(hanxi .control-btns gap:8px,components.css:280)
+    lbl2 := Text {
+        x: Theme.gap_lg; y: 322px;
+        text: "操作条(spacing 8px = --gap-sm,同 .control-btns)";
+        color: Theme.text_3;
+        font-size: Theme.font_xs;
+    }
+    bar := HorizontalLayout {
+        x: Theme.gap_lg; y: 342px; width: parent.width - Theme.gap_lg * 2; height: 36px;
+        spacing: Theme.gap_sm;
+        t1 := BaigongButton { text: "刷新"; horizontal-stretch: 0; }
+        t2 := BaigongButton { text: "启动"; tone: BtnTone.primary; horizontal-stretch: 0; }
+        t3 := BaigongButton { text: "唤窗"; horizontal-stretch: 0; }
+        t4 := BaigongButton { text: "停止"; horizontal-stretch: 0; }
+        t5 := BaigongButton { text: "卸载"; tone: BtnTone.danger; horizontal-stretch: 0; }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+export component BtnLight inherits Window {
+    preferred-width: 760px;
+    preferred-height: 430px;
+    // slint-viewer 截图判据用:无 min-* 时 take_snapshot 偶发「invalid size」(2026-12-04 实测)
+    min-width: 640px;
+    min-height: 400px;
+    background: Theme.surface;
+    body := SpecBody { dark: false; x: 0; y: 0; width: parent.width; height: parent.height; }
+}
+
+export component BtnDark inherits Window {
+    preferred-width: 760px;
+    preferred-height: 430px;
+    min-width: 640px;
+    min-height: 400px;
+    background: Theme.surface;
+    body := SpecBody { dark: true; x: 0; y: 0; width: parent.width; height: parent.height; }
+}

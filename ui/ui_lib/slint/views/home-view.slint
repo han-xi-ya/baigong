@@ -1,8 +1,21 @@
-// 首页:搜索框 + 模块列表(宫格→列表,波 1 裁决)+ 更新红点。
+// 首页:搜索 + 模块列表 + 三态(空 / 加载 / 错误)真实表达。
+//
+// ── 文案纪律(机主 2026-12-04「友好、精致、人性化」;hanxi 未成文,百工新增)──
+//   · 动词开头:「检查更新」不是「更新检查」;
+//   · 同一动作全站同名:拉远端一律「刷新 / 检查更新」,装版本一律「安装」;
+//   · 空态必须说「为什么空 + 下一步做什么」,禁「暂无数据」四字甩锅;
+//   · 页面上不出现开发话术(预览样例 / TODO / 桩 / 不接后端);
+//   · 时间、大小一律由 Rust 侧 releaseinfo.rs 格式化(明确单位或相对表达),UI 不加工。
+//
+// ── 节奏 ──
+// 页边距 gap_lg、区块间距 gap_md、行内间距 gap_sm,全部取自 Theme 阶梯(无魔法数)。
+// 页标题一律 font_xl + 700,与托管页 / 设置页同档(三页标题不同档是上一版的毛病)。
 import { LineEdit, ListView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { ModuleCard, ModuleCardRow } from "../components/module-card.slint";
-import { BaigongButton, BtnTone } from "../components/button.slint";
+import { BtnTone, BtnGlyph, BaigongButton } from "../components/button.slint";
+import { EmptyState, NoteBar } from "../components/feedback.slint";
+import { SettingsState } from "../state.slint";
 
 export component HomeView inherits Rectangle {
     min-width: 0px;
@@ -11,6 +24,17 @@ export component HomeView inherits Rectangle {
     callback open-module(id: string);
     callback search(query: string);
     callback check-updates();
+    // 空清单时的第二条出路(设置页里有主题与数据目录);main.slint 折叠为 command("settings")
+    callback open-settings();
+
+    // 三态判定只用拿得到的事实:有没有行、搜索框里有没有字。
+    // 加载态不在这里 —— 目录是启动时一次性下发,Rust 侧没有「正在读清单」的信号。
+    // TODO(ReleaseTableView): 需要 HomeState(或 HostedState 同级 global)的
+    //   loading: bool —— pump 只在拿到目录后一次性 set_cards,启动首帧到这里是空数组,
+    //   现在会闪一下「清单还没到」。字段一到,把下面两个 EmptyState 换成
+    //   `if root.loading: LoadingState{...}` 即可(呈现口已在 feedback.slint 备好)。
+    property <bool> no-hits: root.cards.length == 0;
+    property <bool> filtered: root.query != "";
 
     // Rectangle 根的直接子布局不自动铺满(实测):显式绑 parent
     hv := VerticalLayout {
@@ -19,27 +43,97 @@ export component HomeView inherits Rectangle {
         height: parent.height;
         spacing: Theme.gap_md;
         padding: Theme.gap_lg;
-        LineEdit {
-            placeholder-text: "\u{641c}\u{7d22}\u{6a21}\u{5757}\u{3001}\u{64cd}\u{4f5c}\u{3001}\u{8bbe}\u{7f6e}\u{2026}"; // 搜索模块、操作、设置…
-            text <=> root.query;
-            accepted => { root.search(root.query); }
-        }
-        HorizontalLayout {
+
+        // ── 页头:标题 + 清单规模 + 手动查更(启动一轮 + 手动,无常驻轮询)──
+        header := HorizontalLayout {
+            vertical-stretch: 0;
             spacing: Theme.gap_sm;
-            Text { text: "\u{5de5}\u{4f5c}\u{53f0}"; color: Theme.text_2; font-size: Theme.font_lg; font-weight: 700; } // 工作台
+            title := Text {
+                text: "工作台";
+                color: Theme.text_1;
+                font-size: Theme.font_xl;
+                font-weight: 700;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+            }
+            if root.cards.length > 0: count := Rectangle {
+                horizontal-stretch: 0;
+                vertical-stretch: 0;
+                // 胶囊内衬 = 最小档的一半(2px),不引新数值
+                height: clab.preferred-height + Theme.gap_xs / 2 * 2;
+                width: clab.preferred-width + Theme.gap_xs / 2 * 2;
+                border-radius: Theme.radius_pill;
+                // 页底 #f3f7f8 上「软底」两档都几乎看不见 → 用白底 + 1px 边才读得出是一枚计数
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: Theme.border;
+                clab := Text {
+                    x: Theme.gap_xs / 2;
+                    vertical-alignment: center;
+                    text: root.cards.length + " 个模块";
+                    color: Theme.text_2;
+                    font-size: Theme.font_xs;
+                }
+            }
             Rectangle { horizontal-stretch: 1; }
-            // hanxi 首页页头同款:手动查更入口(启动一轮 + 手动,无常驻轮询)
             BaigongButton {
                 text: "检查更新";
                 tone: BtnTone.secondary;
+                glyph: BtnGlyph.refresh;
                 clicked => { root.check-updates(); }
             }
         }
-        ListView {
+
+        // ── 搜索:输入即搜,Enter 提交一次完整检索 ──
+        edit := LineEdit {
+            placeholder-text: "搜模块、操作、设置…";
+            text <=> root.query;
+            accessible-label: "搜索模块";
+            accepted => { root.search(root.query); }
+        }
+        if !root.filtered: khint := Text {
+            vertical-stretch: 0;
+            text: "Ctrl+K 打开全局搜索,连操作和设置一起搜;这里输入后按 Enter 搜模块。";
+            color: Theme.text_3;
+            font-size: Theme.font_xs;
+            wrap: word-wrap;
+        }
+
+        // ── 全局回执:检查更新这类动作的进度 / 结果都走 SettingsState 这条通道 ──
+        // (pump.rs:345-348 置 busy + 「正在检查更新…」,收尾时 settings_message 落
+        //  一句结果;这一屏不发 theme / open-data-dir,所以只可能是查更的回执)
+        if SettingsState.busy || SettingsState.message != "": NoteBar {
+            tone: SettingsState.busy ? 2 : (SettingsState.message_failed ? 1 : 3);
+            glyph: SettingsState.busy ? "refresh" : (SettingsState.message_failed ? "alert" : "check");
+            text: SettingsState.message;
+        }
+
+        // ── 列表 / 空态 ──
+        if !root.no-hits: ListView {
             for c in root.cards: ModuleCardRow {
                 card: c;
                 opened(id) => { root.open-module(id); }
             }
+        }
+        if root.no-hits && root.filtered: EmptyState {
+            glyph: "search";
+            title: "没找到和「" + root.query + "」匹配的模块";
+            body: "换个词试试:模块名、类别,或者它能干什么,比如「截图」。";
+            primary-text: "清空搜索";
+            hint: "Ctrl+K 可以连操作和设置一起搜。";
+            vertical-stretch: 1;
+            primary() => { root.query = ""; }
+        }
+        if root.no-hits && !root.filtered: EmptyState {
+            glyph: "inbox";
+            title: "模块清单还没到";
+            body: "百工启动时读一次清单。这里一直空着,点「检查更新」会立刻再走一遍。";
+            primary-text: "检查更新";
+            secondary-text: "打开设置";
+            vertical-stretch: 1;
+            primary() => { root.check-updates(); }
+            // 空清单时「打开设置」是唯一另一个真出口:主题 / 数据目录都在那儿
+            secondary() => { root.open-settings(); }
         }
     }
 }

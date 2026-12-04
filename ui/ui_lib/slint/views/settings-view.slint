@@ -1,8 +1,65 @@
 // 设置页:深浅色三档 + 打开数据目录。状态取自 SettingsState global(U1);
 // 本页只发语义命令(theme / open-data-dir / back),落盘与生效全在 Rust 侧。
+//
+// 三态在这一页的样子(机主 2026-12-04「友好、精致、人性化」):
+//   · 进行中 —— SettingsState.busy(pump.rs:336/345 真的置位)→ 控件全灰 + 一条蓝色提示条,
+//     不让人对着没反应的按钮连点;
+//   · 成功 —— message 且未失败 → 绿底提示条(「主题已保存,重启后仍然有效」这类);
+//   · 失败 —— message_failed → 红底提示条,原文照抄,并说清「上面那排再点一次就是重试」。
+//   本页没有空态:两档设置永远都在,不存在「没数据」。
+//
+// 文案纪律(与 components/feedback.slint 文件头同源):
+//   动词开头 + 说清对象(「打开数据目录」不是「打开」);
+//   破坏性操作说清后果 —— 本页无破坏性操作,卸载在版本表里,那里有二段确认;
+//   同一动作全站同名:主题三档词与 Rust ThemeMode 一致(浅色 / 深色 / 跟随系统)。
+//
+// 节奏:页边距 gap_lg,分组之间 gap_lg,组内标题与控件 gap_sm,控件之间 gap_sm —— 全走阶梯。
 import { Theme } from "../theme.slint";
-import { BaigongButton, BtnTone } from "../components/button.slint";
+import { BtnTone, BaigongButton } from "../components/button.slint";
+import { NoteBar } from "../components/feedback.slint";
 import { SettingsState, ThemeChoice } from "../state.slint";
+
+// 一组设置 = 一张板(与首页模块行同一形制:panel 底 + 8 半径 + 1px 边)
+component SettingGroup inherits Rectangle {
+    in property <string> heading;
+    in property <string> note;
+
+    // 根 Rectangle 的隐式高 = 0,外层 VerticalLayout 会把这一组压成 0 高、
+    // 内容互相叠上去(实测截图坐实)→ 显式跟内部布局同高,与 BaigongButton
+    // 「自带 width/height 才进得了布局」同一形制。
+    height: vl.preferred-height;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    min-width: 0px;
+    border-radius: Theme.radius;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    vl := VerticalLayout {
+        x: 0; y: 0;
+        width: parent.width;
+        height: self.preferred-height;
+        padding: Theme.gap_lg;
+        spacing: Theme.gap_sm;
+        h := Text {
+            text: root.heading;
+            color: Theme.text_1;
+            font-size: Theme.font_tmd;
+            font-weight: 600;
+            horizontal-stretch: 0;
+        }
+        if root.note != "": n := Text {
+            text: root.note;
+            color: Theme.text_3;
+            font-size: Theme.font_sm;
+            min-width: 0px;
+            wrap: word-wrap;
+            horizontal-stretch: 0;
+        }
+        @children
+    }
+}
 
 export component SettingsView inherits Rectangle {
     min-width: 0px;
@@ -18,81 +75,120 @@ export component SettingsView inherits Rectangle {
         spacing: Theme.gap_lg;
         padding: Theme.gap_lg;
 
-        title := Text {
-            text: "设置";
-            color: Theme.text_1;
-            font-size: Theme.font_xl;
-            font-weight: 700;
-            horizontal-stretch: 0;
+        head := VerticalLayout {
+            vertical-stretch: 0;
+            spacing: Theme.gap_xs;
+            title := Text {
+                text: "设置";
+                color: Theme.text_1;
+                font-size: Theme.font_xl;
+                font-weight: 700;
+                horizontal-stretch: 0;
+            }
+            sub := Text {
+                text: "只管百工自己的界面与数据,不改系统主题,也不碰别的软件。";
+                color: Theme.text_3;
+                font-size: Theme.font_sm;
+                min-width: 0px;
+                wrap: word-wrap;
+                horizontal-stretch: 0;
+            }
         }
 
         // ── 外观 ──
-        appearance := HorizontalLayout {
-            spacing: Theme.gap_sm;
-            label := Text {
-                text: "配色";
-                color: Theme.text_2;
-                font-size: Theme.font_md;
-                vertical-alignment: center;
-                horizontal-stretch: 0;
+        SettingGroup {
+            heading: "配色";
+            note: "点一下立刻生效;选中的那档重启后还是它。";
+            row := HorizontalLayout {
+                vertical-stretch: 0;
+                spacing: Theme.gap_sm;
+                BaigongButton {
+                    text: "浅色";
+                    tone: SettingsState.theme == ThemeChoice.light ? BtnTone.primary : BtnTone.secondary;
+                    enabled-state: !SettingsState.busy;
+                    clicked => { root.theme("light"); }
+                }
+                BaigongButton {
+                    text: "深色";
+                    tone: SettingsState.theme == ThemeChoice.dark ? BtnTone.primary : BtnTone.secondary;
+                    enabled-state: !SettingsState.busy;
+                    clicked => { root.theme("dark"); }
+                }
+                BaigongButton {
+                    text: "跟随系统";
+                    tone: SettingsState.theme == ThemeChoice.system ? BtnTone.primary : BtnTone.secondary;
+                    enabled-state: !SettingsState.busy;
+                    clicked => { root.theme("system"); }
+                }
+                Rectangle { horizontal-stretch: 1; }
             }
-            BaigongButton {
-                text: "浅色";
-                tone: SettingsState.theme == ThemeChoice.light ? BtnTone.primary : BtnTone.secondary;
-                enabled-state: !SettingsState.busy;
-                clicked => { root.theme("light"); }
-            }
-            BaigongButton {
-                text: "深色";
-                tone: SettingsState.theme == ThemeChoice.dark ? BtnTone.primary : BtnTone.secondary;
-                enabled-state: !SettingsState.busy;
-                clicked => { root.theme("dark"); }
-            }
-            BaigongButton {
-                text: "跟随系统";
-                tone: SettingsState.theme == ThemeChoice.system ? BtnTone.primary : BtnTone.secondary;
-                enabled-state: !SettingsState.busy;
-                clicked => { root.theme("system"); }
-            }
-            Rectangle { horizontal-stretch: 1; }
         }
 
         // ── 数据 ──
-        data := HorizontalLayout {
-            spacing: Theme.gap_sm;
-            dlabel := Text {
-                text: "数据目录";
-                color: Theme.text_2;
-                font-size: Theme.font_md;
-                vertical-alignment: center;
-                horizontal-stretch: 0;
+        SettingGroup {
+            heading: "数据目录";
+            note: "托管模块都装在这里,卸载也是从这里删。";
+            row2 := HorizontalLayout {
+                vertical-stretch: 0;
+                spacing: Theme.gap_sm;
+                BaigongButton {
+                    text: "打开数据目录";
+                    tone: BtnTone.secondary;
+                    enabled-state: !SettingsState.busy;
+                    clicked => { root.open-data-dir(); }
+                }
+                // TODO(ReleaseTableView): 需要 SettingsState.data_dir(path)——
+                // state.slint 只有 message/busy/theme 三样,拿不到目录本身,
+                // 所以这里宁可空着:只给「打开」,不把路径编出来。
+                Rectangle { horizontal-stretch: 1; }
             }
-            BaigongButton {
-                text: "打开";
-                tone: BtnTone.secondary;
-                enabled-state: !SettingsState.busy;
-                clicked => { root.open-data-dir(); }
-            }
-            Rectangle { horizontal-stretch: 1; }
         }
 
-        // ── 结果反馈(成功普通色,失败 danger;长文案可换行不撑爆) ──
-        status := Text {
-            visible: SettingsState.message != "";
-            text: SettingsState.message;
-            color: SettingsState.message_failed ? Theme.danger : Theme.text_2;
-            font-size: Theme.font_sm;
-            min-width: 0px;
-            wrap: word-wrap;
-            horizontal-stretch: 0;
+        // ── 结果反馈:进行中 / 成功 / 失败 三档同一条提示条 ──
+        if SettingsState.busy: NoteBar {
+            tone: 2;
+            glyph: "refresh";
+            text: SettingsState.message != "" ? SettingsState.message : "正在处理…";
+        }
+        if !SettingsState.busy && SettingsState.message != "": notes := VerticalLayout {
+            vertical-stretch: 0;
+            spacing: Theme.gap_xs;
+            NoteBar {
+                tone: SettingsState.message_failed ? 1 : 3;
+                glyph: SettingsState.message_failed ? "alert" : "check";
+                text: SettingsState.message;
+            }
+            // 失败不造「再试一次」假按钮:本页没有可重放的命令通道(Rust 侧 theme /
+            // open-data-dir 都是即时动作),所以把做法写成人话,让人知道点哪儿就是重试。
+            if SettingsState.message_failed: fhint := Text {
+                text: "没做成就不算改动:上面那排按钮再点一次,就是重试。";
+                color: Theme.text_3;
+                font-size: Theme.font_xs;
+                min-width: 0px;
+                wrap: word-wrap;
+                horizontal-stretch: 0;
+            }
         }
 
         Rectangle { vertical-stretch: 1; }
-        close := BaigongButton {
-            text: "返回";
-            tone: BtnTone.secondary;
-            horizontal-stretch: 0;
-            clicked => { root.back(); }
+
+        foot := HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: Theme.gap_sm;
+            BaigongButton {
+                text: "返回";
+                tone: BtnTone.secondary;
+                horizontal-stretch: 0;
+                clicked => { root.back(); }
+            }
+            hint := Text {
+                text: "Esc 也能回工作台";
+                color: Theme.text_3;
+                font-size: Theme.font_xs;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+            }
+            Rectangle { horizontal-stretch: 1; }
         }
     }
 }

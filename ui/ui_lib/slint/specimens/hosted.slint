@@ -1,0 +1,26 @@
+// specimens/hosted.slint —— ui-after 判据图 harness(2026-12-04):
+// 直接挂 views/hosted-view.slint + HostedState,绕开正在他人波内编辑、暂不可编译的
+// navrail/search-palette,单渲托管页(工具栏 glyph 接线 + 版本表行钮)与 ui-before 同区可比。
+// 出图:
+//   slint-viewer.exe ui/ui_lib/slint/specimens/hosted.slint --component HostedAfter --backend winit-software --load-data ui/preview.json --screenshot target/ui-after.png --size 860x560
+import { Theme } from "../theme.slint";
+import { HostedView } from "../views/hosted-view.slint";
+
+// --load-data 的 HostedState.* 键要求入口文件再导出该 global(同 main.slint 纪律,坑 #1)
+export { HostedState } from "../state.slint";
+
+export component HostedAfter inherits Window {
+    preferred-width: 860px;
+    preferred-height: 560px;
+    // take_snapshot 判据:窗口必须带 min-*(见 specimens 通用注释)
+    min-width: 860px;
+    min-height: 560px;
+    background: Theme.surface;
+    default-font-family: Theme.ui_font;
+
+    in property <string> current_module_name <=> hv.module_name;
+
+    hv := HostedView {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+    }
+}

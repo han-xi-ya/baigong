@@ -42,15 +42,24 @@ export global Theme {
     out property <color> teal_soft: root.is-dark ? #42b7b421 : #0d82841a; // 13%/10% alpha
     out property <color> on_accent: root.is-dark ? #052326 : #ffffff;     // 彩底前景唯一档
 
-    // ── 主操作钮「蓝洗」(hanxi 成文决定:蓝钮 × 青强调并存;color-mix 预合成) ──
-    // 浅: #0f6fd8 14/20/30% over #fff;深: #5ec2ff 18/24/38% over #0e1c22
-    out property <color> btn_primary_bg: root.is-dark ? #1c3a4a : #ddeaf9;
-    out property <color> btn_primary_bg_hover: root.is-dark ? #214457 : #cfe2f7;
-    out property <color> btn_primary_fg: root.is-dark ? #7fd1ff : #0c5fc0;
-    out property <color> btn_primary_edge: root.is-dark ? #2c5c76 : #c6d4f3;
-    // 描边钮边框:text 38%/55% over panel
+    // ── 主操作钮「实心主色」(2026-12-04 机主改判:蓝洗档与灰描边档分不出主次,
+    // 主操作必须实心彩底 + 反白前景,一屏只许一颗。hanxi 未实现,百工新增:
+    // 层级可辨性优先于 hanxi 「蓝洗」成文决定,原值作废) ──
+    out property <color> btn_primary_bg: root.teal;
+    out property <color> btn_primary_bg_hover: root.teal_strong;
+    // 注意 Slint mix 语义:a.mix(b, t) = t·a + (1-t)·b(t 是自身权重,与 CSS color-mix
+    // 的「百分比归前者」同构)。按下档 = teal_strong 再压暗 14%(2026-12-04 实测:
+    // 权重写反曾渲成近黑色块)
+    out property <color> btn_primary_bg_active: root.teal_strong.mix(#000000, 0.86);
+    out property <color> btn_primary_fg: root.on_accent;
+    // 同色描边:实心钮仍挂 1px 边,边缘不糊(零发光纪律不变,components.css:64-67)
+    out property <color> btn_primary_edge: root.btn_primary_bg;
+    // 描边钮边框:text 38%/55% over panel(hanxi components.css:134/139)
     out property <color> btn_outline_edge: root.is-dark ? #616e72 : #a6acae;
     out property <color> btn_outline_edge_strong: root.is-dark ? #869295 : #7d878a;
+    // secondary/danger 中性态 hover/pressed 底(直接复用 surface 阶梯,保证 ≥2% 底色差)
+    out property <color> btn_soft_bg_hover: root.hover;      // surface_3
+    out property <color> btn_soft_bg_active: root.selected;  // 选中档,比 hover 更深一级
 
     // ── 状态(含软底;浅侧三枚过 AA 档:绿4.54 黄4.83 红5.37) ──
     out property <color> ok: root.is-dark ? #47c792 : #067d4d;
@@ -73,17 +82,33 @@ export global Theme {
     // ── 度量(hanxi 半径五档/控件高三档/间距) ──
     out property <length> radius_micro: 4px;
     out property <length> radius_chip: 6px;
-    out property <length> radius: 8px;            // control(旧名沿用)
+    out property <length> radius: 8px;            // control(旧名沿用;卡片/弹层面板一律 8)
     out property <length> radius_element: 12px;
     out property <length> radius_panel: 16px;
-    out property <length> radius_pill: 999px;
-    out property <length> control_h_lg: 36px;
+    out property <length> radius_pill: 999px;     // 徽标唯一档(版本胶囊/状态胶囊)
+    // 圆角一套三档:按钮 6 / 卡片 8 / 徽标 999(hanxi 未实现,百工新增:
+    // 原按钮 8px 圆角与卡片同值,渲染后呈「卡片化」观感,与 999 胶囊徽标不成一套语言)
+    out property <length> radius_btn: 6px;
+    out property <length> control_h_lg: 36px;     // 输入框档(钮不再用)
     out property <length> control_h_md: 30px;
     out property <length> control_h_sm: 24px;
+    // 按钮高度两档 + 行内紧凑档(2026-12-04 机主改判:36px 钮偏高偏「卡片」)
+    out property <length> btn_h: 30px;            // 工具栏档(默认)
+    out property <length> btn_h_cta: 34px;        // 页面主操作档(实心 primary)
+    out property <length> btn_h_row: 24px;        // 表格行内档(= control_h_sm)
+    // 按钮横向内衬随档走;magic number 一律进 token
+    out property <length> btn_pad_x: 12px;
+    out property <length> btn_pad_x_cta: 14px;
+    out property <length> btn_pad_x_row: 8px;
+    // 图标度量:16px 网格、1.5px 描边、图标与文字固定间距
+    out property <length> btn_icon_size: 16px;
+    out property <length> btn_icon_gap: 7px;      // hanxi components.css:79 .btn svg gap
+    out property <length> btn_icon_stroke: 1.5px;
     out property <length> gap_xs: 4px;
     out property <length> gap_sm: 8px;
     out property <length> gap_md: 12px;
-    out property <length> gap_lg: 20px;
+    out property <length> gap_lg: 16px;           // 20→16:机主间距阶梯 4/8/12/16/24(2026-12-04)
+    out property <length> gap_xl: 24px;           // 阶梯顶档(分区之间)
     out property <length> rail_w: 200px;
     out property <length> row_h: 40px;
 }

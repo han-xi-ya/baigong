@@ -1,61 +1,252 @@
-// BaigongButton —— hanxi .btn 家族形制(蓝洗主钮/描边次钮/软底危险钮)。
-// 规则继承:主/次由"蓝味底+蓝字"承担,字重不加粗;hover 只换底;按压 1px 下沉;
-// 禁用 = 降透明+去饱和近似(压字与底同洗);文字永不折行。
+// BaigongButton —— 控件层级体系(2026-12-04 重做,判据 = 真实渲染截图;
+// 上一版只把 hanxi CSS 数值抄进 Slint,渲出来「四个钮权重相同、卸载满屏红框」,机主不认)。
+//
+// ── 层级四档(语义命名;hanxi 未实现四档,百工新增:主会话取证图 target/ui-before.png
+//    证实 primary 蓝洗与 secondary 软底几乎分不出,故重定主次) ──
+//   primary   实心主色 + 反白前景。**一屏只许一颗**(当前页主操作,如「启动」)。
+//             调用方纪律:同屏出现第二颗 primary 即层级失效,评审时按违规处理。
+//   secondary 透明底 + 1px 细边框。常规动作(刷新/唤窗/停止/打开)。hanxi .btn-outline
+//             同构(components.css:129-140),底改真透明:hanxi 软底 #f7fafb 在 #fff 卡片
+//             上几乎不可见,不如直接 transparent,层级靠边框不靠底色。
+//   quiet     无边框无底,最低权重:表格行内操作、链接式动作。hover 才浮出底色。
+//             hanxi 未实现,百工新增:行内「卸载」不该和页头工具钮同权重。
+//   danger    **默认不红**(= secondary 中性形制);hover/pressed 才转红(红字红边红底)。
+//             理由:hanxi 四处「卸载」实挂 danger-outline(components.css:168-180),
+//             每行一个红框把危险色用成了常规色,整页很吵(机主原话)。
+//             破坏性操作必须二段确认:调用方 clicked 里先弹 ConfirmDialog(dialog.slint),
+//             确认后才发命令 —— UI 层无法替调用方强制,这是调用方纪律。
+//
+// ── 文案纪律(hanxi 未成文,百工新增;评审按此条打回) ──
+//   1. 动词开头:「检查更新」不是「更新检查」。
+//   2. 两字优先:刷新/启动/停止/唤窗/安装/卸载/返回/打开。
+//   3. 同一动作全站同名:装版本一律「安装」,不许时而「部署」时而「应用」。
+//   4. 破坏性按钮文字必须说清后果:「卸载」可以(动作即后果);涉数据要说「删除并清空数据」。
+//
+// ── 尺度(tokens.slint 单源,禁 magic number) ──
+//   高度两档:工具栏 btn_h=30(默认)/ 主操作 btn_h_cta=34;行内紧凑 btn_h_row=24。
+//   圆角一套:按钮 radius_btn=6 / 卡片 radius=8 / 徽标 radius_pill=999。
+//   字号一套:正文 13 / 按钮 13 / 标题 18 —— 钮字不再随高度缩(旧 13/12/11 三档废除,
+//     11px 中文在 24px 行内钮上发虚,统一 13px 后行内钮靠 pad-x=8 收宽)。
+//   间距阶梯 4/8/12/16/24(gap_xs/sm/md/lg/xl);钮间距 gap_sm=8。
+//
+// ── 图标 ──
+//   矢量 Path(Slint 内联 SVG path 数据),不是字体图标:hanxi 用 antd SVG 图标
+//   (如 views/AirSnipView.vue 的 reload/play 按钮),字体图标有度量漂移,矢量与
+//   16px 网格对齐更稳。风格统一:16 网格、1.5px 描边、圆头圆角、不填色。
+//   图标与文字间距固定 btn_icon_gap=7px(hanxi components.css:79)。
+//   用法:glyph: BtnGlyph.refresh;纯图标钮(text 留空)自动收成方形(宽=高)。
+//   兼容:旧 `icon:` 文本前缀属性保留(glyph 未设时生效);旧 `Button { text }` 写法不动。
+//   @children:钮内可内联任意内容(徽标/自绘图形),排在 glyph 与 text 之间。
+//
+// ── 四态可见性(机主要「人性化」:每态至少 1px 边框差或 ≥2% 底色差) ──
+//   hover   底色上浮一档(soft→hover)+ 边框加深;primary 主色加深。
+//   pressed 再深一档 + 1px 下沉(hanxi components.css:109-111 按压位移,动效 100ms)。
+//   focused-visible 2px teal 焦点环 offset 2px(hanxi base.css:32-40 :focus-visible;
+//     Slint 1.19 无 focus-reason,键盘判定由 keyboard-focused 属性或 FocusScope 兜底)。
+//   disabled hanxi grayscale(1)+opacity .75(components.css:103-107)的亮度灰近似
+//     (Slint 无 filter,非逐通道等价,如实记录)+ not-allowed 光标。
 import { Theme } from "../theme.slint";
 
 export enum BtnTone {
-    primary,   // 蓝洗:安装/启动(页面唯一 CTA 档)
-    secondary, // 描边:刷新/唤窗/停止等次级
-    danger,    // 危险软底:卸载
+    primary,   // 实心主色 + 反白,一屏一颗(见文件头层级四档)
+    secondary, // 透明底 + 细边框,常规动作
+    quiet,     // 无边无底,最低权重(行内/链接式)
+    danger,    // 默认中性,hover/pressed 才红;调用方必须配二段确认
+}
+
+// 线性图标库(16 网格;hanxi 用 antd 图标组件,百工用矢量 path 自绘,风格统一)
+export enum BtnGlyph {
+    none,
+    refresh,  // 刷新
+    play,     // 启动
+    stop,     // 停止/暂停
+    window,   // 唤窗
+    download, // 下载/安装
+    trash,    // 删除/卸载
+    settings, // 设置
+    search,   // 搜索
+}
+
+global Glyphs {
+    public pure function commands(g: BtnGlyph) -> string {
+        if (g == BtnGlyph.refresh) { return "M14.42 3.33v3.5h-3.5 M1.58 12.67v-3.5h3.5 M12.95 6.25a5.25 5.25 0 0 0-8.66-1.96l-2.71 2.54 M14.42 9.17l-2.71 2.5a5.25 5.25 0 0 1-8.66-1.92"; }
+        if (g == BtnGlyph.play) { return "M5.5 3.2v9.6l7.1-4.8Z"; }
+        if (g == BtnGlyph.stop) { return "M4.75 4.75h6.5v6.5h-6.5Z"; }
+        if (g == BtnGlyph.window) { return "M2.5 3.5h11v9h-11Z M2.5 6.25h11 M8 11.5V7.75 M6.25 9.5 8 7.75 9.75 9.5"; }
+        if (g == BtnGlyph.download) { return "M8 2.5v7.75 M4.75 7 8 10.25 11.25 7 M2.75 13.25h10.5"; }
+        if (g == BtnGlyph.trash) { return "M2.75 4.25h10.5 M4.5 4.25l.5 8.75h6l.5-8.75 M6.5 6.75v3.75 M9.5 6.75v3.75 M6.25 4.25V3h3.5v1.25"; }
+        if (g == BtnGlyph.settings) { return "M2.75 4.75h1.75 M7.5 4.75h5.75 M4.5 4.75a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0 M2.75 8h5.75 M11.5 8h1.75 M8.5 8a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0 M2.75 11.25h2.25 M8 11.25h5.25 M5 11.25a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0"; }
+        if (g == BtnGlyph.search) { return "M7 3.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7 M9.5 9.5 13 13"; }
+        return "";
+    }
+}
+
+// hanxi grayscale 近似:ITU-R BT.601 亮度灰(CSS filter: grayscale(1) 同源权重)
+global Gray {
+    public pure function lum(c: color) -> color {
+        return rgb(Math.round(0.299 * c.red + 0.587 * c.green + 0.114 * c.blue),
+                   Math.round(0.299 * c.red + 0.587 * c.green + 0.114 * c.blue),
+                   Math.round(0.299 * c.red + 0.587 * c.green + 0.114 * c.blue));
+    }
 }
 
 export component BaigongButton inherits Rectangle {
+    // ── 公共 API(全部保留旧字段;新能力一律可选属性,不要求调用方必传) ──
     in property <string> text;
     in property <BtnTone> tone: BtnTone.secondary;
+    in property <BtnGlyph> glyph: BtnGlyph.none;
     in property <bool> enabled-state: true;
     in property <length> btn-min-w: 64px;
-    in property <length> pad-x: 14px;
+    // pad-x 随高度换档;调用方显式赋值则覆盖(行内钮旧写法 pad-x: 10px 仍生效)
+    in property <length> pad-x: root.height >= Theme.btn_h_cta - 2px ? Theme.btn_pad_x_cta
+                                 : root.height >= Theme.btn_h - 2px ? Theme.btn_pad_x
+                                 : Theme.btn_pad_x_row;
+    // 旧文本前缀图标(emoji/字符);glyph 未设时生效,新代码优先用 glyph
+    in property <string> icon: "";
+    // 键盘焦点位:hanxi :focus-visible 仅键盘(base.css:32-40);Slint 1.19 无
+    // focus-reason,应用层判定「键盘进入」后置位;FocusScope 兜底鼠标外的常规 Tab
+    in property <bool> keyboard-focused: false;
+    // 渲染自检钩子(specimens 出图用;生产不传 = 恒 false,零影响)
+    in property <bool> sim-hover: false;
+    in property <bool> sim-pressed: false;
     callback clicked();
 
-    height: Theme.control_h_md;
-    width: Math.max(root.btn-min-w, lab.preferred-width + root.pad-x * 2);
+    property <bool> live: root.enabled-state;
+    property <bool> hov: (ta.has-hover || root.sim-hover) && root.live;
+    property <bool> pr: (ta.pressed || root.sim-pressed) && root.live;
+    // 纯图标钮:text 与 icon 都空 + glyph 已设 → 方形
+    property <bool> icon-only: root.glyph != BtnGlyph.none
+        && root.text == "" && root.icon == "";
+    // danger 的「红态」只在 hover/pressed 出现;其余档恒态
+    property <bool> red: root.tone == BtnTone.danger && (root.hov || root.pr);
 
-    property <color> bg:
-        !self.enabled-state ? (root.tone == BtnTone.primary ? Theme.btn_primary_bg : Theme.panel) :
-        root.tone == BtnTone.primary ? (ta.has-hover ? Theme.btn_primary_bg_hover : Theme.btn_primary_bg) :
-        root.tone == BtnTone.danger ? (ta.has-hover ? Theme.danger_soft : Theme.panel) :
-        (ta.has-hover ? Theme.hover : Theme.panel);
-    property <color> fg:
-        !self.enabled-state ? Theme.text_3 :
+    // ── 尺度 ──
+    height: Theme.btn_h;
+    width: root.icon-only ? root.height
+        : Math.max(root.btn-min-w, row.preferred-width + root.pad-x * 2);
+
+    // ── 四态配色表(每格 = 一档 × 一态;底色差全部走 Theme surface 阶梯,≥2%) ──
+    property <color> tone-bg:
+        root.tone == BtnTone.primary ? (root.pr ? Theme.btn_primary_bg_active
+                                       : root.hov ? Theme.btn_primary_bg_hover
+                                       : Theme.btn_primary_bg) :
+        root.tone == BtnTone.danger ? (root.pr ? Theme.danger.mix(Theme.panel, 0.24)  // tokens.css:81 color-mix 原式
+                                     : root.hov ? Theme.danger_soft
+                                     : transparent) :
+        /* secondary/quiet 共用 hover/pressed 底;quiet 静置与 secondary 唯一差 = 无边 */
+        root.pr ? Theme.btn_soft_bg_active : root.hov ? Theme.btn_soft_bg_hover : transparent;
+    property <color> tone-fg:
         root.tone == BtnTone.primary ? Theme.btn_primary_fg :
-        root.tone == BtnTone.danger ? Theme.danger :
+        root.red ? Theme.danger :
         Theme.text_1;
-    property <color> edge:
+    property <color> tone-edge:
         root.tone == BtnTone.primary ? Theme.btn_primary_edge :
-        root.tone == BtnTone.danger ? (ta.has-hover ? Theme.danger : Theme.border) :
-        ta.has-hover ? Theme.btn_outline_edge_strong : Theme.border;
+        root.tone == BtnTone.quiet ? transparent :
+        root.red ? Theme.danger :
+        (root.hov ? Theme.btn_outline_edge_strong : Theme.btn_outline_edge);
+    // quiet 无边框(边框宽度归零,不是描透明色,避免亚像素灰线)
+    property <length> edge-w: root.tone == BtnTone.quiet ? 0px : 1px;
 
-    bgrect := Rectangle {
-        border-radius: Theme.radius;
-        background: root.bg;
-        border-width: root.enabled-state ? 1px : 0px;
-        border-color: root.edge;
-        y: ta.pressed && root.enabled-state ? 1px : 0px; // 按压 1px 下沉
+    //   底 = 亮度灰再向 panel 提亮(35% 灰 + 65% panel,实心档淡成浅灰片,
+    //   text_3 在其上仍可读;曾取 62% 灰导致禁用实心钮文字没入底,2026-12-04 实测);
+    //   透明底原样保留(Gray.lum 会把 transparent 变成 75% 黑);字 = text_3;边 = border。
+    //   hanxi 原式 grayscale(1)+opacity .75(components.css:103-107)在浅底上不可辨,百工改判。
+    property <color> bg: root.live ? root.tone-bg
+        : root.tone-bg.alpha == 0 ? root.tone-bg
+        : Gray.lum(root.tone-bg).mix(Theme.panel, 0.35);
+    property <color> fg: root.live ? root.tone-fg : Theme.text_3;
+    property <color> edge: root.live ? root.tone-edge
+        : root.tone-edge.alpha == 0 ? root.tone-edge : Theme.border;
+    // 焦点环 = --focus-ring(hanxi tokens.css:121/286:浅 teal α.8 / 深 α.65)
+    property <color> focus-ring: Theme.teal.with-alpha(Theme.is-dark ? 0.65 : 0.8);
+
+    // 按压 1px 下沉(全档统一,hanxi components.css:109-111;--motion-fast=100ms)
+    box := Rectangle {
+        y: root.pr ? 1px : 0px;
         animate y { duration: 100ms; }
-        animate background { duration: 150ms; }
-        animate border-color { duration: 150ms; }
+
+        bgrect := Rectangle {
+            border-radius: Theme.radius_btn;   // 按钮唯一圆角档 6px
+            background: root.bg;
+            border-width: root.edge-w;
+            border-color: root.edge;
+            // 过渡 --motion-base=150ms ease(hanxi tokens.css:178;Slint animate 线性近似)
+            animate background { duration: 150ms; }
+            animate border-color { duration: 150ms; }
+        }
+
+        // glyph(16px 矢量)+ 旧 icon 文本 + text + 内联 @children;gap 固定 7px
+        // 条件实例化(2026-12-04 ReleaseTableView 实测:布局对 visible:false 子项仍保留
+        // min/max 槽位与 spacing,纯文字钮虚胖 +20px 撑爆列宽)——空槽必须不进布局
+        row := HorizontalLayout {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            alignment: center;
+            spacing: Theme.btn_icon_gap;
+            if root.glyph != BtnGlyph.none: iconbox := Rectangle {
+                min-width: Theme.btn_icon_size;
+                max-width: Theme.btn_icon_size;
+                horizontal-stretch: 0;
+                ipath := Path {
+                    x: (parent.width - Theme.btn_icon_size) / 2;
+                    y: (parent.height - Theme.btn_icon_size) / 2;
+                    width: Theme.btn_icon_size;
+                    height: Theme.btn_icon_size;
+                    viewbox-x: 0; viewbox-y: 0;
+                    viewbox-width: 16; viewbox-height: 16;
+                    commands: Glyphs.commands(root.glyph);
+                    stroke: root.fg;
+                    stroke-width: Theme.btn_icon_stroke;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
+            }
+            if root.glyph == BtnGlyph.none && root.icon != "": iconlab := Text {
+                horizontal-stretch: 0;
+                text: root.icon;
+                color: root.fg;
+                font-size: Theme.font_md;
+                vertical-alignment: center;
+            }
+            if root.text != "": lab := Text {
+                horizontal-stretch: 0;
+                text: root.text;
+                color: root.fg;
+                font-size: Theme.font_md;   // 按钮字号一套 13px(见文件头尺度)
+                font-weight: 500;          // 基座字重(hanxi components.css:87,不加粗)
+                vertical-alignment: center;
+            }
+            @children
+        }
+
+        // 焦点环:outline 2px + offset 2px(hanxi base.css:37-40);整圈描边(Rectangle 无单边)
+        focusring := Rectangle {
+            visible: (root.keyboard-focused || fs.has-focus) && root.live;
+            x: -2px; y: -2px;
+            width: parent.width + 4px;
+            height: parent.height + 4px;
+            border-radius: Theme.radius_btn + 2px;
+            border-width: 2px;
+            border-color: root.focus-ring;
+        }
+    }
+
+    // 键盘触发(2026-12-04 PagePolish 实测:裸 FocusScope 只画焦点环,Tab 能到但
+    // Enter/Space 不触发 clicked;标准件同构 slint 1.19.1 widgets/fluent/button.slint:112-125)。
+    // accept 后事件不再冒泡 → KeyButton(feedback.slint)外层域不会二次触发。
+    fs := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                if (root.enabled-state) { root.clicked(); }
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
     }
     ta := TouchArea {
         enabled: root.enabled-state;
-        clicked => { root.clicked(); }
-    }
-    lab := Text {
-        text: root.text;
-        color: root.fg;
-        font-size: Theme.font_md;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        y: ta.pressed && root.enabled-state ? 1px : 0px;
-        animate y { duration: 100ms; }
+        mouse-cursor: root.enabled-state ? MouseCursor.pointer : MouseCursor.not-allowed;
+        clicked => {
+            if (self.enabled) { root.clicked(); }
+        }
     }
 }

@@ -1,0 +1,473 @@
+// feedback.slint —— 页面「三态」呈现件:空态 / 加载态 / 错误态,外加键盘可激活钮。
+//
+// ── 为什么单独做这三件(机主 2026-12-04:「UI 要做得友好、精致、人性化」)──
+// 没数据时留白屏 + 「暂无数据」四字,是把判断甩回给用户。三态各须说清三层:
+//   1. 发生了什么 —— 标题,一句话,人话;禁「无 / N-A / 暂无数据 / 预览样例 / TODO」;
+//   2. 意味着什么 —— 一行解释:会不会丢东西、要不要联网、本地还能不能用;
+//   3. 下一步做什么 —— 动作钮。错误态必须给重试;空态若没有可做的动作,就给出
+//      该去的地方,而不是只说「没有」。
+// 文案纪律(hanxi 未成文,百工新增;与 components/button.slint 文件头同源):
+//   · 动词开头:「再取一次」不是「刷新操作」、「打开数据目录」不是「打开」;
+//   · 同一动作全站同名:拉远端一律「刷新 / 再取一次」,装版本一律「安装」;
+//   · 破坏性操作在钮面上说清后果:「删除并清空数据」不是「确定」;
+//   · 时间/大小一律用相对表达或明确单位,且数值必须来自 releaseinfo.rs
+//     (human_size / human_date / human_date_time),UI 侧不许自己换算或拼「3天前」;
+//   · 错误态只说「这次没做成」,不暗示用户做错,也不止于「请重试」。
+//
+// ── 键盘(控件体系由 ControlSystem 提供,这里只负责排对)──
+// 状态件里的动作钮直接用 BaigongButton:Tab 停得上、Enter / Space 触发、焦点环可见
+// 都由控件本体负责(components/button.slint:233-244,同标准件 slint 1.19.1
+// widgets/fluent/button.slint:112-125)。本轮原先在此包过一层 KeyButton 壳,
+// 本体接了键盘处理后壳就成了多余停靠点,已删。
+import { Theme } from "../theme.slint";
+import { BaigongButton, BtnTone, BtnGlyph } from "button.slint";
+
+// ── 度量:全部由 Theme 阶梯合成 ──
+// tokens.slint 里没有「状态卡」这一档(缺 state_card_w / state_art / state_icon 三枚
+// token,已上报主会话;机主不许我改 tokens.slint),故在此合成,数值仍不是魔法数。
+global StateMetrics {
+    // 卡片宽度 = 间距顶档 ×16 = 384px:13px 中文每行约 28 字,正好是舒适阅读栏宽
+    out property <length> card-w: Theme.gap_xl * 16;
+    // 图柄圆底 = 输入框档 + 页边距 = 52px;内部图标 = 图标网格 + gap_sm = 24px
+    out property <length> art: Theme.control_h_lg + Theme.gap_lg;
+    out property <length> art-icon: Theme.btn_icon_size + Theme.gap_sm;
+    // 标题与图柄、解释与动作钮之间的呼吸:分区间距档
+    out property <length> block-gap: Theme.gap_md;
+    out property <length> line-gap: Theme.gap_xs;
+    // 详情块(错误原文)内衬
+    out property <length> detail-pad: Theme.gap_sm;
+    // 骨架行:行高取表格档,条宽取栏宽分数由调用方给
+    out property <length> skeleton-h: Theme.control_h_sm;
+    // 进度轨高度:4 档半 = 6px(hanxi dl-bar 高;tokens 无进度条档,合成并上报)
+    out property <length> bar-h: Theme.gap_xs + Theme.gap_xs / 2;
+    // 两字动作钮的最小宽:顶档 ×3 = 72(工具栏)/ 顶档 ×2+sm = 56(内联紧凑)
+    out property <length> btn-w-wide: Theme.gap_xl * 3;
+    out property <length> btn-w-compact: Theme.gap_xl * 2 + Theme.gap_sm;
+}
+
+// ── 状态图柄库(16 网格 / 1.5 描边 / 圆头,与按钮图标同一套语言)──
+// 为什么不在这里 import 按钮的图标表:components/button.slint:74 的 `global Glyphs`
+// 没写 `export`,Slint 里未导出的 global 外部取不到(实测报
+// "No exported type called 'Glyphs'")。button.slint 由 ControlSystem 在改,本轮不动它;
+// search / refresh / download / window 四枚是从那张表逐字搬来的同值 path,
+// alert / inbox / check 三枚 hanxi 与百工按钮表都没有 → 百工新增(状态件专用)。
+// 已上报主会话:Glyphs 改成 `export global` 后删掉本表的下半段重复。
+global FbGlyphs {
+    public pure function commands(kind: string) -> string {
+        if (kind == "search") { return "M7 3.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7 M9.5 9.5 13 13"; }
+        if (kind == "refresh") { return "M14.42 3.33v3.5h-3.5 M1.58 12.67v-3.5h3.5 M12.95 6.25a5.25 5.25 0 0 0-8.66-1.96l-2.71 2.54 M14.42 9.17l-2.71 2.5a5.25 5.25 0 0 1-8.66-1.92"; }
+        if (kind == "download") { return "M8 2.5v7.75 M4.75 7 8 10.25 11.25 7 M2.75 13.25h10.5"; }
+        if (kind == "window") { return "M2.5 3.5h11v9h-11Z M2.5 6.25h11 M8 11.5V7.75 M6.25 9.5 8 7.75 9.75 9.5"; }
+        if (kind == "alert") { return "M8 14.4a6.4 6.4 0 1 0 0-12.8a6.4 6.4 0 0 0 0 12.8 M8 4.3v4.9 M8 11.7v.2"; }
+        if (kind == "inbox") { return "M2.4 8.8h3.1l1 2h3l1-2h3.1 M2.4 8.8 4.4 3.1h7.2l2 5.7v4.1H2.4Z"; }
+        if (kind == "check") { return "M8 14.4a6.4 6.4 0 1 0 0-12.8a6.4 6.4 0 0 0 0 12.8 M5.2 8.1 7.1 10 11 5.8"; }
+        if (kind == "settings") { return "M2.75 4.75h1.75 M7.5 4.75h5.75 M4.5 4.75a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0 M2.75 8h5.75 M11.5 8h1.75 M8.5 8a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0 M2.75 11.25h2.25 M8 11.25h5.25 M5 11.25a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0"; }
+        return "";
+    }
+}
+
+// ── 键盘可激活钮:已退役 ──
+// 本轮原先在这里包了一层 KeyButton(FocusScope + Enter/Space → clicked),
+// 因为 BaigongButton 的内层 FocusScope 只画焦点环、不吃键盘。ControlSystem 已把
+// 该处理落进控件本体(components/button.slint:233-244,同标准件
+// slint 1.19.1 widgets/fluent/button.slint:112-125),包装层就成了多余的一层
+// Tab 停靠点 → 按「不留兼容壳」删掉,状态件直接用 BaigongButton。
+
+// 图柄:软底圆 + 线性图标(与钮同一套 16 网格描边风格,不引第二套图标语言)
+component StateArt inherits Rectangle {
+    // 图柄名见 FbGlyphs(search / refresh / download / window / alert / inbox / check / settings)
+    in property <string> kind: "";
+    // 0 中性 1 危险 2 进行中 3 成功(与 HostedState.status_tone 同档,UI 不再自算)
+    in property <int> tone: 0;
+    width: StateMetrics.art;
+    height: StateMetrics.art;
+    border-radius: StateMetrics.art / 2;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    background: root.tone == 1 ? Theme.danger_soft
+        : root.tone == 2 ? Theme.info_soft
+        : root.tone == 3 ? Theme.ok_soft : Theme.hover;
+    ring := Rectangle {
+        // 同色 1px 内描边,浅底上圆底不至于「糊」进背景(hanxi 零发光纪律不变)
+        x: 1px; y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: (parent.width - 2px) / 2;
+        border-width: 1px;
+        border-color: root.tone == 1 ? Theme.danger.with-alpha(0.28)
+            : root.tone == 2 ? Theme.info.with-alpha(0.28)
+            : root.tone == 3 ? Theme.ok.with-alpha(0.28)
+            : Theme.border_strong.with-alpha(0.5);
+    }
+    ipath := Path {
+        x: (parent.width - StateMetrics.art-icon) / 2;
+        y: (parent.height - StateMetrics.art-icon) / 2;
+        width: StateMetrics.art-icon;
+        height: StateMetrics.art-icon;
+        // viewbox 16 网格 → 24px 画布由 Slint 自动缩放(不引第二套图标尺寸)
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: FbGlyphs.commands(root.kind);
+        stroke: root.tone == 1 ? Theme.danger
+            : root.tone == 2 ? Theme.info
+            : root.tone == 3 ? Theme.ok : Theme.text_2;
+        stroke-width: Theme.btn_icon_stroke;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+// ── 空态 ──
+// 用于「页面一行都没有」:既可以是正常空(第一次用),也可以是筛完没命中。
+export component EmptyState inherits Rectangle {
+    in property <string> glyph: "inbox";              // 发生了什么(空箱)
+    in property <string> title;              // 发生了什么
+    in property <string> body;               // 意味着什么 / 为什么
+    in property <string> primary-text: "";   // 空串 = 不渲染动作
+    in property <string> secondary-text: "";
+    in property <string> hint: "";           // 键盘或捷径提示,空串 = 不渲染
+    callback primary();
+    callback secondary();
+
+    min-width: 0px;
+    min-height: 0px;
+
+    vl := VerticalLayout {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        alignment: center;
+        // 纵轴居中 + 横轴居中:标题/解释/动作必须同一条中轴,否则窄栏里左飘
+        cross-axis-alignment: center;
+        spacing: StateMetrics.block-gap;
+        rowart := HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: center;
+            StateArt { kind: root.glyph; }
+        }
+        texts := VerticalLayout {
+            horizontal-stretch: 0;
+            vertical-stretch: 0;
+            alignment: center;
+            spacing: StateMetrics.line-gap;
+            t1 := Text {
+                text: root.title;
+                color: Theme.text_1;
+                font-size: Theme.font_lg;
+                font-weight: 600;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                max-width: StateMetrics.card-w;
+            }
+            if root.body != "": t2 := Text {
+                text: root.body;
+                color: Theme.text_2;
+                font-size: Theme.font_md;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                max-width: StateMetrics.card-w;
+            }
+        }
+        // 动作钮缺席用 `if`(理由见加载态注释:隐形元素仍占位)
+        if root.primary-text != "" || root.secondary-text != "": btns := HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: center;
+            spacing: Theme.gap_sm;
+            if root.primary-text != "": BaigongButton {
+                text: root.primary-text;
+                tone: BtnTone.primary;
+                btn-min-w: StateMetrics.btn-w-wide;   // 两字钮不塌成方块
+                clicked => { root.primary(); }
+            }
+            if root.secondary-text != "": BaigongButton {
+                text: root.secondary-text;
+                tone: BtnTone.secondary;
+                btn-min-w: StateMetrics.btn-w-wide;
+                clicked => { root.secondary(); }
+            }
+        }
+        if root.hint != "": hint := Text {
+            text: root.hint;
+            color: Theme.text_3;
+            font-size: Theme.font_xs;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            max-width: StateMetrics.card-w;
+            horizontal-stretch: 0;
+        }
+    }
+}
+
+// ── 加载态 ──
+// progress < 0 = 不确定(三点走灯);>= 0 = 确定进度条 + 百分比。
+// 数值口径:封顶 99、完成恒 100 由 Rust/releaseinfo 侧负责(hanxi managedProgress.ts:24-29),
+// 这里只做呈现,不再加工。
+export component LoadingState inherits Rectangle {
+    in property <string> glyph: "refresh";
+    in property <string> title;               // 正在做什么
+    in property <string> body: "";            // 要多久 / 会不会有影响
+    in property <float> progress: -1;         // <0 不确定;0..1 确定进度
+    in property <string> progress-text: "";
+    in property <bool> running: true;
+
+    min-width: 0px;
+    min-height: 0px;
+
+    // 走灯相位:Timer 是 Slint 内建元素(1.19 widgets/common/menus.slint:61 同用法)
+    property <int> phase: 0;
+    tick := Timer {
+        interval: 240ms;
+        running: root.running;
+        triggered => { root.phase = Math.mod(root.phase + 1, 3); }
+    }
+
+    vl := VerticalLayout {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        alignment: center;
+        // 纵轴居中 + 横轴居中:标题/解释/动作必须同一条中轴,否则窄栏里左飘
+        cross-axis-alignment: center;
+        spacing: StateMetrics.block-gap;
+        rowart := HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: center;
+            StateArt { kind: root.glyph; tone: 2; }
+        }
+        texts := VerticalLayout {
+            horizontal-stretch: 0;
+            vertical-stretch: 0;
+            alignment: center;
+            spacing: StateMetrics.line-gap;
+            t1 := Text {
+                text: root.title;
+                color: Theme.text_1;
+                font-size: Theme.font_lg;
+                font-weight: 600;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                max-width: StateMetrics.card-w;
+            }
+            if root.body != "": t2 := Text {
+                text: root.body;
+                color: Theme.text_2;
+                font-size: Theme.font_md;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                max-width: StateMetrics.card-w;
+            }
+        }
+        // 走灯 / 进度条二选一:必须用 `if` 真缺席,不能用 visible —— Slint 里
+        // visible:false 的子元素照样占布局位,点会被隐形轨道挤到左边(实测截图坐实)
+        barcell := VerticalLayout {
+            vertical-stretch: 0;
+            alignment: center;
+            spacing: Theme.gap_xs;
+            line := HorizontalLayout {
+                vertical-stretch: 0;
+                alignment: center;
+                spacing: Theme.gap_sm;
+                if root.progress < 0: dots := HorizontalLayout {
+                    vertical-stretch: 0;
+                    alignment: center;
+                    spacing: Theme.gap_xs;
+                    for d[idx] in 3: Rectangle {
+                        width: StateMetrics.line-gap;
+                        height: StateMetrics.line-gap;
+                        border-radius: StateMetrics.line-gap / 2;
+                        background: Theme.info;
+                        opacity: Math.mod(root.phase + idx, 3) == 0 ? 1 : (Math.mod(root.phase + idx, 3) == 1 ? 0.45 : 0.2);
+                        animate opacity { duration: 240ms; }
+                    }
+                }
+                // 确定:软轨 + 主色填充(hanxi dl-bar 同形制)
+                if root.progress >= 0: track := Rectangle {
+                    vertical-stretch: 0;
+                    height: StateMetrics.bar-h;
+                    min-width: StateMetrics.card-w / 2;
+                    max-width: StateMetrics.card-w;
+                    horizontal-stretch: 1;
+                    border-radius: Theme.radius_pill;
+                    background: Theme.hover;
+                    fill := Rectangle {
+                        border-radius: Theme.radius_pill;
+                        background: Theme.teal;
+                        width: parent.width * Math.clamp(root.progress, 0, 1);
+                        animate width { duration: 150ms; }
+                    }
+                }
+            }
+            if root.progress-text != "": plab := Text {
+                text: root.progress-text;
+                color: Theme.text_2;
+                font-size: Theme.font_sm;
+                horizontal-alignment: center;
+                horizontal-stretch: 0;
+            }
+        }
+    }
+}
+
+// ── 错误态 ──
+// 一律给重试入口:错误只说明「这次没做成」,并把「会不会丢东西」写明白。
+export component ErrorState inherits Rectangle {
+    in property <string> glyph: "alert";
+    in property <string> title;               // 这次没做成什么
+    in property <string> body: "";            // 影响范围:什么还能用 / 会不会丢东西
+    in property <string> detail: "";          // 技术原文,mono 小块,空串不渲染
+    in property <string> retry-text: "重试";
+    in property <string> secondary-text: "";
+    in property <bool> busy: false;
+    callback retry();
+    callback secondary();
+
+    min-width: 0px;
+    min-height: 0px;
+
+    vl := VerticalLayout {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        alignment: center;
+        // 纵轴居中 + 横轴居中:标题/解释/动作必须同一条中轴,否则窄栏里左飘
+        cross-axis-alignment: center;
+        spacing: StateMetrics.block-gap;
+        rowart := HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: center;
+            StateArt { kind: root.glyph; tone: 1; }
+        }
+        texts := VerticalLayout {
+            horizontal-stretch: 0;
+            vertical-stretch: 0;
+            alignment: center;
+            spacing: StateMetrics.line-gap;
+            t1 := Text {
+                text: root.title;
+                color: Theme.text_1;
+                font-size: Theme.font_lg;
+                font-weight: 600;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                max-width: StateMetrics.card-w;
+            }
+            if root.body != "": t2 := Text {
+                text: root.body;
+                color: Theme.text_2;
+                font-size: Theme.font_md;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                max-width: StateMetrics.card-w;
+            }
+        }
+        // 技术原文单独一块:人话在上、原文在下,用户既能看懂也能复制去问
+        if root.detail != "": detailbox := Rectangle {
+            vertical-stretch: 0;
+            horizontal-stretch: 0;
+            width: Math.min(dl.preferred-width + StateMetrics.detail-pad * 2, StateMetrics.card-w);
+            height: dl.preferred-height + StateMetrics.detail-pad * 2;
+            border-radius: Theme.radius;
+            background: Theme.soft;
+            border-width: 1px;
+            border-color: Theme.border;
+            dl := Text {
+                x: StateMetrics.detail-pad;
+                y: StateMetrics.detail-pad;
+                width: parent.width - StateMetrics.detail-pad * 2;
+                text: root.detail;
+                color: Theme.text_2;
+                font-size: Theme.font_xs;
+                font-family: Theme.mono_font;
+                wrap: word-wrap;
+            }
+        }
+        if root.retry-text != "" || root.secondary-text != "": btns := HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: center;
+            spacing: Theme.gap_sm;
+            if root.retry-text != "": BaigongButton {
+                text: root.retry-text;
+                tone: BtnTone.primary;
+                glyph: BtnGlyph.refresh;
+                btn-min-w: StateMetrics.btn-w-wide;
+                enabled-state: !root.busy;
+                clicked => { root.retry(); }
+            }
+            if root.secondary-text != "": BaigongButton {
+                text: root.secondary-text;
+                tone: BtnTone.secondary;
+                btn-min-w: StateMetrics.btn-w-wide;
+                enabled-state: !root.busy;
+                clicked => { root.secondary(); }
+            }
+        }
+    }
+}
+
+// ── 内联提示条:页面已有内容、只是某一条通道坏了 / 正在忙时用(不遮内容)──
+export component NoteBar inherits Rectangle {
+    in property <string> glyph: "";
+    in property <int> tone: 0;           // 0 中性 1 危险 2 进行中 3 成功
+    in property <string> text;
+    in property <string> action-text: "";
+    callback action();
+
+    visible: text != "";
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    height: Math.max(inner.preferred-height, StateMetrics.skeleton-h);
+    min-width: 0px;
+    border-radius: Theme.radius;
+    background: root.tone == 1 ? Theme.danger_soft
+        : root.tone == 2 ? Theme.info_soft
+        : root.tone == 3 ? Theme.ok_soft : Theme.soft;
+    border-width: 1px;
+    border-color: root.tone == 1 ? Theme.danger.with-alpha(0.3)
+        : root.tone == 2 ? Theme.info.with-alpha(0.3)
+        : root.tone == 3 ? Theme.ok.with-alpha(0.3) : Theme.border;
+    inner := HorizontalLayout {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding-left: Theme.gap_md;
+        padding-right: Theme.gap_sm;
+        spacing: Theme.gap_sm;
+        ico := Rectangle {
+            visible: root.glyph != "";
+            width: Theme.btn_icon_size;
+            horizontal-stretch: 0;
+            vertical-stretch: 0;
+            ipath := Path {
+                y: (parent.height - Theme.btn_icon_size) / 2;
+                width: Theme.btn_icon_size;
+                height: Theme.btn_icon_size;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: FbGlyphs.commands(root.glyph);
+                stroke: root.tone == 1 ? Theme.danger
+                    : root.tone == 2 ? Theme.info
+                    : root.tone == 3 ? Theme.ok : Theme.text_2;
+                stroke-width: Theme.btn_icon_stroke;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+            }
+        }
+        lab := Text {
+            text: root.text;
+            min-width: 0px;
+            color: root.tone == 1 ? Theme.danger
+                : root.tone == 3 ? Theme.ok : Theme.text_1;
+            font-size: Theme.font_sm;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.action-text != "": BaigongButton {
+            text: root.action-text;
+            tone: BtnTone.secondary;
+            height: Theme.control_h_sm;
+            btn-min-w: StateMetrics.btn-w-compact;
+            vertical-stretch: 0;
+            clicked => { root.action(); }
+        }
+    }
+}
