@@ -3,7 +3,7 @@
 //! 停止链两档优雅通道(类名通道 / 按自有 PID 全窗投 WM_CLOSE),宽限耗尽才 JobObject
 //! 强杀兜底 —— 档位与出处见 [`GRACEFUL_QUIT_MS`]、[`Guard::stop`]。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bg_artifact::spec::{Messenger, ProcessRule, QuitSignal, SpawnFlags};
@@ -263,6 +263,42 @@ impl Guard {
     /// (择路在 bg-app `host_view::uptime_secs`:**pid 侧优先**,这条只兜底)。
     pub fn launched_at(&self) -> Option<SystemTime> {
         self.own_pid.and(self.launched_at)
+    }
+
+    /// 当前落位 exe(读侧:装配根对账与回归断言用,零副作用)。
+    pub fn exe_path(&self) -> &Path {
+        &self.exe
+    }
+
+    /// 把落位目录对齐到**当次「使用版本」**的目录:返回是否真的改了口。
+    ///
+    /// 为什么要这个方法(2026-12-04 机主实测「把 1.1.0 设为使用版本后,再想把 1.1.1
+    /// 设置使用,打开还是旧版本」):[`Guard::new`] 在建实例那一刻就把 `install_dir`
+    /// 折成 `exe` 烧进去,而装配根按模块缓存 Guard(同 id 复用保状态连续)。
+    /// `set_active` 只改磁盘上的指针,缓存里的守卫不知道 → 「启动」仍拉旧版本。
+    /// 消费点在 bg-app `bootstrap::take_guard`(每次借出守卫时现算对齐)。
+    ///
+    /// **在世自有实例一律不改口**(返回 false)—— 这不是保守,是事实:`exe` 除了
+    /// "下一次从哪儿拉",同时是探活的 absent/stopped 判据([`Guard::probe`] 读
+    /// `exe.exists()`)、外部同名匹配的名字源([`Guard::external_pids`] 读
+    /// `exe.file_name()`)与 spawn 的工作目录。进程已经在跑,把它的路径挪到另一个
+    /// 版本目录上,句柄(`own_proc`/`job`)虽然照旧,但状态判据会串到别的目录 ——
+    /// 运行中的实例属于旧版本,等它退出后由下一次借出自然对齐。这条判据同时就是
+    /// "切版本不会造孤儿"的保证:改口只发生在**没有人在跑**的时候。
+    ///
+    /// 改口成功顺带清探活缓存时间戳:`exe` 变了,基于旧目录得出的 absent/stopped
+    /// 读数不再是当前事实([`PROBE_TTL_MS`] 窗口里的陈旧值必须作废)。
+    pub fn relocate_to(&mut self, install_dir: &Path) -> bool {
+        if self.own_pid.is_some_and(bg_win32::process::is_alive) {
+            return false;
+        }
+        let next = install_dir.join(&self.rule.exe);
+        if next == self.exe {
+            return false;
+        }
+        self.exe = next;
+        self.state.checked_at_ms = 0;
+        true
     }
 
     /// 启动:先收旧代残留(**新代不得续用旧管道**,hanxi 靠「上一代 Wait 收口才许
@@ -1144,5 +1180,82 @@ mod tests {
     async fn wait_ready_without_probe_follows_generation() {
         let g = Guard::new("frpc-like".into(), PathBuf::from("."), rule(None));
         assert!(!g.wait_ready().await.unwrap(), "未起却报就绪");
+    }
+
+    /// **缺陷闸(2026-12-04 机主实测)**:切「使用版本」后「启动」仍打开旧版本。
+    /// 根因在这里 —— `Guard::new` 把 `install_dir` 烧成 `exe`,缓存实例不认新指针。
+    /// 本闸钉住 `relocate_to` 的三档事实:改口、无需改口、拒不改口。
+    #[test]
+    fn relocate_follows_the_active_version_dir() {
+        let tmp = std::env::temp_dir().join(format!("bgproc_relocate_{}", std::process::id()));
+        let a = tmp.join("tool_1.1.0");
+        let b = tmp.join("tool_1.1.1");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let mut g = Guard::new("reloc".into(), a.clone(), rule_named("tool.exe", None));
+        assert_eq!(g.exe_path(), a.join("tool.exe"), "建实例即烧进当时的目录");
+
+        assert!(
+            g.relocate_to(&b),
+            "没人在跑就必须改口到当前使用版本(否则「启动」拉旧 exe)"
+        );
+        assert_eq!(g.exe_path(), b.join("tool.exe"));
+        assert_eq!(
+            g.state().checked_at_ms,
+            0,
+            "exe 变了,基于旧目录的探活读数必须作废(PROBE_TTL 陈旧值不得续用)"
+        );
+        // 同一个目录再对齐一次 = 无事发生(不谎报"改了口")
+        assert!(!g.relocate_to(&b), "目录没变就不算改口");
+        assert_eq!(g.pid(), None, "对齐动作本身不得动实例身份");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// **S4 红线**:自有实例在世时,切版本**不得**把它的路径挪走,也不得丢身份。
+    /// "在世"用本测试进程自己的 pid 表示(它当然活着,且本用例只读它、绝不碰它) ——
+    /// 合成规则指向不存在的 exe,所以任何路径都不会真启动/真结束任何东西。
+    #[test]
+    fn relocate_never_repoints_a_live_instance() {
+        let tmp = std::env::temp_dir().join(format!("bgproc_relocate_live_{}", std::process::id()));
+        let a = tmp.join("tool_1.1.0");
+        let b = tmp.join("tool_1.1.1");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let mut g = Guard::new("reloc-live".into(), a.clone(), rule_named("tool.exe", None));
+        let alive = std::process::id();
+        g.own_pid = Some(alive);
+        // 先让探活读数"新鲜"一次:拒不改口时,这份缓存也不该被动过
+        g.state.checked_at_ms = now_ms();
+        assert!(
+            !g.relocate_to(&b),
+            "运行中的实例属于旧版本目录:改口会把状态判据串到别的目录上(孤儿形状)"
+        );
+        assert_eq!(
+            g.exe_path(),
+            a.join("tool.exe"),
+            "在世实例的 exe 必须原封不动"
+        );
+        assert_eq!(g.pid(), Some(alive), "切版本不得丢掉自有 pid");
+        assert_ne!(g.state().checked_at_ms, 0, "没改口就不该作废探活缓存");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// 自有实例**已经退出**(pid 不在世)时,缓存守卫必须能被改口 —— 这条是
+    /// "外部退出后再切版本,下一次启动仍走当前使用版本"的前提。
+    #[test]
+    fn relocate_repoints_after_the_instance_is_gone() {
+        let tmp = std::env::temp_dir().join(format!("bgproc_relocate_dead_{}", std::process::id()));
+        let a = tmp.join("tool_1.1.0");
+        let b = tmp.join("tool_1.1.1");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let mut g = Guard::new("reloc-dead".into(), a.clone(), rule_named("tool.exe", None));
+        g.own_pid = Some(NO_SUCH_PID);
+        assert!(
+            g.relocate_to(&b),
+            "必不存在的 pid 不构成在世实例,必须放行改口"
+        );
+        assert_eq!(g.exe_path(), b.join("tool.exe"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

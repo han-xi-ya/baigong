@@ -298,6 +298,195 @@ impl Ui {
             .map(|c| c.latest.to_string())
             .unwrap_or_default()
     }
+
+    /// 实例那一组可见位(状态档, 色档, PID 文案, 运行时长文案)—— 轮询只该动这些。
+    fn instance_view(&self) -> (String, i32, String, String) {
+        let h = self.win.global::<HostedState>();
+        (
+            h.get_status().to_string(),
+            h.get_status_tone(),
+            h.get_pid_text().to_string(),
+            h.get_uptime_text().to_string(),
+        )
+    }
+    /// 存储那一组(安装目录体积文案, 数据目录体积文案):轮询必须一个字都不改。
+    fn size_view(&self) -> (String, String) {
+        let h = self.win.global::<HostedState>();
+        (
+            h.get_install_size_text().to_string(),
+            h.get_data_size_text().to_string(),
+        )
+    }
+    /// 导航行 / 首页卡片的状态徽标(目录侧与页仓必须同源)。
+    fn badge_status(&self, id: &str) -> (String, String) {
+        let navs = self.win.get_nav_items();
+        let cards = self.win.get_cards();
+        let nav = (0..navs.row_count())
+            .find(|&i| navs.row_data(i).is_some_and(|n| n.id == id))
+            .and_then(|i| navs.row_data(i))
+            .map(|n| n.status.to_string())
+            .unwrap_or_default();
+        let card = (0..cards.row_count())
+            .find(|&i| cards.row_data(i).is_some_and(|c| c.id == id))
+            .and_then(|i| cards.row_data(i))
+            .map(|c| c.status.to_string())
+            .unwrap_or_default();
+        (nav, card)
+    }
+
+    /// 发一条常驻轮询的实例状态事件(等价 `pump::status_events` 产出物的形状)。
+    fn instance_event(&mut self, module: &str, state: serde_json::Value) {
+        self.core.router.emit(Event::Instance {
+            module: module.into(),
+            state,
+        });
+        self.pump();
+    }
+}
+
+/// **缺陷 2 的绘制闸**(2026-12-04 机主实测「我启动后,直接在外部退出截图功能,百工还是运行」):
+/// 常驻轮询广播的 `Event::Instance` 落屏时必须满足五件事 ——
+/// ① 一个事件之内页仓徽标、PID、时长、目录侧(导航行/卡片)全部改口,不等手动刷新;
+/// ② **一条新命令都不许投**:重拉总览 = 版本树 + 远端 + 体积 walk,5s 一遍就是白烧
+///    (判据见 `pump::observe_round` 与 `pump::status_events` 的 hanxi 对照注);
+/// ③ 存储那一组原封不动:这是"轮询不触发磁盘扫描"在界面上的可见证据(缓存里的旧数
+///    必须还在原位;真要扫就必然被覆写或被失效清掉);
+/// ④ 强杀那颗钮能只凭状态事件长回来/收回去(靠页仓记下的**声明位** `terminate_slot`,
+///    不必为此重拉总览);
+/// ⑤ 用户正在看的身份框数据一个字都不碰(框里的身份是弹层私有位)。
+fn instance_status_poll_scenarios() {
+    use bg_app::host_view;
+    use bg_win32::terminate::{Presence, TargetInfo};
+
+    let cap = host_view::capabilities(
+        bg_modules::airsnip::spec(),
+        &std::path::PathBuf::from("D:\\d"),
+    );
+    let overview = |status: &str, pid: serde_json::Value| {
+        serde_json::json!({
+            "status": status, "installed": ["1.1.1"], "releases": [],
+            "actions": cap["actions"], "pid": pid,
+            "install_size_text": "1.2 GB", "data_size_text": "3 MB",
+            "install_files": 812, "uptime_secs": 120,
+        })
+    };
+    let mut ui = Ui::new(8);
+    ui.command("open", "airsnip", "");
+    let opened = ui.take(HostedCommand::Overview);
+    ui.reply(&opened, overview("running", serde_json::json!(4242)));
+    assert_eq!(ui.status(), "running", "前置:总览说在跑");
+    assert_eq!(
+        ui.size_view(),
+        ("1.2 GB".into(), "3 MB".into()),
+        "前置:体积已上屏"
+    );
+    assert_eq!(
+        ui.badge_status("airsnip"),
+        ("running".into(), "running".into()),
+        "目录侧与页仓同源"
+    );
+
+    // ① 机主在 airsnip 自己的界面里退出截图 → 下一拍轮询读到 stopped
+    ui.instance_event(
+        "airsnip",
+        serde_json::json!({ "status": "stopped", "pid": null }),
+    );
+    assert_eq!(
+        ui.status(),
+        "stopped",
+        "外部退出必须在一个轮询周期内改口,不许等机主手动刷新"
+    );
+    let (status, tone, pid_text, uptime) = ui.instance_view();
+    assert_eq!((status.as_str(), tone), ("stopped", 0), "stopped = 中性档");
+    assert_eq!(
+        (pid_text.as_str(), uptime.as_str()),
+        ("", ""),
+        "实例没了就没有 PID 与运行时长可说,陈账必须清"
+    );
+    assert_eq!(
+        ui.badge_status("airsnip"),
+        ("stopped".into(), "stopped".into()),
+        "导航行与卡片跟着页仓一起改口"
+    );
+    // ② 没有重拉:状态事件之后不许有任何命令
+    assert!(
+        ui.commands.try_recv().is_err(),
+        "状态事件不得顺手重拉总览(那是每 5s 一趟版本树+远端+体积 walk)"
+    );
+    // ③ 存储那一组原封不动
+    assert_eq!(
+        ui.size_view(),
+        ("1.2 GB".into(), "3 MB".into()),
+        "轮询不扫磁盘:已上屏的体积文案必须留在原处"
+    );
+    // 等值事件不再改屏(与 `status_events` 的广播去重同为"只在真变了才动")
+    ui.instance_event(
+        "airsnip",
+        serde_json::json!({ "status": "stopped", "pid": null }),
+    );
+    assert_eq!(ui.status(), "stopped");
+    assert!(
+        ui.commands.try_recv().is_err(),
+        "等值事件连一次重拉都不该引发"
+    );
+
+    // ④ 机主自己又开了一个实例 → external + pid:那颗强杀钮只凭状态事件就该长回来
+    ui.instance_event(
+        "airsnip",
+        serde_json::json!({ "status": "external", "pid": 4321 }),
+    );
+    assert_eq!(ui.status(), "external");
+    assert_eq!(
+        ui.instance_view().2,
+        "PID 4321",
+        "轮询带的 pid 要直接上屏(不重拉总览)"
+    );
+    assert_eq!(
+        ui.terminate_cap(),
+        host_view::TERMINATE_ACTION,
+        "强杀钮靠页仓记下的声明位复原,不必重拉总览"
+    );
+
+    // ⑤ 框开着的时候外部实例被退出:徽标照改,身份一个字都不动
+    ui.command("terminate", "airsnip", &ui.terminate_cap());
+    let args = ui.take_module_cmd(host_view::TERMINATE_ACTION);
+    assert_eq!(args["stage"], "probe", "点钮只发探测");
+    let info = TargetInfo {
+        pid: 4321,
+        name: "airsnip_it.exe".into(),
+        image_path: Some("d:\\bg\\versions\\airsnip\\1.1.1\\airsnip_it.exe".into()),
+        started_at: Some(
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1700000000),
+        ),
+        parent_pid: Some(9999),
+        siblings_with_same_name: vec![4400],
+        descendants: Vec::new(),
+        presence: Presence::Alive,
+        top_windows: 1,
+        denied: None,
+        identity_notes: Vec::new(),
+    };
+    let mut probe = host_view::terminate_probe(&info);
+    probe["ok"] = serde_json::json!(true);
+    ui.terminate_reply(probe);
+    assert_eq!(ui.confirm_kind(), 2, "身份框已开");
+    let before = ui.kill_view();
+    ui.instance_event(
+        "airsnip",
+        serde_json::json!({ "status": "absent", "pid": null }),
+    );
+    assert_eq!(
+        ui.kill_view(),
+        before,
+        "轮询不许冲掉用户正在看的确认框数据(确认时由身份令牌复核,不靠屏)"
+    );
+    assert_eq!(ui.confirm_kind(), 2, "框不因状态翻转而收");
+    assert_eq!(ui.status(), "absent", "但徽标要说实话");
+    assert_eq!(ui.terminate_cap(), "", "目标不在场 → 那颗钮收掉");
+    assert!(
+        ui.commands.try_recv().is_err(),
+        "整段场景一条命令都不该多投"
+    );
 }
 
 fn main() {
@@ -936,10 +1125,13 @@ fn main() {
     // ── D23 铺面后的下发闸:新三家声明的 terminate 钮真的长到界面上(见函数头注)──
     terminate_button_reaches_all_declaring_modules();
 
+    // ── 缺陷 2 的绘制闸:常驻实例状态轮询的事件只改实例位、不重拉、不冲框 ──
+    instance_status_poll_scenarios();
+
     println!(
         "ui_navigation: routing, theme persistence, search, clipboard feedback, \
          correlated actions, duplicate suppression, failures, confirmation, \
-         home reachability and per-module state survival OK"
+         home reachability, per-module state survival and instance-status polling OK"
     );
 }
 
@@ -984,14 +1176,25 @@ fn capability_gate_scenarios() {
         );
     }
     // ② 槽位与真 spec 对得上:字段带三条各归其位,工具条只剩命令钮,行内只剩 set_active
+    // **2026-12-04 机主撤下「贴图」钮**(`bg-modules/src/airsnip/spec.rs` 的 actions 里
+    // pin 已删,台账 `commands.table` 的 40002 原样保留)→ 下发面天然只剩 shot/settings。
+    // 这里按声明面读数断言,不写死"应该有几颗":撤钮不该要求测试同步改数字。
     assert_eq!(
         ui.toolbar_ids(),
-        vec![
-            "shot".to_string(),
-            "pin".to_string(),
-            "settings".to_string()
-        ],
+        cap["actions"]
+            .as_array()
+            .expect("actions 是数组")
+            .iter()
+            .filter(|a| a["slot"].as_str() == Some("toolbar"))
+            .filter_map(|a| a["id"].as_str())
+            .map(str::to_string)
+            .collect::<Vec<String>>(),
         "工具条 = slot toolbar 的那批"
+    );
+    assert_eq!(
+        ui.toolbar_ids(),
+        vec!["shot".to_string(), "settings".to_string()],
+        "工具条当前就是这两颗(撤 pin 后的实况)"
     );
     assert_eq!(
         ui.row_action_ids(),

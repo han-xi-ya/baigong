@@ -41,13 +41,23 @@ fn main() -> Result<()> {
         radar_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     bootstrap::spawn_dispatch(&core, cmd_rx);
-    // 雷达:启动一次性一轮(hanxi 口径无常驻 ticker),20s 后跑,不与首屏取数抢带宽
+    // 雷达:启动一次性一轮(hanxi 同口径:`internal/updatewatch/scheduler.go:130-132`
+    // 「不注册任何周期任务」,只有 startDelay 后的一次首检),20s 后跑,不与首屏取数抢带宽
     radar::spawn_startup(&core, std::time::Duration::from_secs(20));
 
     // 7. UI:主窗 + 事件泵
     let win = AppWindow::new()?;
     let pump_models = pump::seed_catalog(&win, &core);
     pump::wire_commands(&win, &core, &pump_models);
+    // 常驻**实例状态**轮询(5s):外部把被托管程序退了,界面必须自己发现。
+    // 间隔/去重/让开在途的判据全在 pump(照 hanxi 各模块 service 的 watchInterval 形制);
+    // 这里只给收手位:退出编排先置 stop,再 kill_tree(runtime drop 是兜底)。
+    let status_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    pump::spawn_status_watch(
+        &core,
+        pump_models.status_ledger.clone(),
+        status_stop.clone(),
+    );
     // 主题先恢复再进事件循环:避免深色档启动闪浅色(hanxi 防闪三保险的最低配)
     pump::restore_theme(&win, &core.state_root);
 
@@ -100,13 +110,34 @@ fn main() -> Result<()> {
     // 事件循环:托盘由 bg-win32 的 Shell_NotifyIcon 挂(不是 Slint SystemTrayIcon),
     // 因此窗口隐藏后没有任何东西保活 —— 必须用 until_quit 变体,
     // 否则"关窗=藏进托盘"会变成"关窗=进程退出"(阶段 4 真机 WM_CLOSE 验出)。
-    // 真退出只有两条路:托盘菜单「退出」→ quit_event_loop,或退出编排。
+    // 真退出的常规入口:托盘菜单「退出」→ quit_event_loop(冒烟钩子走同一条)。
     // 注:原 `win.run()` 自带显示;换成裸循环后必须自己 show。
+
+    // 冒烟钩子(仅调试构建 + 显式环境变量):**定时真退出**。
+    // 为什么需要:生产侧唯一的常规退出入口是托盘菜单「退出」,而通知区图标没法自动化点击
+    // (阶段 4 台账里"托盘恢复/退出必须机主动手"就是这条卡着)。没有这个钩子,
+    // "退出编排 + 托盘收线程(NIM_DELETE/DestroyIcon)"就只能靠机主亲手验,
+    // 或者用 taskkill 强杀 —— 后者**跳过清理**,会在通知区留一个幽灵图标。
+    // 这里走的是与菜单同一句 `quit_event_loop`,所以验的是真退出路径,不是另一条捷径。
+    #[cfg(debug_assertions)]
+    if let Ok(ms) = std::env::var("BG_SMOKE_QUIT_MS") {
+        match ms.parse::<u64>() {
+            Ok(ms) => {
+                tracing::info!(ms, "冒烟:定时真退出(与托盘「退出」同一条 quit 路径)");
+                slint::Timer::single_shot(std::time::Duration::from_millis(ms), || {
+                    let _ = slint::quit_event_loop();
+                });
+            }
+            Err(e) => tracing::warn!(%e, "BG_SMOKE_QUIT_MS 不是数字 —— 忽略,不静默当 0"),
+        }
+    }
+
     win.show()?;
     slint::run_event_loop_until_quit()?;
 
-    // 8. 退出编排:kill_tree 全托管 → journal 收尾 → 托盘收线程(_tray drop)
-    //    runtime 随 core drop 关停;单实例锁随 boot drop 释放
+    // 8. 退出编排:常驻轮询先收手(不要在杀进程的同时还发状态事件)→
+    //    kill_tree 全托管 → journal 收尾(runtime 随 core drop 关停;单实例锁随 boot drop 释放)
+    status_stop.store(true, std::sync::atomic::Ordering::Relaxed);
     shutdown::orchestrate(&core);
     if let Some(mut t) = tray.take() {
         bg_win32::tray::stop(&mut t);

@@ -576,7 +576,11 @@ fn reveal_dir(what: &str, dir: Option<std::path::PathBuf>, missing: &str) -> Rep
 ///    "没在跑"**,误报 absent 会诱导用户在进程活着时卸载(§3-T-B)。
 ///
 /// 没有落位目录(`exe_dir = None`)= 未安装 → `("absent", None)`:这是事实,不是探活失败。
-async fn instance_probe(
+///
+/// `pub(crate)` 是**判据单源**的要求:常驻状态轮询([`crate::pump::observe_round`])必须
+/// 与总览/强杀读同一个"这个模块的实例现在算什么",另写一份探活 = 徽标与动作对象能漂到
+/// 两个人身上(档案 #2/#29 同族)。
+pub(crate) async fn instance_probe(
     core: &Arc<Core>,
     spec: &'static bg_artifact::spec::Spec,
     exe_dir: Option<std::path::PathBuf>,
@@ -755,6 +759,13 @@ async fn terminate_flow(
 /// absent/stopped/running/external/unknown),在途拒绝走 [`busy_note`] 的通用句 ——
 /// 拿"启动中"去描述一次并发的卸载,是把话术表当成真的状态源(档案 #32 的镜像)。
 pub const COMMAND_STATES: &[&str] = &["absent", "stopped", "running", "external", "unconfirmed"];
+
+/// 「这一档算不算有实例在场」—— 判据单源:总览的 `is_running` 与泵的版本行圆点重算
+/// 必须用同一个谓词(此前这两处各写一遍匹配串就是档案 #2 的漂移形状)。
+/// `unconfirmed` 刻意不在内:判不了不等于在场,拿它点亮"在跑"就是假成功。
+pub fn instance_present(status: &str) -> bool {
+    matches!(status, "running" | "external" | "starting")
+}
 
 /// 投递之后等"可对账窗"出现的上限。**`airsnip.overlay`(截图)与 `airsnip.settings`(设置)
 /// 共用这一位**——同一趟复探逻辑、同一个等待时长,不给某个动词单开一档(口径分裂的源头)。
@@ -1057,15 +1068,10 @@ async fn win_command_flow(
         return undelivered(&state);
     }
     let mut started_now = false;
-    // 共享 Guard 表:自有实例的 pid 只在表里,投给"哪个实例"必须以它为准
-    let mut guard = core
-        .guards
-        .lock()
-        .unwrap()
-        .remove(spec.id)
-        .unwrap_or_else(|| {
-            bg_process::Guard::new(spec.id.into(), dir.clone(), spec.process.clone())
-        });
+    // 共享 Guard 表:自有实例的 pid 只在表里,投给"哪个实例"必须以它为准。
+    // 冷启动(stopped 档)要拉的是**当次使用版本**的 exe,所以这里同样走 [`take_guard`]
+    // —— 缓存实例的目录不能被上一次操作烧死(缺陷形状见那里的头注)。
+    let mut guard = take_guard(&core.guards, spec, &dir);
     if state == "stopped" {
         // 冷启动要独占(hanxi `s.holder.Enter()` 同形,`airsnip/service.go:437-441`):
         // 并发点击在"全局单实例交接"下会多起一个自灭的进程,把表里的 own_pid 指到死 pid 上。
@@ -1198,7 +1204,7 @@ async fn hosted_overview(
             ("unconfirmed".to_string(), None)
         }
     };
-    let running = matches!(status.as_str(), "running" | "external" | "starting");
+    let running = instance_present(&status);
     let (mut remote, remote_error, update): (
         Vec<serde_json::Value>,
         Option<String>,
@@ -1525,7 +1531,53 @@ enum GuardOp {
     Activate,
 }
 
-/// Guard 借用表(装过才可能有):按 spec 现造;同 id 复用保状态连续。
+/// 借出该模块的守卫(装配根**唯一入口**):缓存实例复用保状态连续,但落位目录
+/// 一律对齐到**当次解析出的「使用版本」**。
+///
+/// 缺陷形状(2026-12-04 机主实测「把 1.1.0 设为使用版本后,再想把 1.1.1 设置使用,
+/// 打开还是旧版本」):取出的实例是**上一次操作**建的,而 [`bg_process::Guard::new`]
+/// 在那一刻就把当时的 `install_dir` 折成 `exe` 烧进实例;缓存复用之后没人再问
+/// "现在的使用版本是谁"。于是 active 指针换了、守卫还指着旧目录,「启动」拉起的
+/// 仍是旧版本 —— 指针本身没错([`Tree::current_exe_dir`] 早已是"active 优先、
+/// 失效回落最新已装"),错在**目录被缓存二次固化**。
+///
+/// 形状选择:**借出时对齐,而不是换 active 时作废缓存**。
+/// ① 作废/重建 Guard 会把 `own_proc`/`job`/`stdio` 这些**在世实例的句柄**一起丢掉,
+///    等于把"切版本"变成"造孤儿"(S4 红线:托管进程不得在百工退出后残留);
+///    重建后那个实例也没人再能停它。
+/// ② 另一种形状是让 Guard 持有"解析函数"而非固定 `PathBuf`,但那要把版本树判读
+///    灌进 bg-process —— 目录怎么算属于落位面([`bg_artifact::Tree`])的事实,
+///    守卫层只该知道"我从哪个 exe 起的"。装配根是两者唯一的交汇处,对齐就在这儿做。
+/// ③ 运行中的实例怎么办:判据收在 [`bg_process::Guard::relocate_to`] —— 自有进程在世
+///    时拒不改口(句柄与 exe 归属都是旧版本的事实),所以切版本既不丢句柄、也不会把
+///    探活判据串到别的目录上;等它退出,下一次借出自然对齐到新的使用版本。
+///
+/// grace 档位:spec.process.grace_ms 随 ProcessRule 一并入 Guard —— bg-process 已把
+/// 数值位收成单源(`guard.rs::new` 直接吃 rule.grace_ms,None 落引擎默认 2000),
+/// 装配根无需再调 with_grace_ms;档位映射由 tests/spec_wiring.rs 钉死。
+/// TODO(接线,bg-process 所有权,本轮禁改):`guard.rs` 的 `args: self.rule.args.clone()`
+/// 原样透传,占位符(%VER% 之类)未展开——piik/frpc 的动态 args 模板波由
+/// bg-process 负责人落地,已随本轮结果上报 Main。
+pub(crate) fn take_guard(
+    guards: &Mutex<std::collections::HashMap<String, bg_process::Guard>>,
+    spec: &'static bg_artifact::spec::Spec,
+    exe_dir: &std::path::Path,
+) -> bg_process::Guard {
+    let mut guard = guards.lock().unwrap().remove(spec.id).unwrap_or_else(|| {
+        bg_process::Guard::new(spec.id.into(), exe_dir.to_path_buf(), spec.process.clone())
+    });
+    // 缓存实例的目录必须是**这一次**的使用版本目录(拒绝改口 = 有在世实例,原样保留)
+    if guard.relocate_to(exe_dir) {
+        tracing::debug!(
+            module = spec.id,
+            exe = %guard.exe_path().display(),
+            "守卫落位目录已对齐当前使用版本"
+        );
+    }
+    guard
+}
+
+/// 总览与启停共用的 Guard 借用(取表 → 对齐目录 → 交动作)。
 async fn with_guard(
     core: &Arc<Core>,
     tree: &Tree<'_>,
@@ -1537,21 +1589,9 @@ async fn with_guard(
         Ok(None) => return Reply::err(format!("{} 未安装,先下载", spec.id)),
         Err(e) => return Reply::err(e),
     };
-    let mut guard = core
-        .guards
-        .lock()
-        .unwrap()
-        .remove(spec.id)
-        .unwrap_or_else(|| {
-            // grace 档位:spec.process.grace_ms 随 ProcessRule 一并入 Guard ——
-            // bg-process 已把数值位收成单源(guard.rs:88 `new` 直接吃 rule.grace_ms,
-            // None 落引擎默认 2000),装配根无需再调 with_grace_ms;档位映射由
-            // tests/spec_wiring.rs 钉死。
-            // TODO(接线,bg-process 所有权,本轮禁改):guard.rs:147 `args: self.rule.args.clone()`
-            // 原样透传,占位符(%VER% 之类)未展开——piik/frpc 的动态 args 模板波由
-            // bg-process 负责人落地,已随本轮结果上报 Main。
-            bg_process::Guard::new(spec.id.into(), exe_dir.clone(), spec.process.clone())
-        });
+    // 目录一律现算现对齐(缺陷根因与形状见 [`take_guard`] 头注):`exe_dir` 这一位
+    // 早就跟着 active 走了,烧住旧目录的是**缓存下来的守卫实例本身**。
+    let mut guard = take_guard(&core.guards, spec, &exe_dir);
     let out = match op {
         GuardOp::Start => guard
             .start()
@@ -1929,6 +1969,25 @@ mod tests {
         assert_eq!(a.phrase_for("absent"), "已投递(无法确认送达)");
     }
 
+    /// 取 airsnip 声明面里的命令动作。**`pin` 已按机主要求移除**(2026-12-04「不要贴图按钮」),
+    /// 但 `Unprovable` 那一档的分流判据必须继续被证到 —— 所以这里回退到合成条目,
+    /// 让测试**不依赖 airsnip 是否声明贴图**;若哪天又声明了 pin,走的是真条目,同样有效。
+    fn command_action(spec: &bg_artifact::spec::Spec, verb: &str) -> bg_artifact::spec::ToolAction {
+        spec.actions
+            .iter()
+            .find(|x| x.id == verb)
+            .cloned()
+            .unwrap_or_else(|| match verb {
+                "pin" => bg_artifact::spec::ToolAction {
+                    id: "pin".into(),
+                    label: "贴图".into(),
+                    proof_class: bg_artifact::spec::ProofClass::Unprovable,
+                    ..Default::default()
+                },
+                other => panic!("{other} 既不在 airsnip 声明面,也没有合成替身"),
+            })
+    }
+
     /// **复探与置前的分流判据**:复探看不看 = spec 的 `proof_class`;置前做不做 = 方言表的
     /// `focus_windows`。两条轴各自单源,谁也不从谁推出来:
     /// - airsnip 的 `commands.table` 列出 overlay/pin/settings 三个窗类(hanxi
@@ -1970,9 +2029,9 @@ mod tests {
         // 真实声明面的读数:airsnip 三颗钮的复探分流
         let spec = bg_modules::airsnip::spec();
         let read = |verb: &str, class: &str, focus: Option<&str>| {
-            let a = spec.actions.iter().find(|x| x.id == verb).unwrap();
+            let a = command_action(spec, verb);
             (
-                proof_window_for(a, &cmd(Some(class), focus)),
+                proof_window_for(&a, &cmd(Some(class), focus)),
                 cmd(Some(class), focus).focus_window,
             )
         };
@@ -2024,8 +2083,14 @@ mod tests {
     #[test]
     fn every_command_state_has_its_own_honest_receipt() {
         let spec = bg_modules::airsnip::spec();
-        for verb in ["shot", "pin", "settings"] {
-            let a = spec.actions.iter().find(|x| x.id == verb).unwrap();
+        // **只遍历真能被点到的动作**。`pin` 已按机主要求从 airsnip 声明面移除
+        // (2026-12-04「不要贴图按钮」),界面上不存在这颗钮,给它编一套"未装档下一步"
+        // 话术是**为不存在的交互造判据** —— 那正是本仓一路在防的反模式。
+        // Unprovable 那一档的分流与回执形状仍由两条测试覆盖,且都不依赖 airsnip 声明 pin:
+        //   - `proof_gate_follows_spec_not_dialect_table`(合成替身,只判"复探/置前"两轴)
+        //   - `unprovable_receipt_never_claims_completion`(通用话术不许宣布做成)
+        for verb in ["shot", "settings"] {
+            let a = command_action(spec, verb);
             // 复探类名一律按方言表给的样子构造(pin 也有类名,但判据档不许用它):
             // 走的是执行面同一个 `proof_window_for` 闸,不在测试里重抄一遍分流规则
             let class = match verb {
@@ -2034,7 +2099,7 @@ mod tests {
                 _ => bg_modules::airsnip::CLASS_SETTINGS,
             };
             let proof = proof_window_for(
-                a,
+                &a,
                 &WinCommand {
                     id: bg_modules::airsnip::CMD_SHOT,
                     proof_window: Some(class.to_string()),
@@ -2050,7 +2115,7 @@ mod tests {
                 brought: None,
             };
             for state in COMMAND_STATES {
-                let line = command_state_line(a, state);
+                let line = command_state_line(&a, state);
                 assert!(
                     !line.contains("已截图") && !line.contains("已贴图"),
                     "{line}"
@@ -2058,7 +2123,7 @@ mod tests {
                 // 每档的状态话术都得是一句话,不能空着上屏
                 assert!(!line.trim().is_empty(), "{verb}/{state} 空话术");
                 // 未投递档的通用形状:红档、只发 reason、不改场上事实
-                let v = command_payload(spec.name_cn, a, state, false, None);
+                let v = command_payload(spec.name_cn, &a, state, false, None);
                 assert_eq!(
                     v["ok"],
                     serde_json::json!(false),
@@ -2079,9 +2144,9 @@ mod tests {
             // **投递只能发生在这三档**(absent/unconfirmed 两档流程根本走不到这里,
             // 见 `win_command_flow` 的两处早退):回执 = 状态话术 + 事实句
             for state in ["stopped", "running", "external"] {
-                let line = command_state_line(a, state);
+                let line = command_state_line(&a, state);
                 let started = state == "stopped";
-                let d = command_payload(spec.name_cn, a, state, started, Some(&facts));
+                let d = command_payload(spec.name_cn, &a, state, started, Some(&facts));
                 // 红档泵读 `reason`、绿档读 `message`(判据在 `pump::apply_event`),
                 // 这里按 `ok` 取自己那一键,不许两边都摸
                 let ok = d["ok"] == serde_json::json!(true);
@@ -2122,19 +2187,154 @@ mod tests {
                 );
             }
             // 未装 / 判不了两档的正面要求:说不出"已投递",但要说清下一步
-            let absent = command_payload(spec.name_cn, a, "absent", false, None);
+            let absent = command_payload(spec.name_cn, &a, "absent", false, None);
             let msg = absent["reason"].as_str().unwrap();
             assert!(
                 msg.contains("下载"),
                 "未装档必须指名下一步(hanxi service_test.go:409 口径):{msg}"
             );
             assert!(!msg.contains("已投递"), "没投递不许说已投递:{msg}");
-            let unc = command_payload(spec.name_cn, a, "unconfirmed", false, None);
+            let unc = command_payload(spec.name_cn, &a, "unconfirmed", false, None);
             let unc = unc["reason"].as_str().unwrap();
             assert!(
                 unc.contains("没有投递") || unc.contains("无法确认"),
                 "判不了档要说什么都没做:{unc}"
             );
         }
+    }
+
+    // ── 缺陷闸(2026-12-04 机主实测「切了使用版本,启动还是旧版本」)───────────────
+    // 判据:每次借出守卫都以**当次 active 解析出的目录**对齐([`take_guard`]);
+    // "运行中的实例不改口、不丢句柄"那条在 bg-process `Guard::relocate_to` 的
+    // `relocate_never_repoints_a_live_instance` 里钉(本层拿不到 `own_pid`,也不该拿)。
+    // 零真进程、零网络、只在临时目录里自造自清(档案 #32)。
+
+    /// 合成 spec:落位面只需要"版本目录 + 根上锚点",其余全默认。
+    fn reloc_spec() -> &'static bg_artifact::spec::Spec {
+        static SPEC: std::sync::LazyLock<bg_artifact::spec::Spec> =
+            std::sync::LazyLock::new(|| bg_artifact::spec::Spec {
+                id: "guard-reloc",
+                name_cn: "守卫对账",
+                source: bg_artifact::spec::Source::None,
+                asset: bg_artifact::spec::AssetRule::PortableZip {
+                    pattern: "x".into(),
+                },
+                layout: bg_artifact::spec::Layout {
+                    tree_prefix: "guard-reloc_".into(),
+                    anchor: "tool.exe".into(),
+                    fallback: None,
+                    ..Default::default()
+                },
+                process: bg_artifact::spec::ProcessRule {
+                    exe: "tool.exe".into(),
+                    ..Default::default()
+                },
+                update: bg_artifact::spec::UpdateRule {
+                    radar: bg_artifact::spec::RadarPolicy::StableOnly,
+                    strip_suffixes: Vec::new(),
+                },
+                quirks: bg_artifact::spec::Quirks::default(),
+                ..Default::default()
+            });
+        &SPEC
+    }
+
+    /// 造一棵装了 1.1.0 / 1.1.1 的假落位树(各自根上有非空锚点),返回临时根与树视图。
+    fn reloc_tree(tag: &str) -> (std::path::PathBuf, Tree<'static>) {
+        let root = std::env::temp_dir().join(format!("bgreloc_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let spec = reloc_spec();
+        for v in ["1.1.0", "1.1.1"] {
+            let d = root
+                .join(spec.id)
+                .join(format!("{}{}", spec.layout.tree_prefix, v));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("tool.exe"), b"MZ fake anchor").unwrap();
+        }
+        (root.clone(), Tree::open(root, spec))
+    }
+
+    type GuardTable = std::sync::Mutex<std::collections::HashMap<String, bg_process::Guard>>;
+
+    /// **缺陷 1 的正闸**:设 active=A → 借出的守卫解析到 A;设 active=B → 借出的守卫
+    /// 必须解析到 B(**不许还是 A**)。中间那一步"用完放回缓存"照 `with_guard` 的形状,
+    /// 于是这条闸真的经过"缓存复用"那条路径 —— 把 `take_guard` 里的对齐删掉它就红。
+    #[test]
+    fn cached_guard_follows_the_active_version_on_borrow() {
+        let (root, tree) = reloc_tree("follow");
+        let spec = reloc_spec();
+        let guards: GuardTable = Default::default();
+
+        tree.set_active("1.1.0")
+            .expect("已装且有锚点的版本必须能被设为使用版本");
+        let a = tree.current_exe_dir().unwrap().expect("1.1.0 已落位");
+        // 模拟"以 1.1.0 启动过一次":借出 → 用完放回缓存(同 id 复用保状态连续)
+        let g = take_guard(&guards, spec, &a);
+        assert_eq!(
+            g.exe_path(),
+            a.join("tool.exe"),
+            "设 active=1.1.0 → 「启动」必须解析到 1.1.0 的 exe"
+        );
+        guards.lock().unwrap().insert(spec.id.into(), g);
+
+        tree.set_active("1.1.1").expect("切到 1.1.1");
+        let b = tree.current_exe_dir().unwrap().expect("1.1.1 已落位");
+        assert_ne!(a, b, "两档不在同一目录,否则这条闸没有意义");
+        let g = take_guard(&guards, spec, &b);
+        assert_eq!(
+            g.exe_path(),
+            b.join("tool.exe"),
+            "缺陷形状:切了使用版本后借出的守卫仍指着旧目录 → 「启动」打开旧版本"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 对齐动作不得伪造实例身份:没起过进程,pid 就必须是 None
+    /// (拿陈旧缓存冒充"在跑"是假成功,档案 #32)。
+    #[test]
+    fn take_guard_alignment_invents_no_instance() {
+        let (root, tree) = reloc_tree("identity");
+        let spec = reloc_spec();
+        let guards: GuardTable = Default::default();
+        tree.set_active("1.1.1").unwrap();
+        let dir = tree.current_exe_dir().unwrap().unwrap();
+        let g = take_guard(&guards, spec, &dir);
+        assert_eq!(g.key, spec.id, "守卫键仍是模块 id(缓存按它复用)");
+        assert_eq!(g.exe_path(), dir.join("tool.exe"));
+        assert_eq!(g.pid(), None, "借出与对齐都不起进程,不得凭空有 pid");
+        assert!(
+            guards.lock().unwrap().is_empty(),
+            "借出即取出:表里没有第二份实例(用完由调用方放回)"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// active 指针失效(版本目录被手删)时的回落档也必须穿过同一道对齐:
+    /// 守卫跟着 `current_exe_dir()` 走,而不是停在"上一次能跑通的那个目录"。
+    #[test]
+    fn cached_guard_follows_the_fallback_after_active_dies() {
+        let (root, tree) = reloc_tree("fallback");
+        let spec = reloc_spec();
+        let guards: GuardTable = Default::default();
+        tree.set_active("1.1.0").unwrap();
+        let a = tree.current_exe_dir().unwrap().unwrap();
+        let g = take_guard(&guards, spec, &a);
+        guards.lock().unwrap().insert(spec.id.into(), g);
+
+        // 1.1.0 被手删(卸载没走账本):指针失效 → 解析回落到最新已装 1.1.1
+        std::fs::remove_dir_all(&a).unwrap();
+        let dir = tree.current_exe_dir().unwrap().expect("回落档判读成功");
+        assert_eq!(
+            dir.file_name().map(|n| n.to_string_lossy().into_owned()),
+            Some("guard-reloc_1.1.1".into()),
+            "active 失效必须回落到最新已装(判据见 Tree::resolve_current)"
+        );
+        let g = take_guard(&guards, spec, &dir);
+        assert_eq!(
+            g.exe_path(),
+            dir.join("tool.exe"),
+            "回落档也必须对齐,否则「启动」撞一个已经不存在的目录"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

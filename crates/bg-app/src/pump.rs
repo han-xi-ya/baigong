@@ -6,6 +6,8 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bg_rpc::{Command, Event, HostedCommand, Router, Subscriber, ThemeMode};
@@ -36,6 +38,206 @@ impl Drop for OnceTimer {
     fn drop(&mut self) {
         self.0.stop();
     }
+}
+
+// ── 常驻实例状态轮询 ──────────────────────────────────────────────────────────
+//
+// 缺陷形状(2026-12-04 机主实测「我启动后,直接在外部退出截图功能,百工还是运行」):
+// 泵此前**没有任何常驻 ticker** —— `wire_commands` 的"手动查更"注释自陈「启动一轮 +
+// 手动,无常驻 ticker」,`main.rs` 只在启动后 20s 跑一轮雷达。于是"实例在外部被人关了"
+// 这件事没有任何东西会去发现:界面停在「运行」,强杀入口的判据也是陈的。
+//
+// **对照 hanxi 的实证(它是有的,不是百工该有的口径)**:
+// - 间隔与起法:`internal/modules/airsnip/service.go:28-31` `watchInterval = 5 *
+//   time.Second  // 外部实例感知轮询间隔`;`service.go:103-126` 的 `activate()` 里
+//   `time.NewTicker(watchInterval)`,每拍只做一件事:`s.engine.RefreshExternal()`。
+//   bcu/bili23/ccswitch/dbx/ddnsgo/everything/flclash/gonavi/guoheview/heukms/keyviz/
+//   litemonitor/openidea/papertodo/paseo/piclite/piik/quicklook/recordly/rufus/
+//   rustdesk/subnetdesk/translucenttb 同一常量同一起法(逐包 grep 实证)。
+// - 它轮询**什么**:`packages/go/supervisor/engine.go:324-345` 的 `RefreshExternal`
+//   —— 只跑进程探针(classify → probe.Inspect)校正 external/stopped,**不碰磁盘、
+//   不重拉列表**;"自有实例的存活由引擎 hold 的进程句柄感知,不需要轮询"
+//   (`airsnip/service.go:101-102` 原注)。
+// - 怎么不抢用户的屏:① 在途不刷(`engine.go:330-332`,原文「仅对静止态生效:
+//   running/starting/stopping 时探测到的正是自己,会误导状态机」);② 探针瞬时失败
+//   就不改变状态(`engine.go:334-337`「间隙补偿下一轮再来」);③ 广播去重在状态机里
+//   (`engine.go:570-616`:`changed` 为假就不 `emit`,原话「无变化不广播」);
+//   ④ 另外在每次 `GetStatus`/`dispatch` 前**即时校正一次**(`service.go:393-404`、
+//   `:468-472`),轮询只是那三条的兜底,不是唯一入口 —— 百工的对偶是总览/命令钮本来
+//   就现算 `instance_probe`,所以这里只补"常驻"这一漏。
+
+/// 轮询间隔 = hanxi `airsnip/service.go:30` 的 `watchInterval`(5s),取实证值不另立档。
+pub const STATUS_POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+/// 睡眠切片。轮询用**小步睡眠 + 累计判据**而不是"一次睡满 5s":
+/// ① 退出编排不必等完整一拍(每片之间检查 stop 位);
+/// ② 周期判据收在 [`PollClock::due`]，可由假时钟钉住,不依赖定时器精度。
+const STATUS_POLL_SLICE: Duration = Duration::from_millis(500);
+
+/// 一轮观测到的实例事实。词表与总览下发的 `status` 同源(判据 =
+/// [`crate::bootstrap::instance_probe`] 的返回域,即 [`crate::bootstrap::COMMAND_STATES`])。
+/// `pid` 进比较是有意的:同一档换个 pid 也是新事实 —— 徽标话术没变,但运行时长与
+/// 「结束外部实例」的目标变了,不重画就是把旧身份留在屏上。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Observed {
+    pub status: String,
+    pub pid: Option<u32>,
+}
+
+/// 界面上**此刻显示的**实例档(轮询去重账)。一张表两个写侧:
+/// 总览落地([`UiModels::record_status`])与轮询广播([`status_events`])。
+/// 为什么比的是"屏上写着什么"而不是"我上一轮读到什么":用户手动刷新拿到的可能比
+/// 轮询更新,与自己的历史比会把这条更新当成"没变"永久漏掉(档案 #2 的陈旧副本形状)。
+pub type StatusLedger = Arc<Mutex<HashMap<String, Observed>>>;
+
+/// 纯函数:本轮可信读数 → 需要广播的事件,并就地更新账。
+/// **只产出真变了的那些**(hanxi `supervisor/engine.go:570-616` 的 `changed` 闸,
+/// 原话「无变化不广播」)。表里没有这个模块 = 屏上从没取过数(导航徽标的出厂值
+/// "absent" 是占位符,不是观测),这一轮的读数就是新事实 → 照发。
+pub fn status_events(
+    ledger: &mut HashMap<String, Observed>,
+    round: &[(String, Observed)],
+) -> Vec<Event> {
+    let mut out = Vec::new();
+    for (module, obs) in round {
+        if ledger.get(module).is_some_and(|had| had == obs) {
+            continue;
+        }
+        out.push(Event::Instance {
+            module: module.clone(),
+            // 载荷只带实例档本身:体积/账本/远端列表一律不在这里(见 [`observe_round`])
+            state: serde_json::json!({ "status": obs.status, "pid": obs.pid }),
+        });
+        ledger.insert(module.clone(), obs.clone());
+    }
+    out
+}
+
+/// 假时钟可钉的周期判据:第一轮在 `interval` 之后(不与首屏取数抢,同
+/// [`crate::radar::spawn_startup`] 的"延迟一轮"口径),此后每满一个间隔扫一轮。
+pub struct PollClock {
+    interval_ms: u64,
+    next_due_ms: u64,
+}
+
+impl PollClock {
+    pub fn new(interval: Duration) -> Self {
+        let interval_ms = interval.as_millis() as u64;
+        Self {
+            interval_ms,
+            next_due_ms: interval_ms,
+        }
+    }
+
+    /// `now_ms` = 单调毫秒(测试由假时钟喂,生产由 `Instant::elapsed` 喂)。
+    pub fn due(&mut self, now_ms: u64) -> bool {
+        if now_ms < self.next_due_ms {
+            return false;
+        }
+        // 基准按**实际到点时刻**推进,不是 `+= interval_ms`:一次卡顿(系统休眠、
+        // 探针慢)之后 `+=` 会连续补扫,把"每 5s 一轮"变成突发。这里的代价只是
+        // 周期偶尔长半拍,而补扫的代价是多烧几轮进程枚举。
+        self.next_due_ms = now_ms + self.interval_ms;
+        true
+    }
+
+    /// 下一拍的应然时刻(假时钟断言用)。
+    pub fn next_due_ms(&self) -> u64 {
+        self.next_due_ms
+    }
+}
+
+/// 要观测的模块 = 挂了落位 spec 的那些。判据是数据([`bg_modules::Module::spec`]
+/// 是否在场),与 `bootstrap::dispatch_hosted` 的接管判据同一条,不立 id 名单。
+/// `hidden` 条目不进(同 [`crate::radar::check_all`] 的理由:目录侧没有它的徽标行,
+/// 扫了也无处可看,还白烧一轮进程枚举)。
+pub fn hosted_targets(core: &Core) -> Vec<&'static bg_artifact::spec::Spec> {
+    core.registry
+        .catalog()
+        .into_iter()
+        .filter(|e| !e.hidden)
+        .filter_map(|e| core.registry.get(e.id).and_then(|m| m.spec()))
+        .collect()
+}
+
+/// 一轮真观测:逐模块现算「使用版本」落位目录 → [`crate::bootstrap::instance_probe`]。
+///
+/// **刻意不碰体积统计**:那是 [`crate::sizes`] 的目录 walk(一次几十 ms 起),只在总览
+/// 里做;轮询只要"进程在不在场"这一件事 —— hanxi 同形(`RefreshExternal` 走
+/// `probe.Inspect` 的进程枚举,`supervisor/engine.go:349-367`,零磁盘 IO)。
+/// 两档不进这一轮(旧档保留、因此不广播):
+/// ① 该模块有在途托管请求(`Core::hosted_inflight`)= 用户正在操作它。这是 hanxi
+///    "running/starting/stopping 不刷"(`engine.go:330-332`)在百工的等价物:
+///    百工的这三档都由在途请求罩着,拿轮询读数去盖动作结果就是抢用户的屏;
+/// ② 目录判读失败 / `unconfirmed` —— hanxi `engine.go:334-337`「探针瞬时失败:
+///    不改变状态(间隙补偿下一轮再来)」。读不准就翻徽标,比不翻更坏。
+pub async fn observe_round(
+    core: &Arc<Core>,
+    targets: &[&'static bg_artifact::spec::Spec],
+) -> Vec<(String, Observed)> {
+    let mut round = Vec::new();
+    for spec in targets {
+        if core.hosted_inflight.lock().unwrap().contains(spec.id) {
+            continue;
+        }
+        let tree = bg_artifact::Tree::open(core.versions_root.clone(), spec);
+        let dir = match tree.current_exe_dir() {
+            Ok(dir) => dir,
+            Err(e) => {
+                tracing::debug!(%e, module = spec.id, "状态轮询:落位目录判读失败,本轮不改状态");
+                continue;
+            }
+        };
+        let (status, pid) = crate::bootstrap::instance_probe(core, spec, dir).await;
+        if status == "unconfirmed" {
+            continue;
+        }
+        round.push((spec.id.to_string(), Observed { status, pid }));
+    }
+    round
+}
+
+/// 起常驻轮询:`main` 在建好事件泵之后调一次,`stop` 位由退出编排/关窗路径置起。
+/// 广播走 [`Event::Instance`](bg-rpc 早已有的档位),绘制侧见 [`apply_instance_status`]。
+pub fn spawn_status_watch(core: &Arc<Core>, ledger: StatusLedger, stop: Arc<AtomicBool>) {
+    let targets = hosted_targets(core);
+    let router = core.router.clone();
+    let watch = Arc::clone(core);
+    core.runtime.handle().spawn(async move {
+        let mut clock = PollClock::new(STATUS_POLL_INTERVAL);
+        let started = std::time::Instant::now();
+        loop {
+            tokio::time::sleep(STATUS_POLL_SLICE).await;
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            if !clock.due(started.elapsed().as_millis() as u64) {
+                continue;
+            }
+            let round = observe_round(&watch, &targets).await;
+            let events = status_events(&mut ledger.lock().unwrap(), &round);
+            if !events.is_empty() {
+                tracing::debug!(n = events.len(), "状态轮询:实例档有变,广播");
+            }
+            for ev in events {
+                router.emit(ev);
+            }
+        }
+    });
+}
+
+/// 轮询档的运行时长文案:事件载荷只有 `status`/`pid`,没有后端的 `uptime_secs`,
+/// 所以按 pid 现取启动时刻 —— 与总览缺该键时的回落档同一条链
+/// ([`crate::host_view::uptime_secs`] → `bg_win32::process::start_time`);
+/// 拿不到就是空串,由 T-A 按"空不渲染"隐藏(不补 0、不编"刚刚")。
+fn polled_uptime_text(status: &str, pid: Option<u64>) -> slint::SharedString {
+    if !matches!(status, "running" | "external" | "starting" | "quitting") {
+        return "".into();
+    }
+    crate::host_view::uptime_secs(pid, None)
+        .as_u64()
+        .map(|secs| crate::host_view::human_uptime(secs).into())
+        .unwrap_or_default()
 }
 
 /// 托管页的按模块分仓(N2):切页不丢数据,后台事件写进各页自己的仓,
@@ -72,9 +274,13 @@ struct HostedPage {
     band_data: slint::SharedString,
     band_shortcut: slint::SharedString,
     band_repo: slint::SharedString,
-    /// 「结束外部实例」那颗钮的能力位(= `slot == host_view::SLOT_TERMINATE` 那条动作的 id)。
-    /// 与 band_* 同机制,但**多一道运行时闸**:只有总览报 `external` 且拿到了 pid 才写值
-    /// (判据与理由见 `state.slint` 的 `terminate` 注释;不满足就是空串 = 钮整件缺席)。
+    /// 「结束外部实例」那颗钮的**声明位**(= `slot == host_view::SLOT_TERMINATE` 那条
+    /// 动作的 id,与总览同一份下发)。为什么单独存:`terminate` 是"声明位 ∧ 运行时闸"的
+    /// 合成结果,而状态轮询只带来运行时档 —— 没有这一位就只能重拉总览才能把钮放回去
+    /// (那正是缺陷 2 要消掉的白烧)。空串 = 这个模块没有这个入口。
+    terminate_slot: slint::SharedString,
+    /// 「结束外部实例」那颗钮的**可见位**(声明位 ∧ 这一页真的看见外部实例在场;
+    /// 判据与理由见 `state.slint` 的 `terminate` 注释)。不满足 = 空串 = 钮整件缺席。
     terminate: slint::SharedString,
     has_main_window: bool,
     has_stdout_log: bool,
@@ -150,6 +356,7 @@ impl HostedPage {
             band_shortcut: "".into(),
             band_repo: "".into(),
             // 同上:首帧没有总览,这颗钮不出场(不许先摆钮再等后端说话)
+            terminate_slot: "".into(),
             terminate: "".into(),
             has_main_window: false,
             has_stdout_log: false,
@@ -190,9 +397,27 @@ pub struct UiModels {
     /// 为什么不缓存进页仓:它不是页面状态,是机主的持久偏好 —— 缓存就多一处真相源,
     /// 而这份文件小(getpid 级 IO),读一次比维持一致性便宜(档案 #2)。
     state_root: std::path::PathBuf,
+    /// 界面上此刻显示的实例档(常驻轮询的去重账;判据与出处见 [`status_events`])。
+    /// 为什么挂在泵而不挂 `Core`:`Core` 是跨线程的装配根(它不该知道"屏上写着什么"),
+    /// 而这份账的语义**就是**屏幕现状 —— 写侧只有落屏点(总览落地 / 轮询广播)。
+    pub status_ledger: StatusLedger,
 }
 
 impl UiModels {
+    /// 总览落地 = 屏上此刻显示的实例档 → 记进去重账。
+    /// 为什么必须由落屏点记:轮询若与"自己上一轮的读数"比,一次用户手动刷新拿到的
+    /// 更新档会被当成"没变"永久漏掉(档案 #2 的陈旧副本形状);比"屏上写着什么"才成立。
+    pub fn record_status(&self, module: &str, status: &str, pid: Option<u64>) {
+        self.status_ledger.lock().unwrap().insert(
+            module.to_owned(),
+            Observed {
+                status: status.to_owned(),
+                // >u32 的异形数不是 Windows pid,不截断(同 host_view::uptime_secs 的口径)
+                pid: pid.and_then(|p| u32::try_from(p).ok()),
+            },
+        );
+    }
+
     fn page(&self, module: &str) -> Rc<RefCell<HostedPage>> {
         self.pages
             .borrow_mut()
@@ -307,6 +532,7 @@ pub fn seed_catalog(win: &AppWindow, core: &Core) -> UiModels {
         requests: Rc::new(RefCell::new(Requests::default())),
         tx: core.router.command_sender(),
         state_root: core.state_root.clone(),
+        status_ledger: Arc::new(Mutex::new(HashMap::new())),
     };
     win.set_cards(ModelRc::from(Rc::new(VecModel::from(cards))));
     win.set_nav_items(ModelRc::from(Rc::new(VecModel::from(navs))));
@@ -1209,7 +1435,119 @@ pub fn pump_once(weak: &Weak<AppWindow>, router: &Router, sub: &mut Subscriber, 
     }
 }
 
-/// 红点与卡片"最新版"落位(导航条目 + 首页卡片同一判据,不分两套)。
+/// 目录侧的实例徽标(导航行 + 首页卡片)唯一写入体:总览落地与实例状态轮询共用,
+/// 判据不留第二份。**等值不写**:`set_row_data` 会让 Slint 重建该条目 ——
+/// 5s 一轮的等值写就是白重绘(缺陷 2 的"只在真变了才重绘"落在绘制侧的闸)。
+/// `installed` = 已装版本串:只有总览能给(它数过账本);轮询不带账本事实,传 `None`
+/// 就是不动这一位(拿"没有"当"空的"会把已装显示抹掉)。
+fn set_badge_status(win: &AppWindow, module: &str, status: &str, installed: Option<&str>) {
+    let navs = win.get_nav_items();
+    for i in 0..navs.row_count() {
+        let Some(mut item) = navs.row_data(i).filter(|n| n.id == module) else {
+            continue;
+        };
+        if item.status != status {
+            item.status = status.into();
+            navs.set_row_data(i, item);
+        }
+        break;
+    }
+    let cards = win.get_cards();
+    for i in 0..cards.row_count() {
+        let Some(mut item) = cards.row_data(i).filter(|c| c.id == module) else {
+            continue;
+        };
+        let want_installed: slint::SharedString = installed
+            .map(str::to_string)
+            .unwrap_or_else(|| item.installed.to_string())
+            .into();
+        if item.status != status || item.installed != want_installed {
+            item.status = status.into();
+            item.installed = want_installed;
+            cards.set_row_data(i, item);
+        }
+        break;
+    }
+}
+
+/// 实例状态轮询的事件 → **只改实例相关的位**(缺陷 2 的落点:外部退出被托管程序后,
+/// 界面要在一个轮询周期内从「运行」变「已停止」)。
+///
+/// 为什么不是"发一条刷新命令重拉总览":总览 = 版本树 + 远端列表 + 体积统计
+/// (见 `bootstrap::hosted_overview`),每 5s 拉一遍就是把 CPU 与磁盘 walk 白烧,
+/// 而这里要改的只有四组位:徽标档 / PID / 运行时长 / 强杀钮 + 版本行的"在跑"圆点。
+///
+/// 三道相容性闸:
+/// ① 该模块有在途请求 → 不画。动作自己的总览重拉是**更新**的事实,轮询读数可能更旧,
+///    盖上去就是"用户正在操作时状态被抢"(hanxi 的对偶是 `RefreshExternal` 在
+///    running/starting/stopping 直接返回,`supervisor/engine.go:330-332`);
+///    观测侧还有一道同款闸(`observe_round` 让开 `Core::hosted_inflight`)。
+/// ② 强杀确认框的数据一个字都不碰:`kill-*` 是弹层私有的 `HostedState` 字段
+///    (见 `open_kill_dialog`/`close_kill_dialog`),本函数与 `bind_page` 都不写它们;
+///    外部实例中途没了也只影响钮的可见位,已探出来的身份仍留在框上,确认时由
+///    `Core::kill_tokens` 的 pid+路径+启动时刻复核说了算(谎报不了)。
+/// ③ 屏上已经是这个档 → 直接返回,一次 Slint 写都不发。
+fn apply_instance_status(
+    win: &AppWindow,
+    models: &UiModels,
+    module: &str,
+    value: &serde_json::Value,
+) {
+    let Some(status) = value.get("status").and_then(|v| v.as_str()) else {
+        // 异形载荷:没资格改屏(不猜档、不顺手重拉)
+        tracing::warn!(%module, "实例状态事件缺 status,忽略");
+        return;
+    };
+    let pid = value.get("pid").and_then(|v| v.as_u64());
+    if models.requests.borrow().pending.contains_key(module) {
+        return;
+    }
+    let page = models.page(module);
+    let pid_text: slint::SharedString = match pid {
+        Some(p) => format!("PID {p}").into(),
+        None => "".into(),
+    };
+    {
+        let p = page.borrow();
+        if p.status.as_str() == status && p.pid_text == pid_text {
+            return;
+        }
+    }
+    let visible = win.get_current_module();
+    {
+        let mut p = page.borrow_mut();
+        p.status = status.into();
+        p.status_tone = status_tone(status);
+        p.pid_text = pid_text.clone();
+        p.uptime_text = polled_uptime_text(status, pid);
+        // 强杀钮 = 声明位 ∧ 运行时闸,判据与总览同一条(见 `HostedPage::terminate_slot`)
+        p.terminate = if status == "external" && pid.is_some() {
+            p.terminate_slot.clone()
+        } else {
+            "".into()
+        };
+        // 版本行的"在跑"圆点:`is_running = is_current && 有实例在场`,
+        // 与后端 `host_view::release_row` 同式(在场判据也同一份:`instance_present`)
+        let running = crate::bootstrap::instance_present(status);
+        let versions = p.versions.clone();
+        for i in 0..versions.row_count() {
+            let Some(mut row) = versions.row_data(i) else {
+                continue;
+            };
+            let want = row.is_current && running;
+            if row.is_running != want {
+                row.is_running = want;
+                versions.set_row_data(i, row);
+            }
+        }
+    }
+    set_badge_status(win, module, status, None);
+    if visible == module {
+        bind_page(win, &page.borrow());
+    }
+}
+
+/// 红点与卡片"最新版"落位(导航行 + 首页卡片同一判据,不分两套)。
 /// `to` 为空 = 灭灯(已追平/未装/远端故障都不该亮)。
 fn set_update_flag(win: &AppWindow, module: &str, to: &str, pre: bool) {
     let navs = win.get_nav_items();
@@ -1573,8 +1911,11 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
             set_update_flag(win, module.as_str(), to.as_str(), pre);
             tracing::info!(%module, %to, pre, "radar hit");
         }
+        // 常驻轮询的实例档 → 只改实例相关的位,不重拉总览(三道闸与理由见
+        // [`apply_instance_status`];广播判据在 [`status_events`])
         Event::Instance { module, state } => {
             tracing::debug!(%module, %state, "instance state");
+            apply_instance_status(win, models, &module, &state);
         }
         Event::Module { .. } => {}
     }
@@ -1876,8 +2217,9 @@ fn apply_overview(
         // `pid_text`(带「PID 」前缀),自己判"external + 有 pid"就是第二份判据(档案 #2),
         // 而且还得去解析字符串。装配根下发的是裸 `pid`(见 `pid_of`),这里一次算清。
         // 不满足 = 空串 = 那颗钮整件不实例化(hosted-console 的 `if root.terminate != ""`)。
+        p.terminate_slot = band_id(crate::host_view::SLOT_TERMINATE);
         p.terminate = if status == "external" && pid_of(value).is_some() {
-            band_id(crate::host_view::SLOT_TERMINATE)
+            p.terminate_slot.clone()
         } else {
             "".into()
         };
@@ -1912,24 +2254,11 @@ fn apply_overview(
             .unwrap_or_default();
         p.action_phrases = action_phrases;
     }
-    // 目录侧状态(导航行/卡片)与可见页无关,按模块更新
-    let navs = win.get_nav_items();
-    for i in 0..navs.row_count() {
-        if let Some(mut item) = navs.row_data(i).filter(|n| n.id == module) {
-            item.status = status.into();
-            navs.set_row_data(i, item);
-            break;
-        }
-    }
-    let cards = win.get_cards();
-    for i in 0..cards.row_count() {
-        if let Some(mut item) = cards.row_data(i).filter(|c| c.id == module) {
-            item.status = status.into();
-            item.installed = version.into();
-            cards.set_row_data(i, item);
-            break;
-        }
-    }
+    // 目录侧状态(导航行/卡片)与可见页无关,按模块更新。写入体与实例状态轮询
+    // 共用同一份(判据不分叉;等值不重绘,见 [`set_badge_status`])。
+    set_badge_status(win, module, status, Some(version));
+    // 屏上此刻显示的就是这一档 → 记进轮询去重账(为什么由落屏点记,见 [`status_events`])
+    models.record_status(module, status, pid_of(value));
     // 红点随总览重算:有新版亮、追平灭(装完红点残留 = hanxi #149 的根因之一)
     match value.get("update") {
         Some(u) if u.is_object() => {
@@ -2044,4 +2373,128 @@ pub fn smoke_open(win: &AppWindow, _core: &Core, module: &str) {
             win.invoke_command("open".into(), module, "".into(), "".into());
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn obs(status: &str, pid: Option<u32>) -> Observed {
+        Observed {
+            status: status.to_string(),
+            pid,
+        }
+    }
+
+    fn hit(status: &str, pid: Option<u32>) -> Vec<(String, Observed)> {
+        vec![("airsnip".to_string(), obs(status, pid))]
+    }
+
+    /// **缺陷 2 的广播闸**:状态真翻转才发。同一档喂 N 轮只发 1 次(第一轮是
+    /// "屏上从没取过数"的新事实,后 N-1 轮等值必须沉默)。判据形状照 hanxi
+    /// `packages/go/supervisor/engine.go:570-616`:`changed` 为假就不 `emit`,
+    /// 那边原话就是「无变化不广播」。
+    #[test]
+    fn status_events_broadcast_only_on_change() {
+        let mut ledger: HashMap<String, Observed> = HashMap::new();
+        assert_eq!(
+            status_events(&mut ledger, &hit("running", Some(4242))).len(),
+            1,
+            "首轮读数要落屏(导航徽标的出厂值 absent 是占位符,不是观测)"
+        );
+        for round in 0..4 {
+            let events = status_events(&mut ledger, &hit("running", Some(4242)));
+            assert!(
+                events.is_empty(),
+                "第 {round} 轮等值读数不得广播(5s 一次的白重绘就是这么来的)"
+            );
+        }
+        // 外部退出被托管程序 → running 变 stopped:必须发,且就发在这一个周期里
+        let events = status_events(&mut ledger, &hit("stopped", None));
+        assert_eq!(events.len(), 1, "running → stopped 要广播");
+        // 同档换 pid(外部实例重启了):运行时长与强杀目标都变了,不是等值
+        assert_eq!(
+            status_events(&mut ledger, &hit("external", Some(7))).len(),
+            1
+        );
+        assert_eq!(
+            status_events(&mut ledger, &hit("external", Some(8))).len(),
+            1,
+            "同 status 换 pid 不得被当成没变"
+        );
+        assert_eq!(
+            ledger["airsnip"],
+            obs("external", Some(8)),
+            "账要跟着最新读数"
+        );
+    }
+
+    /// 事件载荷只带实例档本身:体积、账本、远端列表一律不进这条事件
+    /// (带着它们 = 变相每 5s 重拉整页,缺陷 2 明令禁止的白烧)。
+    #[test]
+    fn status_event_carries_only_instance_facts() {
+        let mut ledger: HashMap<String, Observed> = HashMap::new();
+        let events = status_events(&mut ledger, &hit("running", Some(1)));
+        let Event::Instance { module, state } = events.into_iter().next().expect("一条事件")
+        else {
+            panic!("只应产出 Event::Instance");
+        };
+        assert_eq!(module, "airsnip");
+        let mut keys: Vec<&str> = state
+            .as_object()
+            .expect("载荷是对象")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["pid", "status"],
+            "载荷必须只有 status/pid:多一个键就是往轮询里塞重拉"
+        );
+        assert_eq!(state["status"], "running");
+        assert_eq!(state["pid"], serde_json::json!(1));
+    }
+
+    /// 本轮没有可信读数(探活失败 / 模块在途)→ 旧档保留、不广播。
+    /// 出处 hanxi `engine.go:334-337`「探针瞬时失败:不改变状态(间隙补偿下一轮再来)」:
+    /// 读不准就翻徽标,比不翻更坏(用户眼前的状态被一次抖动改掉)。
+    #[test]
+    fn status_round_without_reading_keeps_the_ledger() {
+        let mut ledger: HashMap<String, Observed> = HashMap::new();
+        ledger.insert("airsnip".to_string(), obs("running", Some(9)));
+        assert!(status_events(&mut ledger, &[]).is_empty());
+        assert_eq!(
+            ledger["airsnip"].status, "running",
+            "没有读数的一轮不得把徽标翻成别的档"
+        );
+        assert_eq!(ledger["airsnip"].pid, Some(9));
+    }
+
+    /// **假时钟钉住周期**:5s 一轮(hanxi `airsnip/service.go:30` `watchInterval` 实证值),
+    /// 第一拍不早于一个间隔(不与首屏取数抢),此后每满一轮才扫。
+    #[test]
+    fn poll_clock_period_is_hanxi_five_seconds() {
+        assert_eq!(
+            STATUS_POLL_INTERVAL,
+            Duration::from_secs(5),
+            "间隔取 hanxi 实证值,不另立档"
+        );
+        assert!(
+            STATUS_POLL_SLICE < STATUS_POLL_INTERVAL,
+            "睡眠切片必须显著短于周期,否则 stop 位形同虚设"
+        );
+        let mut clock = PollClock::new(STATUS_POLL_INTERVAL);
+        assert!(!clock.due(0), "启动即扫 = 与首屏取数抢");
+        assert!(!clock.due(4_999), "满 5s 之前不许扫");
+        assert!(clock.due(5_000));
+        assert!(!clock.due(9_999));
+        assert!(clock.due(10_000));
+        // 迟到一拍(系统休眠/探针慢):下一拍按**实际到点时刻**推进,不连续补扫
+        let mut late = PollClock::new(STATUS_POLL_INTERVAL);
+        assert!(late.due(20_000));
+        assert_eq!(late.next_due_ms(), 25_000, "迟到不得变成突发补扫");
+        assert!(!late.due(24_999));
+        assert!(late.due(25_000));
+    }
 }

@@ -1308,21 +1308,27 @@ mod tests {
             "截图的送达判据就是 overlay 窗在场(spec.rs 的 shot 条目引 prober.go:24-27)"
         );
         assert_eq!(shot["phrase"], "已投递(等待目标窗出现确认)");
-        assert_eq!(row("pin")["proof_class"], "Unprovable");
-        assert_eq!(row("pin")["phrase"], "已投递(无法确认送达)");
-        // pin 的分态位必须自带"为什么确认不了"(hanxi `service.go:515` 的口径):
-        // 通用回执只说无法确认,不说明"没反应可能本就正常",信息量不够
+        // **贴图已从 airsnip 声明面移除**(机主 2026-12-04 原话:「不要贴图按钮」)。
+        // 下发面因此也不许有它 —— 与上面 ④ 快捷方式同一处理方式:声明面收、能力面留。
+        // Unprovable 那一档的分流判据**没有丢 coverage**:它由
+        // `bootstrap::proof_gate_follows_spec_not_dialect_table` 用合成条目继续钉住
+        // (那条测试不依赖 airsnip 是否声明 pin)。
+        let published: Vec<&str> = cap["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_str().unwrap_or_default())
+            .collect();
         assert!(
-            bg_modules::airsnip::spec()
+            !published.contains(&"pin"),
+            "airsnip 不该再下发 pin 动作(机主已要求去掉贴图钮):{published:?}"
+        );
+        assert!(
+            !bg_modules::airsnip::spec()
                 .actions
                 .iter()
-                .find(|a| a.id == "pin")
-                .unwrap()
-                .title_for
-                .iter()
-                .filter(|(s, _)| s == "running" || s == "stopped" || s == "external")
-                .all(|(_, text)| text.contains("剪贴板无位图")),
-            "贴图每个会投递的档都得解释它为什么确认不了"
+                .any(|a| a.id == "pin"),
+            "airsnip 声明面必须已经没有 pin —— 只藏钮不删声明,下一个人会以为漏接"
         );
         assert!(
             shot["title_for"].as_array().is_some_and(|v| !v.is_empty()),
@@ -1544,7 +1550,6 @@ mod tests {
         assert_eq!(ids.len(), wired, "下发条数 = 能力位为 Wired 的条数");
         for id in [
             "shot",
-            "pin",
             "settings",
             "open_dir",
             "open_config_dir",
