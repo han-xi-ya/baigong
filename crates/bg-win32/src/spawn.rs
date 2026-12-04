@@ -158,8 +158,8 @@ impl ChildEnds {
 #[cfg(windows)]
 pub(crate) fn make_stdio() -> Result<(ChildEnds, StdioChannel)> {
     use windows::Win32::Foundation::{
-        DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, HANDLE_FLAG_INHERIT,
-        INVALID_HANDLE_VALUE, SetHandleInformation,
+        DuplicateHandle, SetHandleInformation, DUPLICATE_SAME_ACCESS, HANDLE, HANDLE_FLAG_INHERIT,
+        INVALID_HANDLE_VALUE,
     };
     use windows::Win32::Security::SECURITY_ATTRIBUTES;
     use windows::Win32::System::Pipes::CreatePipe;
@@ -300,13 +300,16 @@ impl AttrList {
 
     pub fn list(&mut self) -> windows::Win32::System::Threading::LPPROC_THREAD_ATTRIBUTE_LIST {
         windows::Win32::System::Threading::LPPROC_THREAD_ATTRIBUTE_LIST(
-            self.buf.as_mut_ptr() as *mut core::ffi::c_void,
+            self.buf.as_mut_ptr() as *mut core::ffi::c_void
         )
     }
 
     /// 挂继承白名单(句柄数 = 恰好三个子端 dup;不带白名单的 bInheritHandles=TRUE
     /// 会把父进程全部可继承句柄泄给托管进程)。
-    pub fn update_handle_list(&mut self, handles: &[windows::Win32::Foundation::HANDLE]) -> Result<()> {
+    pub fn update_handle_list(
+        &mut self,
+        handles: &[windows::Win32::Foundation::HANDLE],
+    ) -> Result<()> {
         use windows::Win32::System::Threading::{
             UpdateProcThreadAttribute, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
         };

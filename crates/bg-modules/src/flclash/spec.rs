@@ -238,9 +238,9 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // 面的既有文案,不是"执行前必须先说的后果预告";百工侧不替 hanxi 编一句新的
     // (该说的内容由方言层按 flclash/mod.rs 的实测话术走 statusLine 通道,不进 spec)
     quit_advisory: String::new(),
-    // 未列字段走 ..Default::default();MSIX 包身份四元组已收进 InstallChannel::Msix
-    // 变体参数(契约轮 2026-12-04),flclash 无涉
-    ..Default::default()
+    // MSIX 包身份四元组已收进 InstallChannel::Msix 变体参数(契约轮 2026-12-04),
+    // flclash 无涉。本构造子已列全字段,故不写 `..Default::default()` ——
+    // clippy `useless_struct_pattern` 在闸门 `-D warnings` 下会炸。
 });
 
 pub(crate) const ENTRY: CatalogEntry = CatalogEntry {

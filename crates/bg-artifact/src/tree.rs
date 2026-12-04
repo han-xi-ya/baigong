@@ -39,8 +39,102 @@ impl<'a> Tree<'a> {
         Self { root, spec }
     }
 
-    fn module_dir(&self) -> PathBuf {
+    /// 该模块的版本树根(百工新增:体积缓存失效要按子树清,见 bg-app::sizes)。
+    pub fn module_dir(&self) -> PathBuf {
         self.root.join(self.spec.id)
+    }
+
+    /// 「使用版本」指针文件(与版本目录同级,故 `installed_dirs()` 的"只看目录"过滤天然跳过它)。
+    ///
+    /// **hanxi 未实现成文件,百工新增**:hanxi 把这个状态放在它的 settings 库里
+    /// (`airsnip/service.go:311-322 SetActiveVersion` → `s.store.SetActive`),
+    /// 百工侧没有为单个模块状态开一张全局表,指针随版本树走有三条硬好处:
+    /// ① 卸载整棵 `versions/<id>/` 时指针同灭,不会留下指向空气的孤儿态;
+    /// ② bg-app 不需要新的落盘位置与迁移代码;
+    /// ③ 一个文件的损坏只影响一个模块(读不出来即回落"最新已装",见 [`Tree::current_exe_dir`])。
+    fn active_marker(&self) -> PathBuf {
+        self.module_dir().join("active.txt")
+    }
+
+    /// 指针原文(不做有效性判断;有效性校验在 [`Tree::resolve_current`] 里,
+    /// 因为"有效"取决于当次枚举到的已装集合,不能脱离它单判)。
+    fn read_active_raw(&self) -> Option<String> {
+        let raw = std::fs::read_to_string(self.active_marker()).ok()?;
+        let v = raw.trim().to_string();
+        (!v.is_empty()).then_some(v)
+    }
+
+    /// 设定「使用版本」:先校验该版本真已落位且锚点在场,再写指针。
+    ///
+    /// 判据照 hanxi `airsnip/service.go:310-322`(先 `manager.ResolveExe(targetVersion)`
+    /// 失败即回错、成功才 `store.SetActive`)+ `version/manager.go:126-131`
+    /// (锚点必须"存在、非目录、普通文件、非零字节")。**未装/锚点没了的版本一律拒**,
+    /// 不许写一个下次启动会自愈掉的指针来假装成功。
+    pub fn set_active(&self, version: &str) -> Result<()> {
+        let hit = self
+            .installed_dirs()?
+            .into_iter()
+            .find(|(v, _)| v == version)
+            .ok_or_else(|| Error::Tx(format!("未装版本 {version},不能设为使用版本")))?;
+        if !has_anchor(&hit.1, &self.spec.layout.anchor) {
+            return Err(Error::Tx(format!(
+                "版本 {version} 目录里没有 {},拒绝设为使用版本",
+                self.spec.layout.anchor
+            )));
+        }
+        let marker = self.active_marker();
+        std::fs::write(&marker, version.as_bytes()).map_err(|e| Error::Io {
+            path: marker,
+            source: e,
+        })
+    }
+
+    /// 清指针(未装/切回"自动最新"时用)。文件不存在 = 已是干净态,返回 Ok。
+    pub fn clear_active(&self) -> Result<()> {
+        let marker = self.active_marker();
+        match std::fs::remove_file(&marker) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(Error::Io {
+                path: marker,
+                source: e,
+            }),
+        }
+    }
+
+    /// 当前生效版本号的**唯一判据**:active 指针有效则用它,否则取最新已装。
+    /// 落位根为 None 时这里也必须是 None(不许报一个没落位的版本号)。
+    pub fn current_version(&self) -> Result<Option<String>> {
+        Ok(self.resolve_current()?.map(|(v, _)| v.to_string()))
+    }
+
+    /// active 优先解析:`Ok(None)` = 一个都没装(不是"读不到")。
+    ///
+    /// 顺序照 hanxi `airsnip/service.go:600-616 resolveActiveVersion` 的三档:
+    /// ① active 已设定且 `ResolveExe` 成功 → 用它;
+    /// ② active 已设定但版本被卸载/损坏 → **清空指针自愈**,回落到 ③
+    ///    (原文「已设定的版本被卸载/损坏:清空自愈,回退最新已装」);
+    /// ③ 无 active → 版本列表降序首位(= 本仓 [`Tree::installed_dirs`] 的首项)。
+    /// ④ 一个都没装 → None(hanxi 那一档是错误串「尚未安装任何 AirSnip 版本,
+    ///    请先在版本管理下载或导入」,引擎侧返 None,话术归调用方 —— 产品名不许进引擎)。
+    fn resolve_current(&self) -> Result<Option<(String, PathBuf)>> {
+        let dirs = self.installed_dirs()?;
+        let fallback = || dirs.first().map(|(v, p)| (v.clone(), p.clone()));
+        let Some(active) = self.read_active_raw() else {
+            return Ok(fallback());
+        };
+        let hit = dirs
+            .iter()
+            .find(|(v, _)| v == &active)
+            .filter(|(_, p)| has_anchor(p, &self.spec.layout.anchor));
+        match hit {
+            Some((v, p)) => Ok(Some((v.clone(), p.clone()))),
+            None => {
+                // ② 的自愈:指针指向的版本被卸载/锚点丢失,就地清掉,不留悬空状态
+                let _ = self.clear_active();
+                Ok(fallback())
+            }
+        }
     }
 
     /// 已安装版本目录(<id>/ 下条目;entry 前缀过滤进来了,如 openidea_)。
@@ -206,6 +300,11 @@ impl<'a> Tree<'a> {
     }
 
     /// 卸载:整目录删除 + 账记销(残留清理由方言钩子另论)。
+    ///
+    /// 若被删的正是「使用版本」,顺带清指针 —— hanxi 侧这里有个**不抄的坑**:
+    /// `airsnip/service.go:287-305` 写成「`manager.Remove` **失败**才 SetActive("")
+    /// 且无论如何 `return nil`」(删除失败被吞成成功)。百工按相反且正确的形状:
+    /// 删除成功 + 指针指向它 → 清指针;删除失败 → 原样上抛 Err。
     pub fn uninstall(&self, version: &str) -> Result<()> {
         let (_v, dir) = self
             .installed_dirs()?
@@ -215,19 +314,29 @@ impl<'a> Tree<'a> {
         std::fs::remove_dir_all(&dir).map_err(|e| Error::Io {
             path: dir,
             source: e,
-        })
+        })?;
+        if self.read_active_raw().as_deref() == Some(version) {
+            let _ = self.clear_active();
+        }
+        Ok(())
     }
 
-    /// 当前落位 exe 路径(最新已装版本)。
+    /// 当前落位 exe 路径(「使用版本」的那个,判据见 [`Tree::resolve_current`])。
     pub fn current_exe(&self) -> Result<Option<PathBuf>> {
         Ok(self
             .current_exe_dir()?
             .map(|d| d.join(&self.spec.process.exe)))
     }
 
-    /// 最新已装版本的落位根(Guard::new 的 install_dir)。
+    /// 当前落位根(Guard::new 的 install_dir、体积统计与「打开安装目录」的目标)。
+    ///
+    /// 本轮起从"最新已装"改成"**active 优先、失效回落最新已装**"(TASKS-STORAGE §2 C 的
+    /// `set_active` 要有消费点;判据形状照 hanxi `airsnip/service.go:600-616`
+    /// resolveActiveVersion 的三档)。
+    /// **行为对既有调用方零变化**:active 指针只由 [`Tree::set_active`] 写,
+    /// 在此之前磁盘上不可能出现该文件,回落档与改造前逐字相同。
     pub fn current_exe_dir(&self) -> Result<Option<PathBuf>> {
-        Ok(self.installed_dirs()?.first().map(|(_, p)| p.clone()))
+        Ok(self.resolve_current()?.map(|(_, p)| p))
     }
 }
 
@@ -835,5 +944,56 @@ mod tests {
         assert_eq!(locate_anchor(&wrapped, &hard).unwrap(), wrapped);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 「使用版本」指针五档:默认回落 / 设定生效 / 未装拒设 / 失效自愈 / 卸载清账。
+    /// 判据形状照 hanxi `airsnip/service.go:600-616`(active 优先 → 校验 → 清空自愈 → 最新已装)。
+    #[test]
+    fn active_pointer_lands_refuses_self_heals_and_clears() {
+        let root = std::env::temp_dir().join(format!("bgtree_act_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let zip = root.join("flat.zip");
+        zip_of(&["Snip.exe", "README"], &zip);
+        let t = Tree::open(root.join("v"), flat_spec());
+        let d1 = t.install(&zip, "0.1.0", None).unwrap();
+        let d2 = t.install(&zip, "0.2.0", None).unwrap();
+
+        // ① 没有指针 = 最新已装(与改造前逐字同行为,既有调用方零变化)
+        assert_eq!(t.current_exe_dir().unwrap().as_deref(), Some(d2.as_path()));
+        assert_eq!(t.current_version().unwrap().as_deref(), Some("0.2.0"));
+
+        // ② 设定旧版为使用版本 → current 立刻改口(start/探活/体积统计的目标随之换)
+        t.set_active("0.1.0").unwrap();
+        assert_eq!(t.current_exe_dir().unwrap().as_deref(), Some(d1.as_path()));
+        assert_eq!(t.current_version().unwrap().as_deref(), Some("0.1.0"));
+        assert_eq!(
+            t.current_exe().unwrap().as_deref(),
+            Some(d1.join("Snip.exe").as_path())
+        );
+
+        // ③ 未装的版本拒设:不许写一个"下次启动自愈掉"的假指针(hanxi ResolveExe 同闸)
+        assert!(matches!(t.set_active("9.9.9"), Err(Error::Tx(_))));
+
+        // ④ 锚点被手删 → 指针失效:回落到最新已装,**就地清账**不留悬空态
+        std::fs::remove_file(d1.join("Snip.exe")).unwrap();
+        assert_eq!(t.current_exe_dir().unwrap().as_deref(), Some(d2.as_path()));
+        assert!(
+            t.read_active_raw().is_none(),
+            "指向空气的指针必须被清掉,否则每次读都在重演同一个故障"
+        );
+
+        // ⑤ 卸载「使用版本」→ 指针同灭,不靠下一次读来擦
+        t.set_active("0.2.0").unwrap();
+        t.uninstall("0.2.0").unwrap();
+        assert!(t.read_active_raw().is_none());
+        assert_eq!(t.current_version().unwrap().as_deref(), Some("0.1.0"));
+
+        // 一个都没装 → None(不许报版本号)
+        t.uninstall("0.1.0").unwrap();
+        assert!(t.current_exe_dir().unwrap().is_none());
+        assert!(t.current_version().unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

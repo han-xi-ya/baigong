@@ -24,7 +24,7 @@ fn line_text(ev: &Event) -> &str {
 #[test]
 fn s5_burst_is_bounded_counts_exact_and_never_blocks() {
     const TOTAL: u64 = 1_000_000; // 10 万行/秒 × 10s
-    // 假时钟:100k 行/秒 ⇒ 第 i 行到达于 i/100 毫秒。
+                                  // 假时钟:100k 行/秒 ⇒ 第 i 行到达于 i/100 毫秒。
     let mut f = LogFlow::default();
     let mut delivered: u64 = 0;
     let mut batches: u64 = 0;
@@ -35,7 +35,16 @@ fn s5_burst_is_bounded_counts_exact_and_never_blocks() {
     let wall = Instant::now();
     for i in 0..TOTAL {
         let now_ms = i / 100; // 10000 行/毫秒 ⇒ 恰好 100k 行/秒的注入节拍(账面上)
-        assert_eq!(f.push_line(1, now_ms, "frpc", 0, format!("log line seq={i} pad=xxxxxxxx")), Pushed::Accepted);
+        assert_eq!(
+            f.push_line(
+                1,
+                now_ms,
+                "frpc",
+                0,
+                format!("log line seq={i} pad=xxxxxxxx")
+            ),
+            Pushed::Accepted
+        );
         if let Some((batch, _dropped)) = f.drain_if_due(now_ms) {
             delivered += batch.len() as u64;
             batches += 1;
@@ -56,11 +65,15 @@ fn s5_burst_is_bounded_counts_exact_and_never_blocks() {
         "驻留 {max_hold} 超容量"
     );
     assert!(
-        max_hold_bytes <= FlowConfig::default().capacity * (bg_rpc::MAX_LINE_BYTES + TRUNCATED_MARK.len()),
+        max_hold_bytes
+            <= FlowConfig::default().capacity * (bg_rpc::MAX_LINE_BYTES + TRUNCATED_MARK.len()),
         "驻留字节破硬顶: {max_hold_bytes}"
     );
     // 常规行长(本测 ~55B)下实际驻留内存应为 KB 级而非 MB 级
-    assert!(max_hold_bytes < 1 << 20, "常规行长下驻留超 1MB: {max_hold_bytes}");
+    assert!(
+        max_hold_bytes < 1 << 20,
+        "常规行长下驻留超 1MB: {max_hold_bytes}"
+    );
     // 计数守恒,一条不多不少
     assert_eq!(
         delivered + st.hold as u64 + st.dropped + st.stale + st.ignored,
@@ -101,7 +114,10 @@ fn storm_without_consumer_drops_oldest_and_keeps_latest() {
     let mut f = LogFlow::default();
     let wall = Instant::now();
     for i in 0..BURST {
-        assert_eq!(f.push_line(1, 0, "frpc", 6, format!("L{i}")), Pushed::Accepted);
+        assert_eq!(
+            f.push_line(1, 0, "frpc", 6, format!("L{i}")),
+            Pushed::Accepted
+        );
         assert!(f.hold() <= FlowConfig::default().capacity);
     }
     let inject = wall.elapsed();
@@ -113,7 +129,10 @@ fn storm_without_consumer_drops_oldest_and_keeps_latest() {
     assert_eq!(line_text(batch.last().unwrap()), format!("L{}", BURST - 1));
     assert_eq!(line_text(&batch[0]), format!("L{}", BURST - cap));
     // 不阻塞:10 万行注入(含格式化)须远快于 1 秒
-    assert!(inject < Duration::from_secs(1), "裸注入耗时 {inject:?} — 疑似隐性等待");
+    assert!(
+        inject < Duration::from_secs(1),
+        "裸注入耗时 {inject:?} — 疑似隐性等待"
+    );
 }
 
 /// 混合路径(真实形态:UI 掉帧/主线程忙 ⇒ 消费者间歇停顿):每周期前段停止取批,
@@ -125,14 +144,17 @@ fn stuttering_consumer_folds_oldest_and_stays_conserved() {
     const TOTAL: u64 = 100_000; // 10 万行/秒量级 × 1s(假时钟 i/100)
     const CYCLE: u64 = 4_000; // 周期:前段消费,后段停顿
     const RESUME: u64 = 2_000; // 前 2000 行取批;后 2000 行停 —— TOTAL 恰为整周期,
-    // 循环收尾落在停段 ⇒ 末批可精确钉为"最新 cap 行"
+                               // 循环收尾落在停段 ⇒ 末批可精确钉为"最新 cap 行"
     let mut f = LogFlow::default();
     let mut delivered = 0u64;
     let mut max_hold = 0usize;
     for i in 0..TOTAL {
         let now_ms = i / 100;
         // ④ 停顿期生产者恒 Accepted:折叠顶掉旧行,永不回头堵读线程(管道判据)
-        assert_eq!(f.push_line(1, now_ms, "frpc", 0, format!("S{i}")), Pushed::Accepted);
+        assert_eq!(
+            f.push_line(1, now_ms, "frpc", 0, format!("S{i}")),
+            Pushed::Accepted
+        );
         if i % CYCLE < RESUME {
             if let Some((batch, _)) = f.drain_if_due(now_ms) {
                 delivered += batch.len() as u64;
@@ -144,7 +166,10 @@ fn stuttering_consumer_folds_oldest_and_stays_conserved() {
     let st = f.stats();
     let cap = FlowConfig::default().capacity as u64;
     // ① 停顿期必然发生折叠(环堆到容量)
-    assert!(st.dropped > 0, "消费者停 20ms 就堆过容量,dropped 竟为 0 = 闸没开");
+    assert!(
+        st.dropped > 0,
+        "消费者停 20ms 就堆过容量,dropped 竟为 0 = 闸没开"
+    );
     // ② 守恒精确:投递 + 末批 + 折叠 == 注入(一条不多不少)
     assert_eq!(
         delivered + batch.len() as u64 + st.dropped + st.stale + st.ignored,
@@ -248,13 +273,19 @@ fn dual_trigger_window_and_threshold_fake_clock() {
     assert!(!f.due(100));
     assert!(!f.due(115)); // 窗口 16ms:100+15 未到点
     assert!(f.due(116)); // 窗口触发
-    assert_eq!(f.drain_if_due(116).unwrap().0.len(), (bg_rpc::FLUSH_THRESHOLD - 1) as usize);
+    assert_eq!(
+        f.drain_if_due(116).unwrap().0.len(),
+        bg_rpc::FLUSH_THRESHOLD - 1
+    );
     // 第 256 行:同一毫秒立刻成批
     for i in 0..bg_rpc::FLUSH_THRESHOLD as u64 {
         f.push_line(1, 200, "m", 0, format!("B{i}"));
     }
     assert!(f.due(200), "阈值触发失效");
-    assert_eq!(f.drain_if_due(200).unwrap().0.len(), bg_rpc::FLUSH_THRESHOLD);
+    assert_eq!(
+        f.drain_if_due(200).unwrap().0.len(),
+        bg_rpc::FLUSH_THRESHOLD
+    );
     // 空环永不 due
     assert!(!f.due(u64::MAX));
 }
@@ -277,7 +308,9 @@ fn oversize_line_truncates_counts_and_pump_survives() {
     let st = f.stats();
     assert_eq!(st.truncated, 1);
     // 驻留字节上界:环满也破不了 capacity × (max_line + mark)
-    assert!(st.hold_bytes <= bg_rpc::DEFAULT_CAPACITY * (bg_rpc::MAX_LINE_BYTES + TRUNCATED_MARK.len()));
+    assert!(
+        st.hold_bytes <= bg_rpc::DEFAULT_CAPACITY * (bg_rpc::MAX_LINE_BYTES + TRUNCATED_MARK.len())
+    );
     // UTF-8:多字节字符跨边界不得 panic、不得切半字
     let mut g = LogFlow::new(FlowConfig {
         max_line_bytes: 7,
@@ -294,11 +327,17 @@ fn oversize_line_truncates_counts_and_pump_survives() {
 #[test]
 fn mask_hooks_fire_before_ring_not_after() {
     // 默认恒等
-    let mut f = LogFlow::new(FlowConfig { max_line_bytes: 32, ..Default::default() });
+    let mut f = LogFlow::new(FlowConfig {
+        max_line_bytes: 32,
+        ..Default::default()
+    });
     f.push_line(1, 0, "m", 0, "plain passthrough");
     assert_eq!(line_text(&f.drain().0[0]), "plain passthrough");
 
-    let mut f = LogFlow::new(FlowConfig { max_line_bytes: 32, ..Default::default() });
+    let mut f = LogFlow::new(FlowConfig {
+        max_line_bytes: 32,
+        ..Default::default()
+    });
     let seen = Arc::new(AtomicU64::new(0));
     let seen_c = seen.clone();
     let mask: LineMask = Arc::new(move |l| {
@@ -326,7 +365,10 @@ fn generation_guard_rejects_old_pump() {
     let g2 = f.restart();
     assert_eq!(g2, 2);
     for i in 0..10 {
-        assert_eq!(f.push_line(1, 1, "m", 0, format!("ghost{i}")), Pushed::Stale);
+        assert_eq!(
+            f.push_line(1, 1, "m", 0, format!("ghost{i}")),
+            Pushed::Stale
+        );
     }
     assert_eq!(f.hold(), 1, "旧泵行不得占新账的位");
     assert_eq!(f.stats().stale, 10);
@@ -362,7 +404,10 @@ fn router_compat_surface_and_bus_lag_accounting() {
     // pump_due:刚入环未到点 → 不投递;假时钟推到窗尾 → 投递
     let g = router.generation("ddns");
     for i in 0..5 {
-        assert_eq!(router.emit_log("ddns", g, 0, format!("D{i}"), 0), Pushed::Accepted);
+        assert_eq!(
+            router.emit_log("ddns", g, 0, format!("D{i}"), 0),
+            Pushed::Accepted
+        );
     }
     let mut sub2 = router.subscribe();
     assert_eq!(router.pump_due(1), 0); // now=1 < 0+16,不足 256 → 未到点
@@ -385,20 +430,34 @@ fn router_compat_surface_and_bus_lag_accounting() {
     assert_eq!(sb.dropped, 0);
     assert_eq!(router.hold(), bg_rpc::DEFAULT_CAPACITY + 1);
     // 内存硬顶探针
-    assert!(router.hold_bytes() <= bg_rpc::DEFAULT_CAPACITY * (bg_rpc::MAX_LINE_BYTES + TRUNCATED_MARK.len()) * 2);
+    assert!(
+        router.hold_bytes()
+            <= bg_rpc::DEFAULT_CAPACITY * (bg_rpc::MAX_LINE_BYTES + TRUNCATED_MARK.len()) * 2
+    );
 
     // Lagged 可见:直发洪峰打爆总线时,try_recv 不吞错、计数如实、余批继续
     let (router, _rx) = Router::new(4);
     let mut sub3 = router.subscribe();
     for i in 0..3_000u64 {
-        router.emit(Event::LogLine { module: "f".into(), level: 0, line: format!("X{i}") });
+        router.emit(Event::LogLine {
+            module: "f".into(),
+            level: 0,
+            line: format!("X{i}"),
+        });
     }
     let mut got = 0;
     while sub3.try_recv().is_some() {
         got += 1;
     }
     let lag = sub3.take_lagged();
-    assert!(got > 0 && lag > 0, "Lagged 应被计数且泵继续: got={got} lag={lag}");
-    assert_eq!(got + lag as usize, 3_000, "总线侧守恒: 投递+滞后 == 直发总数");
+    assert!(
+        got > 0 && lag > 0,
+        "Lagged 应被计数且泵继续: got={got} lag={lag}"
+    );
+    assert_eq!(
+        got + lag as usize,
+        3_000,
+        "总线侧守恒: 投递+滞后 == 直发总数"
+    );
     assert_eq!(sub3.take_lagged(), 0, "取走后清零");
 }

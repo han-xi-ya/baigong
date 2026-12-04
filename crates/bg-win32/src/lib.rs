@@ -15,6 +15,10 @@ pub mod error;
 pub mod handle;
 pub mod jobobject;
 pub mod metrics;
+/// MSI 管理映像提取通道（`/a … TARGETDIR=`，非系统安装）：参数构造口与执行口分离，测试零执行。
+pub mod msiexec;
+/// NSIS 静默安装通道（`/S /D=` 原始命令行）+ HKCU 卸载表外部安装卫兵（只读）+ 卸载版本防呆。
+pub mod nsis;
 pub mod pipes;
 pub mod process;
 pub mod registry;

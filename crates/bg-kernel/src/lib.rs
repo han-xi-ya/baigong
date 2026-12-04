@@ -2,6 +2,7 @@
 //! 依赖方向:只允许 bg-win32(ARCHITECTURE §1)。
 
 pub mod dataroot;
+pub mod dirstats;
 pub mod error;
 pub mod jsonstore;
 pub mod logging;

@@ -316,7 +316,10 @@ impl LogFlow {
     /// 返回 (批, 自上次取批以来新增的折叠数)。
     pub fn drain(&mut self) -> (Vec<Event>, u64) {
         let dropped = std::mem::take(&mut self.pending_dropped);
-        let batch = std::mem::take(&mut self.ring).into_iter().map(|s| s.ev).collect();
+        let batch = std::mem::take(&mut self.ring)
+            .into_iter()
+            .map(|s| s.ev)
+            .collect();
         self.hold_bytes = 0;
         (batch, dropped)
     }

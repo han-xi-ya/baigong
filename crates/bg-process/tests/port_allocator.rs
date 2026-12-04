@@ -43,14 +43,20 @@ fn ten_busy_candidates_bail_with_portkill_pointer() {
     }
     if held.len() != SCAN_LIMIT as usize {
         eprintln!("SKIP: 本机拿不到 10 个连号空闲口(竞态),有界性与文案改由注入核钉");
-        let e = AllPortsBusy { base: 8787, limit: SCAN_LIMIT };
+        let e = AllPortsBusy {
+            base: 8787,
+            limit: SCAN_LIMIT,
+        };
         assert!(e.to_string().contains("端口查杀"));
         return;
     }
     let err = ports::allocate(base)
         .expect_err("10 口被自持 listener 占满,必须拒绝分配(且不越界扫第 11 个)");
     let msg = err.to_string();
-    assert!(msg.contains("端口查杀"), "失败文案未点名「端口查杀」页: {msg}");
+    assert!(
+        msg.contains("端口查杀"),
+        "失败文案未点名「端口查杀」页: {msg}"
+    );
     assert!(msg.contains(&base.to_string()), "文案未列基准口: {msg}");
     // (TOCTOU 如实声明:allocate 成功 ≠ 上游真 bind 得到;本轮不做重试循环假装解决,
     //  判据见 ports.rs 模块头注 —— 无自动化面能钉「不重试」,它是代码形状:核函数

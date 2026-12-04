@@ -337,16 +337,16 @@ impl Guard {
         };
 
         // ── stdio 需求位:StdinLine 信令要写端;log_sink 要读端。任一到场就建三管道 ──
-        let with_stdio = matches!(self.rule.quit_signal, QuitSignal::StdinLine)
-            || self.log_sink.is_some();
+        let with_stdio =
+            matches!(self.rule.quit_signal, QuitSignal::StdinLine) || self.log_sink.is_some();
 
         // ── spawn 旗(§2 #12):CREATE_NO_WINDOW(bg-win32 恒定)与 SW_HIDE **双设** ──
         // hanxi 实锤单设一个仍闪黑框(child_windows.go:17-21 + TROUBLESHOOTING #131):
         // spec 两 bit 任一置位即两旗全设,填漏一侧不配把已知病形带进现场;
         // 空集 = 维持现状(隐藏旗不设,NO_WINDOW 恒定不变)。
         let f = self.rule.spawn_flags;
-        let hide_window = f.contains(SpawnFlags::CREATE_NO_WINDOW)
-            || f.contains(SpawnFlags::HIDE_WINDOW);
+        let hide_window =
+            f.contains(SpawnFlags::CREATE_NO_WINDOW) || f.contains(SpawnFlags::HIDE_WINDOW);
 
         let opts = SpawnOptions {
             working_dir: self.exe.parent().map(PathBuf::from),
@@ -628,8 +628,8 @@ impl Guard {
     /// - `Ok(false)` = 到 `timeout_ms` 仍缺任一角 —— **「进程活着」单独永不判成功**
     ///   (hanxi `piik/service.go:76,750-758`;调用侧据此落 failed,话术点名端口);
     /// - `Err(Refused)` = spec 配置自相矛盾(require_port 但本代没分配端口等)。
-    /// 轮询在 blocking 线程跑(拨测是 std 阻塞 socket,≤dial_ms/次,hanxi
-    /// `probe.go:16-30` 无取消面,400ms 硬顶),不吃 tokio worker。
+    ///   轮询在 blocking 线程跑(拨测是 std 阻塞 socket,≤dial_ms/次,hanxi
+    ///   `probe.go:16-30` 无取消面,400ms 硬顶),不吃 tokio worker。
     pub async fn wait_ready(&self) -> Result<bool> {
         let Some(probe) = self.rule.ready_probe.clone() else {
             // spec None = 「现形状表达不了就绪判据」(如 openidea mutex 型,spec.rs 注),
@@ -837,8 +837,8 @@ impl Guard {
 ///   方言在 spec args 里自拼 `"{config}/client.json"`(路径分隔符由 OS 处理);
 /// - `{logdir}` = `{config}/logs`(hanxi 同布局 `--log-dir <托管>/logs`,
 ///   `instance.go:280-283`;目录由 start() 的 create_dir_all 保证存在)。
-/// 上下文缺失而占位符在场 = 配置自相矛盾,**当场 Refused 拒绝启动**,
-/// 绝不把没展开的花括号透传给上游当路径(上游拿到 "{port}" 会开一个假端口参数)。
+///   上下文缺失而占位符在场 = 配置自相矛盾,**当场 Refused 拒绝启动**,
+///   绝不把没展开的花括号透传给上游当路径(上游拿到 "{port}" 会开一个假端口参数)。
 fn expand_args(
     args: &[String],
     port: Option<u16>,
@@ -1087,8 +1087,12 @@ mod tests {
             "--log-dir".to_string(),
             "{logdir}".to_string(),
         ];
-        let out = expand_args(&args, Some(8788), Some(std::path::Path::new("D:\\bg\\piik")))
-            .expect("展开应成功");
+        let out = expand_args(
+            &args,
+            Some(8788),
+            Some(std::path::Path::new("D:\\bg\\piik")),
+        )
+        .expect("展开应成功");
         assert_eq!(out[2], "8788");
         assert!(out[4].starts_with("D:\\bg\\piik"), "got {}", out[4]);
         assert!(out[4].ends_with("client.json"));
@@ -1139,6 +1143,6 @@ mod tests {
     #[tokio::test]
     async fn wait_ready_without_probe_follows_generation() {
         let g = Guard::new("frpc-like".into(), PathBuf::from("."), rule(None));
-        assert_eq!(g.wait_ready().await.unwrap(), false, "未起却报就绪");
+        assert!(!g.wait_ready().await.unwrap(), "未起却报就绪");
     }
 }

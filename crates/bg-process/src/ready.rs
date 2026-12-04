@@ -38,7 +38,11 @@ pub fn wait_ready(
         let running = live();
         // require_port=false 的降级档(airsnip/flclash 单因子型,spec 注释要求给出理由):
         // 端口因子不参与合取
-        let listening = if probe.require_port { listen(port) } else { true };
+        let listening = if probe.require_port {
+            listen(port)
+        } else {
+            true
+        };
         if probe.satisfied(running, listening) {
             return true;
         }
@@ -99,14 +103,18 @@ mod tests {
         let ok = wait_ready(
             &probe(),
             8787,
-            &mut || true, // 进程因子恒真(「进程在场」是最容易被误当成功的半边)
+            &mut || true,   // 进程因子恒真(「进程在场」是最容易被误当成功的半边)
             &mut |_| false, // 端口因子恒假
             &now,
             &sleep,
         );
         assert!(!ok, "进程活着就把双因子判成就绪 = 假状态回归");
         // 轮询节奏 = timeout/poll(2000/150 → 第 14 拍 check 时已越 deadline)
-        assert!(sleeps.get() >= 13, "轮询未到超时线就返回: {:?}", sleeps.get());
+        assert!(
+            sleeps.get() >= 13,
+            "轮询未到超时线就返回: {:?}",
+            sleeps.get()
+        );
         assert!(clock.get() >= 2_000);
     }
 
@@ -147,7 +155,14 @@ mod tests {
         assert!(!ok);
         // 降级档:进程单因子(第一拍即成立,时钟不参战)
         p.require_port = false;
-        let ok = wait_ready(&p, 0, &mut || true, &mut |_| false, &|| 0, &|_: std::time::Duration| {});
+        let ok = wait_ready(
+            &p,
+            0,
+            &mut || true,
+            &mut |_| false,
+            &|| 0,
+            &|_: std::time::Duration| {},
+        );
         assert!(ok, "require_port=false 时端口不该拦路");
     }
 }

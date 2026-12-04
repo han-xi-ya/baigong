@@ -55,7 +55,10 @@ async fn stdin_line_roundtrip_and_eof_propagation() {
     assert!(hit, "stdin→子→stdout→泵→sink 断链,途中所见: {seen:?}");
 
     // 此刻进程必须还活着(第二只 set /p 在等):信令没投,自然不该退
-    assert!(bg_win32::process::is_alive(pid), "只投了一行,靶子不该提前收场");
+    assert!(
+        bg_win32::process::is_alive(pid),
+        "只投了一行,靶子不该提前收场"
+    );
 
     // close stdin → 写端引用归零 → 子进程见 EOF → set /p B= 放行 → cmd 自然退出(码 0)
     g.close_stdin();
@@ -98,7 +101,8 @@ async fn env_injection_is_appended_not_replacing() {
         .chain(rx.try_iter().map(|p| p.line))
         .collect::<Vec<_>>();
     assert!(
-        all.iter().any(|l| l.to_lowercase().starts_with("systemroot=")),
+        all.iter()
+            .any(|l| l.to_lowercase().starts_with("systemroot=")),
         "继承环境被剥(替换式注入回归): 共 {} 行",
         all.len()
     );
@@ -149,7 +153,10 @@ async fn generation_change_rebuilds_pipes() {
     assert_eq!(g.generation(), 1);
     g.stop().await.unwrap();
     assert!(wait_dead(pid1, 8000), "一代未收口");
-    assert!(!g.stdin_open(), "stop 后 stdin 通道必须已关(旧管不许活到下一代)");
+    assert!(
+        !g.stdin_open(),
+        "stop 后 stdin 通道必须已关(旧管不许活到下一代)"
+    );
 
     // 二代:新通道、代际 2(若续用旧管道,写端早随一代 drop 关了,这里必是 Err)
     let pid2 = g.start().await.expect("二代");

@@ -125,10 +125,8 @@ pub fn pump_one(
                 // EOF:父侧子端写端已在 spawn 时关闭(bg-win32::process::spawn),
                 // 此刻能等到 EOF 本身就是那条纪律的运行时证明
                 // (tests/stdio_pipes.rs 钉死)。尾部残段(无换行)也算一行 —— Go Scanner 同款。
-                if !buf.is_empty() {
-                    if deliver(level, gen, current, sink, &buf) {
-                        delivered += 1;
-                    }
+                if !buf.is_empty() && deliver(level, gen, current, sink, &buf) {
+                    delivered += 1;
                 }
                 return delivered;
             }
@@ -271,7 +269,8 @@ mod tests {
         pump_one(f, LEVEL_STDERR, 1, &cur, Some(&sink));
         let got = rec.0.lock().unwrap();
         assert!(
-            got.iter().any(|(_, _, l)| l.contains("读取中断") && l.contains("64KiB")),
+            got.iter()
+                .any(|(_, _, l)| l.contains("读取中断") && l.contains("64KiB")),
             "缺可见中断行: {got:?}"
         );
         assert!(

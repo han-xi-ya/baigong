@@ -10,7 +10,8 @@ use bg_artifact::spec::{
 
 use crate::registry::CatalogEntry;
 
-pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| Spec {
+pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| {
+    Spec {
     id: "airsnip",
     name_cn: "AirSnip 截图",
     source: Source::Github {
@@ -91,12 +92,15 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     quirks: Quirks::ELEVATE
         .union(Quirks::EXTERNAL_INSTANCES)
         .union(Quirks::SINGLE_INSTANCE_GLOBAL),
-    // ---- 以下为本轮能力声明(T-C),逐条注 hanxi 出处 ----
-    // 三个命令钮 = hanxi `engineCommand` 的 kind 表 shot|pin|settings
+    // ---- 以下为本轮能力声明(T-C)+ 存储可观测性动作(TASKS-STORAGE §2 C),逐条注 hanxi 出处 ----
+    // 前三个是命令钮 = hanxi `engineCommand` 的 kind 表 shot|pin|settings
     // (airsnip/service.go:411-421),RPC 面是 Shot(:444)/Pin(:454)/OpenWindow(:433)。
     // 文案取前端钮面:airsnip.ts:44「✂ 截图」、:57「📌 贴图」、:132「🛈 打开设置面板」,
     // emoji 属表现层不带进来。钮序同 hanxi(AirSnipView.vue:8「设置面板 → 截图 → 贴图 → 退出」)
     // 但百工侧把截图/贴图排前(主用动作),次序差异已在此留痕。
+    // 后七个是 hanxi 服务面早就有、百工此前漏声明的存储/生命周期入口:
+    // OpenDir、OpenConfigDir、CreateDesktopShortcut、OpenRepository、ImportLocal、
+    // SetActiveVersion、RemoveVersion(逐条出处见各自条目注释)。
     actions: vec![
         // 截图:投递后等 `airsnip.overlay` 顶层窗在场 = 送达判据
         // (hanxi `airsnip/instance/instance.go:205-211` `Shot()` 的
@@ -153,11 +157,193 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
                 ("starting".into(), "启动中…".into()),
                 (
                     "running".into(),
-                    "打开 AirSnip 设置面板（改键、主题、开机自启等都在其中）".into(),
+                    "打开 AirSnip 设置面板（改键、主题、贴图位置都在其中）".into(),
                 ),
                 (
                     "stopped".into(),
                     "启动 AirSnip 并打开设置面板（上游无主窗口，设置面板就是它的界面入口）".into(),
+                ),
+            ],
+        },
+        // ── 存储可观测性动作(TASKS-STORAGE §2 C;机主点名「装了不知道在哪、多大、建快捷图标」)──
+        // 钮面文案不带 emoji(hanxi 的 📂/🗂 属表现层,同上面三钮的既有裁决);
+        // 话术一律不含"成功/已打开":hanxi 前端对这些钮本来就不回话
+        // (`airsnip.ts:115-118` 的 openDir 拿到后端返回后 `return {}` = 空回执,不宣布任何东西)。
+        // 打开安装目录:hanxi 服务面 `OpenDir(dir)`(service.go:364-374,前端入口
+        // ManagedVersionPanel.vue:237「📂 打开位置」,传的是**版本行自己的目录**)。
+        // 百工侧这个钮在能力栏上,开的是**当前使用版本**的落位根(Tree::current_exe_dir,
+        // active 指针优先)——与 install_dir 下发的是同一个值,钮与显示不会指两个地方。
+        // 判据档 = Unprovable:explorer 拉起不返回"窗口出现"的语义,送达无法回读;
+        // 引擎回执话术因此是「已请求打开安装目录（无法确认窗口出现）」(见 bg-app::bootstrap::reveal_dir)。
+        ToolAction {
+            id: "open_dir".into(),
+            label: "打开安装目录".into(),
+            proof_class: ProofClass::Unprovable,
+            title_for: vec![
+                (
+                    "absent".into(),
+                    "尚未安装任何版本，没有可打开的安装目录（请先下载）".into(),
+                ),
+                (
+                    "stopped".into(),
+                    "在资源管理器中打开当前使用版本的目录（只发请求，无法确认窗口出现）".into(),
+                ),
+                (
+                    "running".into(),
+                    "在资源管理器中打开当前使用版本的目录（只发请求，无法确认窗口出现）".into(),
+                ),
+            ],
+        },
+        // 打开数据目录:hanxi `OpenConfigDir()`(service.go:376-386,前端 airsnip.ts:209-211
+        // 「📂 打开配置目录」,title 原文「打开 %APPDATA%\airsnip（config.toml 所在处；
+        // 快捷键改键、主题、贴图位置都在里面）」)。目标目录**不随安装状态变**(config.go:19-20
+        // 「不随 exe 目录走」),所以未装也能开——但目录可能压根没生成,引擎会如实报"不存在"。
+        ToolAction {
+            id: "open_config_dir".into(),
+            label: "打开数据目录".into(),
+            proof_class: ProofClass::Unprovable,
+            title_for: vec![
+                (
+                    "absent".into(),
+                    "打开 %APPDATA%\\airsnip（config.toml 所在处；目录未安装过可能尚不存在）".into(),
+                ),
+                (
+                    "stopped".into(),
+                    "打开 %APPDATA%\\airsnip（改键、主题、贴图位置都在其中；只发请求，无法确认窗口出现）".into(),
+                ),
+                (
+                    "running".into(),
+                    "打开 %APPDATA%\\airsnip（上游设置面板改的就是这份配置；只发请求，无法确认窗口出现）".into(),
+                ),
+            ],
+        },
+        // 创建桌面快捷方式:hanxi `CreateDesktopShortcut()`(service.go:670-682,名称字面量
+        // 「AirSnip 轻截」由 spec.shortcut_name 承载,引擎侧零硬编码;工作目录 = filepath.Dir(exe))。
+        // 判据档 = **SyncReceipt**:这一下是百工自己同步做完的 COM 写盘(不经消息队列、
+        // 不受 UIPI 静默丢弃影响),`IPersistFile::Save` 的错误就是"没成",成了就是 .lnk 在场
+        // —— spec.rs::ProofClass::SyncReceipt 头注「回执可回读,就不许写"无法确认送达"」。
+        // **未装必须指名「请先下载」**且不许静默成功:hanxi 同口径由 service.go:600-616 的
+        // resolveActiveVersion 报错 + service_test.go:409 断言错误串必含「下载」钉死。
+        ToolAction {
+            id: "create_shortcut".into(),
+            label: "创建桌面快捷方式".into(),
+            proof_class: ProofClass::SyncReceipt,
+            title_for: vec![
+                (
+                    "absent".into(),
+                    "请先下载或导入一个版本，再创建桌面快捷方式（快捷方式必须指向真实存在的 exe）".into(),
+                ),
+                (
+                    "stopped".into(),
+                    "在桌面创建「AirSnip 轻截」（同名覆盖；上游要求管理员权限，双击仍会弹 UAC）".into(),
+                ),
+                (
+                    "running".into(),
+                    "在桌面创建「AirSnip 轻截」，指向当前使用版本（同名覆盖；双击仍会弹 UAC）".into(),
+                ),
+            ],
+        },
+        // 打开上游仓库:hanxi `OpenRepository()`(service.go:695-700,地址唯一事实源
+        // RepositoryURL()=https://github.com/bd-dxg/airsnip;前端 AirSnipView.vue:61 同目标)。
+        // 判据档 = Unprovable:默认浏览器拉起同样不回话。
+        ToolAction {
+            id: "open_repo".into(),
+            label: "打开上游仓库".into(),
+            proof_class: ProofClass::Unprovable,
+            title_for: vec![
+                (
+                    "absent".into(),
+                    "用默认浏览器打开 bd-dxg/airsnip 仓库页（只发请求，无法确认页面出现）".into(),
+                ),
+                (
+                    "stopped".into(),
+                    "用默认浏览器打开 bd-dxg/airsnip 仓库页（只发请求，无法确认页面出现）".into(),
+                ),
+                (
+                    "running".into(),
+                    "用默认浏览器打开 bd-dxg/airsnip 仓库页（只发请求，无法确认页面出现）".into(),
+                ),
+            ],
+        },
+        // 导入本机已有版本:hanxi `ImportLocal(srcDir)`(service.go:337-361;前端入口
+        // airsnip.ts:107-113,prompt 原文「请输入 AirSnip 所在目录完整路径（含 airsnip.exe；
+        // 可带一层解压目录）」+ 描述「只收纳 airsnip.exe 与随包文档。设置与快捷键在
+        // %APPDATA%\airsnip\config.toml，属上游全局配置，不随导入搬迁」)。
+        // 判据档 = SyncReceipt:复制落账由百工侧同步做完,版本目录出现新条目即可回读。
+        // **运行中拒导入**是 hanxi 的硬前置(service.go:342-346「AirSnip 正在运行，请先退出再导入」,
+        // 理由原文「Windows 下运行中的 exe 文件被独占，拷贝必然失败」)→ 分态话术承载它。
+        // 引擎侧本轮**未接线**(BG 侧导入链要文件选择器 + PE FileVersion 探测,归后续波次):
+        // 点它现在拿到方言层的"未知方法"错误回执,不是假装成功——与 flclash 的 import_local 同档。
+        ToolAction {
+            id: "import_local".into(),
+            label: "导入本机已有版本".into(),
+            proof_class: ProofClass::SyncReceipt,
+            title_for: vec![
+                (
+                    "absent".into(),
+                    "收纳本机已有的 airsnip.exe 目录（设置与快捷键在 %APPDATA%\\airsnip，不随导入搬迁）".into(),
+                ),
+                (
+                    "stopped".into(),
+                    "收纳本机已有的 airsnip.exe 目录（只收主程序与随包文档；上游配置不搬迁）".into(),
+                ),
+                (
+                    "running".into(),
+                    "AirSnip 正在运行，请先退出再导入（运行中的 exe 被系统独占，拷贝必然失败）".into(),
+                ),
+                (
+                    "external".into(),
+                    "检测到外部实例在运行，请先退出再导入（运行中的 exe 被系统独占）".into(),
+                ),
+            ],
+        },
+        // 设为使用版本:hanxi `SetActiveVersion(v)`(service.go:310-322,先 ResolveExe 校验
+        // 已装再持久化;回执词面 managedCommon.ts:63「已将 ${version} 设为使用版本」;
+        // GetActiveVersion 空串 = 未指定,冷启动自动用最新已装,见 service.go:600-616 的回落档)。
+        // 判据档 = SyncReceipt:写指针 + 回读,事实可核。
+        ToolAction {
+            id: "set_active".into(),
+            label: "设为使用版本".into(),
+            proof_class: ProofClass::SyncReceipt,
+            title_for: vec![
+                (
+                    "absent".into(),
+                    "尚未安装任何版本，无从设为使用版本（请先下载或导入）".into(),
+                ),
+                (
+                    "stopped".into(),
+                    "把该版本设为使用版本（启停、体积与快捷方式都以它为准）".into(),
+                ),
+                (
+                    "running".into(),
+                    "把该版本设为使用版本（正在跑的实例不受影响，下次启动才换人）".into(),
+                ),
+            ],
+        },
+        // 卸载:hanxi `RemoveVersion(v)`(service.go:286-305,运行中直接以 error 回绝
+        // 「版本 %s 正在运行，请先退出」;确认框词面 airsnip.ts:100-101;回执 managedCommon.ts:79
+        // 「已卸载 ${version}」)。判据档 = SyncReceipt:目录消失是可回读事实。
+        // 附注与 spec.uninstall_advisory 同源:**配置留在 %APPDATA%\airsnip 不动**。
+        ToolAction {
+            id: "uninstall".into(),
+            label: "卸载当前版本".into(),
+            proof_class: ProofClass::SyncReceipt,
+            title_for: vec![
+                (
+                    "absent".into(),
+                    "尚未安装任何版本，没有可卸载的东西".into(),
+                ),
+                (
+                    "stopped".into(),
+                    "删除该版本的隔离目录（含 airsnip.exe 与随包文档，不可恢复；配置不受影响）".into(),
+                ),
+                (
+                    "running".into(),
+                    "版本正在运行，请先退出再卸载（上游要求管理员权限，外部实例同样要先停）".into(),
+                ),
+                (
+                    "external".into(),
+                    "检测到运行中的外部实例，请先手动停止再卸载".into(),
                 ),
             ],
         },
@@ -215,6 +401,7 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // 退出无外部可见后果:hanxi 全仓只有 piik 实现 QuitAdvisory(airsnip service.go 无此道),
     // 截图工具退出不影响任何第三方 → 空串 = 确认框不渲染附注
     quit_advisory: String::new(),
+}
 });
 
 pub(crate) const ENTRY: CatalogEntry = CatalogEntry {

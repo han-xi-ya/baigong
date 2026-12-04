@@ -53,11 +53,7 @@ pub fn allocate(base: u16) -> std::result::Result<u16, AllPortsBusy> {
 
 /// 纯分配核(注入试绑判据,单测数得清扫描次数):候选 = `base..base+min(limit,SCAN_LIMIT)`,
 /// 首个判真者胜;越过 u16 尾的候选直接截断(有界,不绕回不深扫)。
-pub fn allocate_with(
-    base: u16,
-    limit: u16,
-    bindable: &mut dyn FnMut(u16) -> bool,
-) -> Option<u16> {
+pub fn allocate_with(base: u16, limit: u16, bindable: &mut dyn FnMut(u16) -> bool) -> Option<u16> {
     let limit = limit.min(SCAN_LIMIT); // 红线收口:调用方给多大都不越过 10
     for i in 0..limit {
         let p = base.checked_add(i)?; // 越界即止(65535 附近不绕回)
@@ -113,7 +109,11 @@ mod tests {
             p == 8790
         });
         assert_eq!(got, Some(8790));
-        assert_eq!(tried, vec![8787, 8788, 8789, 8790], "扫描序必须自基准口 +1 递增");
+        assert_eq!(
+            tried,
+            vec![8787, 8788, 8789, 8790],
+            "扫描序必须自基准口 +1 递增"
+        );
     }
 
     /// **有界红线**:limit 参数被调用方抬高也不越过 SCAN_LIMIT=10(hanxi
@@ -132,10 +132,16 @@ mod tests {
     /// 全占失败分类的文案必须点名「端口查杀」页(hanxi service.go:563-565 同纪律)。
     #[test]
     fn all_busy_message_names_portkill_page() {
-        let e = AllPortsBusy { base: 8787, limit: SCAN_LIMIT };
+        let e = AllPortsBusy {
+            base: 8787,
+            limit: SCAN_LIMIT,
+        };
         let msg = e.to_string();
         assert!(msg.contains("端口查杀"), "文案未点名端口查杀页: {msg}");
-        assert!(msg.contains("8787") && msg.contains("8796"), "候选区间未列出: {msg}");
+        assert!(
+            msg.contains("8787") && msg.contains("8796"),
+            "候选区间未列出: {msg}"
+        );
     }
 
     /// u16 尾部边界:基准口贴近 65535 时不绕回、不 panic(checked_add 截断)。
@@ -165,7 +171,10 @@ mod tests {
     fn bindable_detects_held_and_releases_immediately() {
         let held = TcpListener::bind("0.0.0.0:0").expect("OS 分配临时口(通配)");
         let port = held.local_addr().unwrap().port();
-        assert!(!port_bindable(port), "通配 listener 在场却被判可绑(主判据失守)");
+        assert!(
+            !port_bindable(port),
+            "通配 listener 在场却被判可绑(主判据失守)"
+        );
         // 方向实证(见注释②):同口的回环 bind 在 Windows 仍可得
         let loopback = TcpListener::bind(("127.0.0.1", port));
         if let Ok(l) = loopback {
@@ -177,6 +186,9 @@ mod tests {
         drop(free);
         let first = port_bindable(port2);
         let second = port_bindable(port2);
-        assert!(first && second, "试绑口未即绑即放: first={first} second={second}");
+        assert!(
+            first && second,
+            "试绑口未即绑即放: first={first} second={second}"
+        );
     }
 }

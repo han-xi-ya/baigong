@@ -89,19 +89,34 @@ impl Router {
 
     /// 该路当前代。起泵线程启动时取走,随每行交回。
     pub fn generation(&self, module: &str) -> u64 {
-        self.flows.lock().unwrap().entry(module.into()).or_default().generation()
+        self.flows
+            .lock()
+            .unwrap()
+            .entry(module.into())
+            .or_default()
+            .generation()
     }
 
     /// 进程重启/重连:抬该路一代并返回新代;此前在途的旧泵行到达即被拒(hanxi
     /// `instance.go:576` `e.run == run` 判据的整数化)。
     pub fn next_generation(&self, module: &str) -> u64 {
-        self.flows.lock().unwrap().entry(module.into()).or_default().restart()
+        self.flows
+            .lock()
+            .unwrap()
+            .entry(module.into())
+            .or_default()
+            .restart()
     }
 
     /// 注册该路行级脱敏(默认恒等)。契约:凡是要进环形缓冲/事件的行,明文必须先过钩子
     /// —— 百工侧口令类输出照 hanxi machine.go:77-84 在**入环前**置换。
     pub fn set_mask(&self, module: &str, mask: LineMask) {
-        self.flows.lock().unwrap().entry(module.into()).or_default().set_mask(mask);
+        self.flows
+            .lock()
+            .unwrap()
+            .entry(module.into())
+            .or_default()
+            .set_mask(mask);
     }
 
     // ── 生产侧 ────────────────────────────────────────────────────
@@ -123,7 +138,13 @@ impl Router {
     }
 
     /// 同 [`Router::emit_log`],用生产时钟盖戳的便捷壳。
-    pub fn emit_log_now(&self, module: &str, gen: u64, level: u8, line: impl Into<String>) -> Pushed {
+    pub fn emit_log_now(
+        &self,
+        module: &str,
+        gen: u64,
+        level: u8,
+        line: impl Into<String>,
+    ) -> Pushed {
         self.emit_log(module, gen, level, line, self.now_ms())
     }
 
@@ -136,7 +157,11 @@ impl Router {
         let mut flows = self.flows.lock().unwrap();
         let flow = flows.entry(key).or_default();
         match ev {
-            Event::LogLine { module, level, line } => {
+            Event::LogLine {
+                module,
+                level,
+                line,
+            } => {
                 let gen = flow.generation();
                 flow.push_line(gen, now, &module, level, line);
             }
@@ -224,7 +249,12 @@ impl Router {
 
     /// 全部路驻留行文本字节之和。
     pub fn hold_bytes(&self) -> usize {
-        self.flows.lock().unwrap().values().map(LogFlow::hold_bytes).sum()
+        self.flows
+            .lock()
+            .unwrap()
+            .values()
+            .map(LogFlow::hold_bytes)
+            .sum()
     }
 
     /// 按路配置覆盖(Router::new 走默认常量;方言实例要不同容量时用)。
@@ -253,13 +283,35 @@ mod tests {
     #[test]
     fn per_module_flows_do_not_evict_each_other() {
         let (router, _rx) = Router::new(4);
-        router.configure("a", FlowConfig { capacity: 4, flush_threshold: 4, ..Default::default() });
-        router.configure("b", FlowConfig { capacity: 4, flush_threshold: 4, ..Default::default() });
+        router.configure(
+            "a",
+            FlowConfig {
+                capacity: 4,
+                flush_threshold: 4,
+                ..Default::default()
+            },
+        );
+        router.configure(
+            "b",
+            FlowConfig {
+                capacity: 4,
+                flush_threshold: 4,
+                ..Default::default()
+            },
+        );
         // a 路风暴 100 行,不得折叠 b 路的行
         for i in 0..100 {
-            router.emit_buffered(Event::LogLine { module: "a".into(), level: 0, line: format!("a{i}") });
+            router.emit_buffered(Event::LogLine {
+                module: "a".into(),
+                level: 0,
+                line: format!("a{i}"),
+            });
         }
-        router.emit_buffered(Event::LogLine { module: "b".into(), level: 0, line: "b0".into() });
+        router.emit_buffered(Event::LogLine {
+            module: "b".into(),
+            level: 0,
+            line: "b0".into(),
+        });
         assert_eq!(router.stats("a").dropped, 96);
         assert_eq!(router.stats("b").dropped, 0);
         assert_eq!(router.stats("b").hold, 1);
@@ -268,9 +320,20 @@ mod tests {
     #[test]
     fn pump_delivers_and_reports_drop_delta_once() {
         let (router, _rx) = Router::new(4);
-        router.configure("m", FlowConfig { capacity: 2, flush_threshold: 2, ..Default::default() });
+        router.configure(
+            "m",
+            FlowConfig {
+                capacity: 2,
+                flush_threshold: 2,
+                ..Default::default()
+            },
+        );
         for i in 0..4 {
-            router.emit_buffered(Event::LogLine { module: "m".into(), level: 0, line: format!("L{i}") });
+            router.emit_buffered(Event::LogLine {
+                module: "m".into(),
+                level: 0,
+                line: format!("L{i}"),
+            });
         }
         let dropped_first = router.pump();
         assert_eq!(dropped_first, 2);
@@ -285,16 +348,25 @@ mod tests {
         let g = router.generation("piik");
         let mask: LineMask = Arc::new(|l| l.replace("pw=hunter2", "pw=***"));
         router.set_mask("piik", mask);
-        assert_eq!(router.emit_log("piik", g, 0, "set pw=hunter2 ok", 0), Pushed::Accepted);
+        assert_eq!(
+            router.emit_log("piik", g, 0, "set pw=hunter2 ok", 0),
+            Pushed::Accepted
+        );
         let g2 = router.next_generation("piik");
         // 旧代泵迟到一行:拒收
-        assert_eq!(router.emit_log("piik", g, 0, "ghost line", 1), Pushed::Stale);
+        assert_eq!(
+            router.emit_log("piik", g, 0, "ghost line", 1),
+            Pushed::Stale
+        );
         let (batch, _) = router.flush();
         assert_eq!(batch.len(), 1);
         match &batch[0] {
             Event::LogLine { line, .. } => assert_eq!(line, "set pw=*** ok"),
             other => panic!("{other:?}"),
         }
-        assert_eq!(router.emit_log("piik", g2, 0, "new gen", 2), Pushed::Accepted);
+        assert_eq!(
+            router.emit_log("piik", g2, 0, "new gen", 2),
+            Pushed::Accepted
+        );
     }
 }

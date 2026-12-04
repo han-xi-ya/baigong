@@ -388,6 +388,7 @@ dependencies = [
  "bg-kernel",
  "bg-win32",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -406,6 +407,8 @@ dependencies = [
 name = "bg-win32"
 version = "0.0.1"
 dependencies = [
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "windows",
 ]
