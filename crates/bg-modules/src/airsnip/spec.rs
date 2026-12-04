@@ -3,9 +3,9 @@
 //! 清单(hanxi 实证 740)→ ELEVATE 怪癖位;External 分档(用户常自启,只唤不杀)。
 
 use bg_artifact::spec::{
-    AssetRule, IdlePolicy, InstallChannel, InstalledProof, Layout, Messenger, PortableZip,
-    ProcessRule, ProofClass, Quirks, RadarPolicy, ReadyProbe, Residue, Source, SpawnFlags, Spec,
-    ToolAction, UpdateRule,
+    ActionScope, ActionSupport, AssetRule, IdlePolicy, InstallChannel, InstalledProof, Layout,
+    Messenger, PortableZip, ProcessRule, ProofClass, Quirks, RadarPolicy, ReadyProbe, Residue,
+    Source, SpawnFlags, Spec, ToolAction, UpdateRule,
 };
 
 use crate::registry::CatalogEntry;
@@ -98,9 +98,14 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // 文案取前端钮面:airsnip.ts:44「✂ 截图」、:57「📌 贴图」、:132「🛈 打开设置面板」,
     // emoji 属表现层不带进来。钮序同 hanxi(AirSnipView.vue:8「设置面板 → 截图 → 贴图 → 退出」)
     // 但百工侧把截图/贴图排前(主用动作),次序差异已在此留痕。
-    // 后七个是 hanxi 服务面早就有、百工此前漏声明的存储/生命周期入口:
-    // OpenDir、OpenConfigDir、CreateDesktopShortcut、OpenRepository、ImportLocal、
-    // SetActiveVersion、RemoveVersion(逐条出处见各自条目注释)。
+    // 后六个是 hanxi 服务面早就有、百工此前漏声明的存储/生命周期入口:
+    // OpenDir、OpenConfigDir、OpenRepository、ImportLocal、SetActiveVersion、RemoveVersion
+    // (逐条出处见各自条目注释)。
+    // **CreateDesktopShortcut 已从本模块撤下**(2026-12-04 机主原话「airsnip 截图工具不需要
+    // 创建桌面快捷图标」)。撤的是**本模块的声明**,不是引擎能力:`bg_win32::shortcut`
+    // 与 `bg-app::shortcut`(含 create_shortcut_in / read_shortcut 的 CLSID 与 stale 回读修复)
+    // 原样保留,别的模块声明 `create_shortcut` 就能用 —— 字段带的「快捷」组按能力位渲染,
+    // 没有该动作的模块整组不出现(判据见 bg-app::host_view::BAND_SLOTS)。
     actions: vec![
         // 截图:投递后等 `airsnip.overlay` 顶层窗在场 = 送达判据
         // (hanxi `airsnip/instance/instance.go:205-211` `Shot()` 的
@@ -122,6 +127,7 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
                     "启动 AirSnip 并立即截图（上游要求管理员权限，未提权时会给出提权指引）".into(),
                 ),
             ],
+            ..Default::default() // scope 默认 Module:截图作用于模块,不指名版本
         },
         // 贴图:**无判据** —— `instance/instance.go:213-216` 的 `Pin()` 只 postCmd 不回看,
         // `prober.go:22-27` 原话「贴图(40002)无独立窗可对账(剪贴板无位图时上游本就不建
@@ -144,6 +150,7 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
                     "启动 AirSnip 并把剪贴板内容贴到屏幕（剪贴板无位图时上游不会创建贴图）".into(),
                 ),
             ],
+            ..Default::default() // scope 默认 Module
         },
         // 设置面板:等 `airsnip.settings` 在场(`instance/instance.go:218-232`
         // `ShowSettings()` 的 waitWin),且 hanxi 把 posted/focused 分成两态返回
@@ -164,6 +171,7 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
                     "启动 AirSnip 并打开设置面板（上游无主窗口，设置面板就是它的界面入口）".into(),
                 ),
             ],
+            ..Default::default() // scope 默认 Module
         },
         // ── 存储可观测性动作(TASKS-STORAGE §2 C;机主点名「装了不知道在哪、多大、建快捷图标」)──
         // 钮面文案不带 emoji(hanxi 的 📂/🗂 属表现层,同上面三钮的既有裁决);
@@ -193,6 +201,7 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
                     "在资源管理器中打开当前使用版本的目录（只发请求，无法确认窗口出现）".into(),
                 ),
             ],
+            ..Default::default() // scope 默认 Module：开的是当前使用版本的目录，不指名版本
         },
         // 打开数据目录:hanxi `OpenConfigDir()`(service.go:376-386,前端 airsnip.ts:209-211
         // 「📂 打开配置目录」,title 原文「打开 %APPDATA%\airsnip（config.toml 所在处；
@@ -216,32 +225,7 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
                     "打开 %APPDATA%\\airsnip（上游设置面板改的就是这份配置；只发请求，无法确认窗口出现）".into(),
                 ),
             ],
-        },
-        // 创建桌面快捷方式:hanxi `CreateDesktopShortcut()`(service.go:670-682,名称字面量
-        // 「AirSnip 轻截」由 spec.shortcut_name 承载,引擎侧零硬编码;工作目录 = filepath.Dir(exe))。
-        // 判据档 = **SyncReceipt**:这一下是百工自己同步做完的 COM 写盘(不经消息队列、
-        // 不受 UIPI 静默丢弃影响),`IPersistFile::Save` 的错误就是"没成",成了就是 .lnk 在场
-        // —— spec.rs::ProofClass::SyncReceipt 头注「回执可回读,就不许写"无法确认送达"」。
-        // **未装必须指名「请先下载」**且不许静默成功:hanxi 同口径由 service.go:600-616 的
-        // resolveActiveVersion 报错 + service_test.go:409 断言错误串必含「下载」钉死。
-        ToolAction {
-            id: "create_shortcut".into(),
-            label: "创建桌面快捷方式".into(),
-            proof_class: ProofClass::SyncReceipt,
-            title_for: vec![
-                (
-                    "absent".into(),
-                    "请先下载或导入一个版本，再创建桌面快捷方式（快捷方式必须指向真实存在的 exe）".into(),
-                ),
-                (
-                    "stopped".into(),
-                    "在桌面创建「AirSnip 轻截」（同名覆盖；上游要求管理员权限，双击仍会弹 UAC）".into(),
-                ),
-                (
-                    "running".into(),
-                    "在桌面创建「AirSnip 轻截」，指向当前使用版本（同名覆盖；双击仍会弹 UAC）".into(),
-                ),
-            ],
+            ..Default::default() // scope 默认 Module：数据目录与版本无关
         },
         // 打开上游仓库:hanxi `OpenRepository()`(service.go:695-700,地址唯一事实源
         // RepositoryURL()=https://github.com/bd-dxg/airsnip;前端 AirSnipView.vue:61 同目标)。
@@ -264,6 +248,7 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
                     "用默认浏览器打开 bd-dxg/airsnip 仓库页（只发请求，无法确认页面出现）".into(),
                 ),
             ],
+            ..Default::default() // scope 默认 Module
         },
         // 导入本机已有版本:hanxi `ImportLocal(srcDir)`(service.go:337-361;前端入口
         // airsnip.ts:107-113,prompt 原文「请输入 AirSnip 所在目录完整路径（含 airsnip.exe；
@@ -272,12 +257,22 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         // 判据档 = SyncReceipt:复制落账由百工侧同步做完,版本目录出现新条目即可回读。
         // **运行中拒导入**是 hanxi 的硬前置(service.go:342-346「AirSnip 正在运行，请先退出再导入」,
         // 理由原文「Windows 下运行中的 exe 文件被独占，拷贝必然失败」)→ 分态话术承载它。
-        // 引擎侧本轮**未接线**(BG 侧导入链要文件选择器 + PE FileVersion 探测,归后续波次):
-        // 点它现在拿到方言层的"未知方法"错误回执,不是假装成功——与 flclash 的 import_local 同档。
+        // **能力位 = Unwired**:BG 侧导入链要文件选择器 + PE FileVersion 探测 + 版本令牌 +
+        // 账本落位,整块未落地(本轮不做,工作量独立),`bg-app::bootstrap::hosted_action` 里
+        // grep 不到这条动词的 handler,方言层 `AirSnip::rpc` 也没有 → 点了必败。
+        // 声明面留着它(这是 hanxi 早就有的服务面,是"该有什么"的台账),渲染与执行由
+        // 能力位一起出局:`host_view::capabilities` 不下发 → 工具条与版本行都拿不到这颗钮;
+        // `bootstrap::hosted_action` 不接管 → 任何直接调用都落到方言层的中文拒语。
+        // 接线完成后把本条改成 `ActionSupport::Wired` 即回显,UI 零改动。
         ToolAction {
             id: "import_local".into(),
             label: "导入本机已有版本".into(),
             proof_class: ProofClass::SyncReceipt,
+            // **scope = Version**:导入的宾语是"某一个版本目录"(hanxi `ImportLocal(srcDir)`
+            // 收进来的就是某个版本的落位);声明成行级动作后,UI 只会在拿得到版本号的行上出钮,
+            // 引擎也拒绝无版本的导入请求 —— 作用面现在就写对,接线时不必靠回落猜。
+            scope: ActionScope::Version,
+            served: ActionSupport::Unwired,
             title_for: vec![
                 (
                     "absent".into(),
@@ -301,10 +296,15 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         // 已装再持久化;回执词面 managedCommon.ts:63「已将 ${version} 设为使用版本」;
         // GetActiveVersion 空串 = 未指定,冷启动自动用最新已装,见 service.go:600-616 的回落档)。
         // 判据档 = SyncReceipt:写指针 + 回读,事实可核。
+        // **scope = Version(2026-12-04 定因修复)**:hanxi 那一侧钮长在版本行上,
+        // `SetActiveVersion(version)` 自带版本(managedCommon.ts:63);百工此前只把 id
+        // 送到装配根,引擎回落到"当前使用版本"→ 点错行也说成功。声明成行级动作后,
+        // 缺 version 一律拒(判据与消费点单源 bg_artifact::spec::ActionScope 头注)。
         ToolAction {
             id: "set_active".into(),
             label: "设为使用版本".into(),
             proof_class: ProofClass::SyncReceipt,
+            scope: ActionScope::Version,
             title_for: vec![
                 (
                     "absent".into(),
@@ -312,22 +312,32 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
                 ),
                 (
                     "stopped".into(),
-                    "把该版本设为使用版本（启停、体积与快捷方式都以它为准）".into(),
+                    "把该版本设为使用版本（启停与体积都以它为准）".into(),
                 ),
                 (
                     "running".into(),
                     "把该版本设为使用版本（正在跑的实例不受影响，下次启动才换人）".into(),
                 ),
             ],
+            // served 不写 = Wired:装配根 `hosted_action` 有这条 handler(set_active 分支)
+            ..Default::default()
         },
         // 卸载:hanxi `RemoveVersion(v)`(service.go:286-305,运行中直接以 error 回绝
         // 「版本 %s 正在运行，请先退出」;确认框词面 airsnip.ts:100-101;回执 managedCommon.ts:79
         // 「已卸载 ${version}」)。判据档 = SyncReceipt:目录消失是可回读事实。
         // 附注与 spec.uninstall_advisory 同源:**配置留在 %APPDATA%\airsnip 不动**。
+        // **scope = Version**:删的是"某一个版本"的目录,不指名版本就没有执行资格 ——
+        // 百工行内卸载钮(版本表 → `uninstall(version)` → 二段确认)本来就带版本;
+        // 工具条那颗「卸载当前版本」由作用面出局(Version → 只可能进行内;判据单源
+        // `ToolAction::scope`,摆位由 `host_view::action_slot` 定),而它连行内也不出钮 ——
+        // 版本表自带的「卸载」是类型化入口(`HostedCommand::Uninstall{version}` + 二段确认),
+        // 同一动词不重复出两颗(`pump::has_typed_hosted_call`)。
+        // 理由:"当前版本"是引擎猜出来的宾语,不是用户指名的宾语。
         ToolAction {
             id: "uninstall".into(),
             label: "卸载当前版本".into(),
             proof_class: ProofClass::SyncReceipt,
+            scope: ActionScope::Version,
             title_for: vec![
                 (
                     "absent".into(),
@@ -346,6 +356,8 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
                     "检测到运行中的外部实例，请先手动停止再卸载".into(),
                 ),
             ],
+            // served 不写 = Wired:装配根 `hosted_action` 有这条 handler(uninstall 分支)
+            ..Default::default()
         },
     ],
     // 无主窗口:hanxi service.go:430 原文「OpenWindow 打开上游设置面板(AirSnip 无主窗口,
@@ -364,7 +376,14 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // 拼成 https://github.com/bd-dxg/airsnip;前端 AirSnipView.vue:61 展示的仓库链接同值
     repo_url: "https://github.com/bd-dxg/airsnip".into(),
     // service.go:682 `CreateDesktopShortcut("AirSnip 轻截", exe, filepath.Dir(exe))` ——
-    // 桌面文件名就是这个中文串(与 name_cn 同值但独立声明:改显示名不该顺手改掉用户桌面的钮)
+    // 桌面文件名就是这个中文串(与 name_cn 同值但独立声明:改显示名不该顺手改掉用户桌面的钮)。
+    // **本模块已撤 `create_shortcut` 动作(见上面 actions 段的裁决),这一位因此成为纯事实记录:
+    // 没有任何渲染或执行路径读它** —— 字段带的「快捷」组按能力位(`can_shortcut`)整组缺席,
+    // 装配根的快捷方式观测也跟着跳过(见 bootstrap::hosted_overview)。
+    // **刻意不清空**:①它是 hanxi 侧的实证字面量,留在原处才有可追溯性(清空后想再接线就得重查);
+    // ②"有没有快捷方式"由动作表回答,不由名字字段回答 —— 让 shortcut_name 兼任能力位会造出
+    // 第二个判据源(frpc 那种"有名无动作/无名字都有"的组合就无法表达);
+    // ③`bg-app::shortcut::plan` 对空名另有拒绝档,那是防越权调用的第二道闸,不是本模块的开关。
     shortcut_name: "AirSnip 轻截".into(),
     // 便携解包通道:下载 zip → 解包 → 锚点 airsnip.exe 落位 versions/airsnip/<ver>/,
     // 卸载 = 删该目录(service.go:287 RemoveVersion),配置留 %APPDATA% 不动。

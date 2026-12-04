@@ -65,3 +65,30 @@
 
 波 0/波 1 的规划全部围绕"托管引擎能不能跑通 + 状态有没有说谎"，`MODULES.md` 的三件套清单里写的是「版本列表/校验下载/事务落位/启停唤窗/更新雷达/卸载清理」，**没有"存储可观测性"这一项**；hanxi 侧它散落在 `OpenDir`/`OpenConfigDir`/`CreateDesktopShortcut` 三个方法里，不是独立模块，所以盘点时被"通用三件套"抽象吞掉了。
 **教训**：按"能力抽象"盘点模块时，必须再拿一遍**具体页面的可见信息清单**对撞一次，否则抽象层会把"用户每天要看的那几行字"漏成不存在的功能。
+
+## 5. 2026-12-04 补：动作的作用面（ActionScope）与回执上屏
+
+机主实测「设为使用版本不太好用」「创建快捷方式失败」，定因是**动作链路丢掉了行上下文**，
+外加回执层三处静默。修完的契约如下（后续加动作必须照这条走，不要再在 UI 或装配根挂 id 名单）：
+
+1. **判据进 spec**：`bg_artifact::spec::ToolAction.scope: ActionScope { Module, Version }`
+   （`#[serde(default)]`，默认 Module —— 漏标只会让引擎明确拒，不会把错版本设成使用版本）。
+   airsnip 的 `set_active`/`uninstall`/`import_local` 标 `Version`；其余模块本轮不编判据。
+2. **三处消费同一份判据**：
+   - `host_view::capabilities` 下发 `actions[].scope`；
+   - `pump::apply_overview` 按它把动作分流成 `HostedState.actions`（工具条）与
+     `HostedState.row-actions`（版本行内，回调带该行版本号；`uninstall` 因已被
+     `typed_hosted_call` 的类型化入口接管而不再出第二颗钮）；
+   - `bootstrap::requires_version` 在执行前复核：`scope=Version` 而 `args` 没有 version
+     → 直接拒，**删掉了原来 `or_else(current_version)` 的静默回落**。
+3. **回执必须上屏**（本轮改的三处静默）：
+   - pump 的 `action` 分支：模块不匹配 / id 未在 spec 声明 → 现在是红色失败档，不再 `return` 空转；
+   - `module:` 回执无法解析 → 报「回执无法解析」，不再落到绿色「操作已完成」；
+   - 改磁盘动作成功后的总览重拉改成 **quiet**（只刷新事实，不覆写回执条）——
+     旧写法把动作那句冲成「刷新成功」，正是"失败既没上屏也没状态变化"的可见面。
+4. **快捷方式失败要看得见原因**：`create_shortcut` 的失败回执同时下发
+   `shortcut_state=failed` + `shortcut_reason`，泵按键在场并入页仓，字段条的 `failed` 档
+   这才真被喂到（此前只有"桌面路径取不到"才会进 failed）。
+5. **几何后果**：行级动作钮宽 `VCol.btn-row-act` 94 + gap 4 = 98px，`version-table.slint`
+   的 `root.act-extra` 把每一档折叠下限整体右移这个数；`main.slint` 的
+   preferred 1000→1080、min 640→730。**没有行级动作的模块 act-extra = 0，档位逐字不变。**

@@ -48,12 +48,23 @@ impl Module for AirSnip {
                 "ids": {"shot": CMD_SHOT, "pin": CMD_PIN, "settings": CMD_SETTINGS},
                 "proof_classes": {"shot": CLASS_OVERLAY, "pin": CLASS_PIN, "settings": CLASS_SETTINGS},
             })),
-            // Guard 注入在 bg-app 接线(引擎未就位前给边界回执,不假成功)
+            // Guard 注入在 bg-app 接线(引擎未就位前给边界回执,不假成功)。
+            // 话术是给机主看的中文:说清"哪一段没接上"与"现在能做什么",不留内部代号。
             "shot" | "pin" | "settings" => {
                 let _ = args;
-                Ok(json!({ "ok": false, "reason": "Guard 引擎接线待 bg-app(波0-3)" }))
+                Ok(json!({
+                    "ok": false,
+                    "reason": "命令投递通道还没接上进程守卫，百工目前只能启动和停止 AirSnip（截图与贴图请先用上游热键 F1 / F3）",
+                }))
             }
-            other => Err(format!("unknown airsnip dialect method: {other}").into()),
+            // 没有任何实现的服务面(如 spec 声明了但引擎未接线的 import_local):
+            // 回执必须**给人看的中文** + 可诊断的技术信息(方法名放括号里,便于查日志/报障)。
+            // 旧文案是 `unknow airsnip dialect method: {other}`(半英文 + 拼写错误),
+            // 机主 2026-12-04 的截图里就是这一句直接上了回执条。
+            other => Err(format!(
+                "这个操作百工还没有接上实现，暂时点不动（airsnip 方言层未实现的方法：{other}）"
+            )
+            .into()),
         }
     }
 }

@@ -55,8 +55,13 @@ impl Ui {
     }
 
     fn command(&self, name: &str, module: &str, arg: &str) {
+        self.command_ctx(name, module, arg, "");
+    }
+
+    /// 带**行上下文**的命令入口(ctx = 版本表某一行的版本号;无行上下文传 "")。
+    fn command_ctx(&self, name: &str, module: &str, arg: &str, ctx: &str) {
         self.win
-            .invoke_command(name.into(), module.into(), arg.into());
+            .invoke_command(name.into(), module.into(), arg.into(), ctx.into());
     }
 
     fn take(&mut self, call: HostedCommand) -> Request {
@@ -176,6 +181,51 @@ impl Ui {
 
     fn page(&self) -> Page {
         self.win.get_page()
+    }
+
+    /// 工具条动作 id(= 作用面 module 的那批;分流判据见 pump 的 apply_overview)。
+    fn toolbar_ids(&self) -> Vec<String> {
+        let m = self.win.global::<HostedState>().get_actions();
+        (0..m.row_count())
+            .filter_map(|i| m.row_data(i))
+            .map(|a| a.id.to_string())
+            .collect()
+    }
+    /// 版本行内动作 id(= 作用面 version 且未被类型化命令面接管的那批)。
+    fn row_action_ids(&self) -> Vec<String> {
+        let m = self.win.global::<HostedState>().get_row_actions();
+        (0..m.row_count())
+            .filter_map(|i| m.row_data(i))
+            .map(|a| a.id.to_string())
+            .collect()
+    }
+    /// 快捷方式那一位的可见状态(状态键, 失败原因)。
+    fn shortcut_view(&self) -> (String, String) {
+        let h = self.win.global::<HostedState>();
+        (
+            h.get_shortcut_state().to_string(),
+            h.get_shortcut_reason().to_string(),
+        )
+    }
+    /// 字段带四组的能力位(= 该槽位那条动作的 id;空串 = 整组/整颗钮不实例化)。
+    fn band_view(&self) -> (String, String, String, String) {
+        let h = self.win.global::<HostedState>();
+        (
+            h.get_band_install().to_string(),
+            h.get_band_data().to_string(),
+            h.get_band_shortcut().to_string(),
+            h.get_band_repo().to_string(),
+        )
+    }
+    /// 仓库那一组的可见内容(完整地址, 显示前段, 显示尾段)。
+    /// 断言的是"复制钮拿到的那个值",不是屏上省略后的截段。
+    fn repo_view(&self) -> (String, String, String) {
+        let h = self.win.global::<HostedState>();
+        (
+            h.get_repo_url().to_string(),
+            h.get_repo_host().to_string(),
+            h.get_repo_slug().to_string(),
+        )
     }
 
     fn nav_update(&self, id: &str) -> bool {
@@ -623,9 +673,328 @@ fn main() {
     assert!(full.failed());
     assert!(!full.busy());
 
+    // ── 行级动作必须把版本送到底(requirement 1)+ 全局动作不带 version(requirement 2)
+    // + 任何 module: 回执都要上屏且不被动作后的重拉冲掉(requirement 4)──
+    // 缺陷现场(机主实测):动作链路只带 id → 引擎拿不到参数就回落到"当前使用版本",
+    // 于是在 v1.0.0 行点「设为使用版本」却把 1.1.1 又设一遍,回执还说真话;而
+    // create_shortcut 这类"字段条原位钮"在未声明该动作的模块上被 pump 静默丢弃,
+    // 屏幕最终停在上一条绿色「刷新成功」。以下逐条钉住。
+    let mut acts = Ui::new(16);
+    acts.command("open", "airsnip", "");
+    let opened = acts.take(HostedCommand::Overview);
+    acts.reply(
+        &opened,
+        serde_json::json!({
+            "status": "stopped",
+            "installed": ["1.1.1", "1.0.0"],
+            "releases": [
+                {"version": "1.1.1", "installed": true, "has_asset": true},
+                {"version": "1.0.0", "installed": true, "has_asset": true}
+            ],
+            // 逐字照 capabilities 的新下发形状:**每条都带 slot**(判据单源
+            // `host_view::action_slot`),且**只有能力位为 Wired 的动作才会出现在这里**
+            // —— import_local/未撤下的假入口根本不在这个列表(见下面 ④ 的断言)。
+            "actions": [
+                {"id": "set_active", "label": "设为使用版本", "scope": "version",
+                 "slot": "row", "phrase": "已执行(后端同步回执)"},
+                {"id": "uninstall", "label": "卸载当前版本", "scope": "version",
+                 "slot": "row", "phrase": "已执行(后端同步回执)"},
+                {"id": "shot", "label": "截图", "scope": "module",
+                 "slot": "toolbar", "phrase": "已投递(等待目标窗出现确认)"},
+                {"id": "open_dir", "label": "打开安装目录", "scope": "module",
+                 "slot": "band_install", "phrase": "已投递(无法确认送达)"},
+                {"id": "open_repo", "label": "打开上游仓库", "scope": "module",
+                 "slot": "band_repo", "phrase": "已投递(无法确认送达)"},
+                {"id": "create_shortcut", "label": "创建桌面快捷方式", "scope": "module",
+                 "slot": "band_shortcut", "phrase": "已执行(后端同步回执)"}
+            ],
+            // 仓库地址 + 显示分段(装配根从同一个 repo_url 切出来)
+            "repo_url": "https://github.com/bd-dxg/airsnip",
+            "repo_host": "https://github.com/",
+            "repo_slug": "bd-dxg/airsnip"
+        }),
+    );
+    assert_eq!(acts.message(), "刷新成功");
+    // 摆位分流(2026-12-04):工具条只拿 slot=toolbar 的;行内只拿 slot=row 且未被
+    // 类型化命令面接管的(uninstall 虽有 Version 作用面,行内原生钮带二段确认,故出局);
+    // 字段带那三条**不进任何列表**,改成记 id 的能力位 —— UI 一个动作 id 都不认。
+    assert_eq!(
+        acts.toolbar_ids(),
+        vec!["shot".to_string()],
+        "只有 toolbar 槽的动作上工具条"
+    );
+    assert_eq!(
+        acts.row_action_ids(),
+        vec!["set_active".to_string()],
+        "row 槽进行内;uninstall 已被类型化入口接管,不重复出钮"
+    );
+    assert_eq!(
+        acts.band_view(),
+        (
+            "open_dir".to_string(),
+            String::new(),
+            "create_shortcut".to_string(),
+            "open_repo".to_string()
+        ),
+        "字段带四组的能力位 = 该槽位那条动作的 id(空串 = 整组不渲染)"
+    );
+    // ④ 能力位的 UI 面:未接线/已撤下的动作连"槽位"都没有 —— 这条载荷里没发 import_local,
+    //    所以三个列表与四个槽位都寻不到它(后端不下发 = 界面不可能渲染)
+    {
+        let all = [acts.toolbar_ids(), acts.row_action_ids()].concat();
+        assert!(
+            !all.iter().any(|i| i == "import_local") && acts.band_view().2 != "import_local",
+            "未接线的动作不许以任何形态出现在页仓:{all:?} {:?}",
+            acts.band_view()
+        );
+        acts.command_ctx("action", "airsnip", "import_local", "1.0.0");
+        assert!(acts.failed());
+        assert!(
+            acts.message().contains("未声明动作"),
+            "绕过界面直接投import_local 必须被拒,实得 {:?}",
+            acts.message()
+        );
+        assert!(
+            acts.commands.try_recv().is_err(),
+            "未声明/未接线的动作不许投命令"
+        );
+    }
+    // 仓库那一组:复制钮读的是**完整 repo_url**(不是屏上那截);分段只用于显示
+    assert_eq!(
+        acts.repo_view(),
+        (
+            "https://github.com/bd-dxg/airsnip".to_string(),
+            "https://github.com/".to_string(),
+            "bd-dxg/airsnip".to_string()
+        ),
+        "泵必须原样带下完整地址,显示段另走两键"
+    );
+
+    // 行级动作:被点那一行的版本号必须原样进 args(旧链路在这里丢掉版本)
+    acts.command_ctx("action", "airsnip", "set_active", "1.0.0");
+    match acts.take_platform() {
+        Command::Module {
+            module,
+            method,
+            args,
+        } => {
+            assert_eq!(module, "airsnip");
+            assert_eq!(method, "set_active");
+            assert_eq!(
+                args["version"], "1.0.0",
+                "行级动作的 version 必须来自被点的行,不许由泵补"
+            );
+        }
+        other => panic!("期望 Command::Module,得 {other:?}"),
+    }
+    // 点击当帧就要有可见反馈(不许停在上一条"刷新成功"上)
+    assert!(
+        acts.message().contains("已执行"),
+        "投递当帧必须落判据话术,实得 {:?}",
+        acts.message()
+    );
+    // 引擎拒绝(缺版本/设定失败)必须换成红色那条
+    acts.platform_reply(
+        "module:airsnip",
+        serde_json::json!({"error": "set_active 必须指名版本（已装：1.1.1、1.0.0）"}),
+    );
+    assert!(acts.failed(), "拒绝必须上屏成失败档");
+    assert!(
+        acts.message().contains("必须指名版本"),
+        "拒语要原样上屏,实得 {:?}",
+        acts.message()
+    );
+
+    // 全局动作:不带 version 键(空串也不算"没带",但更不许编一个当前版本)
+    acts.command_ctx("action", "airsnip", "create_shortcut", "");
+    match acts.take_platform() {
+        Command::Module { method, args, .. } => {
+            assert_eq!(method, "create_shortcut");
+            assert!(
+                args.get("version").is_none(),
+                "全局动作不许被塞 version(哪怕是空串):{args}"
+            );
+        }
+        other => panic!("期望 Command::Module,得 {other:?}"),
+    }
+    // requirement 5:建快捷方式失败 → 原因既要上回执条,也要把「快捷」那一位翻成
+    // failed 档(引擎随错误下发 shortcut_state/shortcut_reason,泵按键在场并入页仓)。
+    acts.platform_reply(
+        "module:airsnip",
+        serde_json::json!({
+            "error": "写快捷方式失败：IPersistFile::Save code=0x80070005",
+            "shortcut_state": "failed",
+            "shortcut_reason": "写快捷方式失败：IPersistFile::Save code=0x80070005"
+        }),
+    );
+    assert!(acts.failed(), "创建失败必须是失败档");
+    assert!(
+        acts.message().contains("IPersistFile::Save"),
+        "回执条要带上 Win32 原因,实得 {:?}",
+        acts.message()
+    );
+    assert_eq!(acts.shortcut_view().0, "failed");
+    assert!(
+        !acts.shortcut_view().1.is_empty(),
+        "failed 档必须带得上屏的原因"
+    );
+    // 成功的改磁盘动作:回执落屏 → 泵重拉总览刷新事实,但**回执条保留动作那句**
+    acts.command_ctx("action", "airsnip", "create_shortcut", "");
+    acts.take_platform();
+    acts.platform_reply(
+        "module:airsnip",
+        serde_json::json!({"ok": true, "message": "已创建桌面快捷方式「AirSnip 轻截」"}),
+    );
+    assert_eq!(acts.message(), "已创建桌面快捷方式「AirSnip 轻截」");
+    let refresh = acts.take(HostedCommand::Overview);
+    acts.reply(
+        &refresh,
+        serde_json::json!({"status": "stopped", "installed": ["1.1.1"], "releases": []}),
+    );
+    assert_eq!(
+        acts.message(),
+        "已创建桌面快捷方式「AirSnip 轻截」",
+        "动作后的状态重拉不许把回执改写成「刷新成功」"
+    );
+    assert!(!acts.busy(), "重拉完成后忙态必须清");
+
+    // 未声明的动作:拒绝必须可见(旧代码在这里静默 return,就是"点了没反应"的那条),
+    // 而且不许有任何命令被投出去。用一条 spec 与载荷都没有的动词(`open_repo` 现在已经在
+    // 下发面上了,不再是"未声明"的例子)。
+    acts.command_ctx("action", "airsnip", "purge_cache", "");
+    assert!(acts.failed());
+    assert!(
+        acts.message().contains("未声明动作"),
+        "要指名是\"这个模块没声明该动作\",实得 {:?}",
+        acts.message()
+    );
+    assert!(
+        acts.commands.try_recv().is_err(),
+        "未声明动作不许投命令(否则就是在偷偷跑一个 spec 没答应的动词)"
+    );
+
+    // ── 能力位闸门 + 仓库组(2026-12-04 两条需求):后端不下发 = 界面不可能渲染 ──
+    capability_gate_scenarios();
+
     println!(
         "ui_navigation: routing, theme persistence, search, clipboard feedback, \
          correlated actions, duplicate suppression, failures, confirmation, \
          home reachability and per-module state survival OK"
     );
+}
+
+/// 把**装配根真下发的载荷**(不是手抄的动作表)灌进泵,钉三件事:
+/// ① 未接线/已撤下的动作 id 一个都进不了页仓(工具条、版本行、字段带槽位三处都查);
+/// ② 字段带四个槽位的能力位与 `BAND_SLOTS` 表一致(槽位名字面量漂了,这一条就红);
+/// ③ 没有仓库地址的模块(Source::Site/None)那一组无内容可显:repo_url 与两个显示段
+///    全空 → UI 的 `has-repo` 判据为假,整组条件实例化缺席(不许空框/「—」)。
+fn capability_gate_scenarios() {
+    use bg_artifact::spec::Source;
+
+    let mut ui = Ui::new(8);
+    ui.command("open", "airsnip", "");
+    let opened = ui.take(HostedCommand::Overview);
+    // 真 spec 的能力区(与 hosted_overview 用的是同一个函数,零手抄)
+    let cap = bg_app::host_view::capabilities(
+        bg_modules::airsnip::spec(),
+        &std::path::PathBuf::from("D:\\d"),
+    );
+    ui.reply(
+        &opened,
+        serde_json::json!({
+            "status": "stopped", "installed": ["1.1.1"], "releases": [],
+            "config_dir": cap["config_dir"],
+            "repo_url": cap["repo_url"],
+            "repo_host": cap["repo_host"],
+            "repo_slug": cap["repo_slug"],
+            "actions": cap["actions"],
+        }),
+    );
+    // ① 三处消费面都寻不到假入口
+    let all = [ui.toolbar_ids(), ui.row_action_ids()].concat();
+    let band = ui.band_view();
+    for doomed in ["import_local", "create_shortcut"] {
+        assert!(
+            !all.iter().any(|i| i == doomed)
+                && !band.0.eq_ignore_ascii_case(doomed)
+                && band.1 != doomed
+                && band.2 != doomed
+                && band.3 != doomed,
+            "{doomed} 不该以任何形态进页仓:{all:?} {band:?}"
+        );
+    }
+    // ② 槽位与真 spec 对得上:字段带三条各归其位,工具条只剩命令钮,行内只剩 set_active
+    assert_eq!(
+        ui.toolbar_ids(),
+        vec![
+            "shot".to_string(),
+            "pin".to_string(),
+            "settings".to_string()
+        ],
+        "工具条 = slot toolbar 的那批"
+    );
+    assert_eq!(
+        ui.row_action_ids(),
+        vec!["set_active".to_string()],
+        "版本行 = slot row 且未被类型化入口接管的(uninstall 已在版本行原生钮里)"
+    );
+    assert_eq!(
+        band,
+        (
+            "open_dir".to_string(),
+            "open_config_dir".to_string(),
+            // airsnip 已撤下 create_shortcut → 这一位空串 → 「快捷」整组不渲染
+            String::new(),
+            "open_repo".to_string()
+        ),
+        "字段带四组的能力位"
+    );
+    // ③ 有地址时:复制源 = 完整 URL,显示段另走两键
+    assert_eq!(
+        ui.repo_view(),
+        (
+            "https://github.com/bd-dxg/airsnip".to_string(),
+            "https://github.com/".to_string(),
+            "bd-dxg/airsnip".to_string()
+        ),
+        "仓库组的三个键"
+    );
+
+    // 无仓库地址的模块(Source::Site / None):整组无内容可显
+    for source in [
+        Source::Site {
+            feed_url: "https://www.snipaste.com/download.html".into(),
+            manifest_url: None,
+        },
+        Source::None,
+    ] {
+        let spec = bg_artifact::spec::Spec {
+            source,
+            // 两条都得清:repo_url_of 先看 spec.repo_url,再看 Github 源(判据 ①/②)
+            repo_url: String::new(),
+            ..bg_modules::airsnip::spec().clone()
+        };
+        let cap = bg_app::host_view::capabilities(&spec, &std::path::PathBuf::from("D:\\d"));
+        assert!(
+            cap["repo_url"].is_null() && cap["repo_host"].is_null() && cap["repo_slug"].is_null(),
+            "没有地址就不该发任何一维:{}",
+            cap["repo_url"]
+        );
+        let mut ui2 = Ui::new(8);
+        ui2.command("open", "airsnip", "");
+        let opened = ui2.take(HostedCommand::Overview);
+        ui2.reply(
+            &opened,
+            serde_json::json!({
+                "status": "stopped", "installed": [], "releases": [],
+                "repo_url": cap["repo_url"], "repo_host": cap["repo_host"],
+                "repo_slug": cap["repo_slug"], "actions": cap["actions"],
+            }),
+        );
+        let (url, host, slug) = ui2.repo_view();
+        assert!(
+            url.is_empty() && host.is_empty() && slug.is_empty(),
+            "repo_url 为空的模块,仓库组的三条键必须全空(UI 据此整组不渲染):{url:?} {host:?} {slug:?}"
+        );
+    }
 }

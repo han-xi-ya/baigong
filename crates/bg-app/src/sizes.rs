@@ -250,7 +250,11 @@ mod tests {
                 c.fresh(d, now).is_some(),
                 "{} 不是 prefix 的后代,不许被过清:{}",
                 d.display(),
-                if sibling == d { "airsnip_1.1.1 是兄弟不是儿子" } else { "跨模块" }
+                if sibling == d {
+                    "airsnip_1.1.1 是兄弟不是儿子"
+                } else {
+                    "跨模块"
+                }
             );
         }
     }

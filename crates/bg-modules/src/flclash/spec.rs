@@ -13,9 +13,9 @@
 //! 包含向表达;全等向的锚点判据现有 Spec 表达不了,见下方 TODO。
 
 use bg_artifact::spec::{
-    AssetRule, IdlePolicy, InstallChannel, InstalledProof, Layout, PortableZip, ProcessRule,
-    ProofClass, Quirks, QuitSignal, RadarPolicy, ReadyProbe, Residue, Source, Spec, ToolAction,
-    UpdateRule,
+    ActionSupport, AssetRule, IdlePolicy, InstallChannel, InstalledProof, Layout, PortableZip,
+    ProcessRule, ProofClass, Quirks, QuitSignal, RadarPolicy, ReadyProbe, Residue, Source, Spec,
+    ToolAction, UpdateRule,
 };
 
 use crate::registry::CatalogEntry;
@@ -173,6 +173,10 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
             // `flclash.ts:123` 的 uninstallRunningHint「请先退出 FlClash」——
             // 那是**卸载**的运行中守卫话术,不属于本动作,不挪用(前端无实证 = 不编)
             title_for: Vec::new(),
+            // scope 不写 = Module(flclash 本轮没有行级动作;不替没验证过的判据编值)
+            // 能力位:BG 侧导入链未落地(全仓 grep 不到 import_local 的 handler),同 airsnip 同档
+            served: ActionSupport::Unwired,
+            ..Default::default()
         },
     ],
     // 有自有主窗口:订阅/节点配置全部在 FlClash 窗内完成,百工不内嵌操作面

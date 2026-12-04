@@ -206,13 +206,87 @@ pub fn repo_url_of(spec: &Spec) -> Option<String> {
     }
 }
 
+/// 「存储字段带」原位承载的动作:**这张表就是字段带入口的唯一清单**。
+///
+/// 形状 = `(spec 动作 id, 下发给 UI 的槽位名)`。槽位名进
+/// `capabilities.actions[].slot`,pump 据此把能力位翻成 HostedState 的四个布尔位,
+/// UI 只读布尔位决定那一组/那颗原位钮画不画 —— 界面里**没有任何动作 id 名单**
+/// (2026-12-04 撤掉的 `hosted-console.slint::BandActions.claimed()` 就是那份名单,
+/// 它同时混了"摆位"与"引擎未接线"两根轴,且只作用于工具条,挡不住版本行内的钮)。
+///
+/// 判据链:动作能不能出现 = [`bg_artifact::spec::ToolAction::served`](能力位,单源);
+/// 出现在哪 = 本表 ∪ [`bg_artifact::spec::ActionScope`](行级/全局)。两条轴各有一处,不交叉。
+pub const BAND_SLOTS: &[(&str, &str)] = &[
+    ("open_dir", "band_install"),
+    ("open_config_dir", "band_data"),
+    ("create_shortcut", "band_shortcut"),
+    ("open_repo", "band_repo"),
+];
+
+/// 单条动作的能力位读数(**比较只写在这一处**):`Wired` = 有真 handler。
+fn is_wired(a: &bg_artifact::spec::ToolAction) -> bool {
+    a.served == bg_artifact::spec::ActionSupport::Wired
+}
+
+/// 这条动作今天能不能服务(判据单源 = [`bg_artifact::spec::ToolAction::served`] 经 [`is_wired`])。
+/// 未在动作表里声明过的动词一律 `false`:没答应过的东西没有"能服务"这一说。
+/// 消费点:能力区下发过滤(`capabilities`)与执行面拒绝(`bootstrap::hosted_action`)。
+pub fn serviceable(spec: &Spec, method: &str) -> bool {
+    spec.actions.iter().any(|a| a.id == method && is_wired(a))
+}
+
+/// 动作的渲染槽位(下发键 `capabilities.actions[].slot`)。
+/// 取值:`"band_install"`/`"band_data"`/`"band_shortcut"`/`"band_repo"`(字段带原位,
+/// 见 [`BAND_SLOTS`])、`"row"`(版本行内,`ActionScope::Version`)、`"toolbar"`(工具条)。
+/// 先查字段带表再查作用面:字段带的四颗钮都是"作用于模块"的,但它们的**位置**由表定,
+/// 不该同时出现在工具条上(重复入口 = 两套摆位)。
+pub fn action_slot(a: &bg_artifact::spec::ToolAction) -> &'static str {
+    if let Some((_, slot)) = BAND_SLOTS.iter().find(|(id, _)| *id == a.id.as_str()) {
+        return slot;
+    }
+    match a.scope {
+        bg_artifact::spec::ActionScope::Version => "row",
+        bg_artifact::spec::ActionScope::Module => "toolbar",
+    }
+}
+
+/// `repo_url` 的**显示分段**:`(前段, 尾段)`。不是第二个真相源 —— 两者都只从
+/// [`repo_url_of`] 那一个值切出来,复制与打开用的仍是完整的 `repo_url` 键。
+///
+/// 为什么要切:Slint 1.19 的字符串没有 `substring`/`indexOf`
+/// (同结论见 `ui/ui_lib/slint/components/version-table.slint:120` 的注释),UI 侧做不了
+/// 「保留头 `https://host/` 与尾 `owner/repo`、中间省略」的排法;而 `overflow: elide`
+/// 只会尾部省略,窄窗恰好把最有信息量的 `owner/repo` 吃掉(2026-12-04 真窗出图判据)。
+/// 切成两段后,布局里让**前段可缩到零**、**尾段钉住**,自然就是中段省略。
+///
+/// 尾段取**最后两个非空路径段**(owner/repo 这一层);不足两段 = 没有可省的中段,
+/// 整串进尾段(裸主机 `https://example.com` 就是这么处理的);末尾的 `/` 不参与分段。
+pub fn repo_display(url: &str) -> (String, String) {
+    let body = url.trim_end_matches('/');
+    let segs: Vec<&str> = body.split('/').collect();
+    let filled: Vec<usize> = segs
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    if filled.len() < 2 {
+        return (String::new(), body.to_string());
+    }
+    // 分段点 = 倒数第二个非空段的起点(它之前的每个段各带一个 '/')
+    let tail_start = filled[filled.len() - 2];
+    let head_end: usize = segs[..tail_start].iter().map(|s| s.len() + 1).sum();
+    (body[..head_end].to_string(), body[head_end..].to_string())
+}
+
 /// Spec 能力面(§2.1 顶层 `config_dir/repo_url/has_main_window/has_stdout_log/actions`)。
 ///
 /// T-C(§3)在 bg-artifact::spec 上增字段(T-C 已确认五字段原名 +
 /// `#[serde(default)]`),布尔位仍走 serde 缝:按契约字段名从序列化结果取值——
 /// 未落地/形状不符出 null(能力区按 §2.2"空/false 不渲染")。
 /// `repo_url` 本轮起改走 [`repo_url_of`](同一个值还要给「打开仓库」动作用,
-/// 两处一份判据,不许各拼各的)。
+/// 两处一份判据,不许各拼各的);`repo_host`/`repo_slug` 是**同一个值的显示分段**
+/// (判据见 [`repo_display`]),不给执行路径用。
 ///
 /// `actions[]` 本轮起**改读类型化 `spec.actions`**(ToolAction 字段已在
 /// bg-artifact/src/spec.rs 定稿,不再经 serde 缝),每行新增三键:
@@ -222,9 +296,13 @@ pub fn repo_url_of(spec: &Spec) -> Option<String> {
 /// - `title_for`:`[状态, 话术]` 有序对数组,分态钮面话术(hanxi 适配器 `titleFor(state)`
 ///   闭包的数据化,airsnip.ts:29,49-66 实证)。
 ///
+/// **能力位闸门(2026-12-04)**:`actions[]` 只下发 [`serviceable`] 为真的动作。
+/// 未接线(如 airsnip/flclash 的 `import_local`)的 id 从不进模型 —— 工具条与版本行
+/// 共用这一份过滤,不再有"某一处漏挡"的形态;执行侧同一判据见
+/// `bootstrap::hosted_action`。
+///
 /// UI 现有消费面(ActionItem)只读 id/label,新键对 pump 的旧解析零破坏;
-/// 回执话术的消费点在 `crate::pump`(module: 回执分支按 phrase 落屏),
-/// title_for 的钮面消费需要 .slint 加字段(本轮禁改,已汇报)。
+/// 回执话术的消费点在 `crate::pump`(module: 回执分支按 phrase 落屏)。
 pub fn capabilities(spec: &Spec, data_root: &std::path::Path) -> Value {
     let sv = serde_json::to_value(spec).unwrap_or_else(|e| {
         tracing::warn!(%e, "spec 序列化失败:能力区按 null 下发");
@@ -236,17 +314,34 @@ pub fn capabilities(spec: &Spec, data_root: &std::path::Path) -> Value {
             None => Value::Null,
         }
     };
-    let repo_url = match repo_url_of(spec) {
+    let url = repo_url_of(spec);
+    let repo_url = match &url {
         Some(u) => json!(u),
         None => Value::Null,
+    };
+    // 显示分段与 repo_url 同生同灭:没有地址就没有分段(null),UI 整组不渲染
+    let (repo_host, repo_slug) = match &url {
+        Some(u) => {
+            let (host, slug) = repo_display(u);
+            (json!(host), json!(slug))
+        }
+        None => (Value::Null, Value::Null),
     };
     let actions: Vec<Value> = spec
         .actions
         .iter()
+        .filter(|a| is_wired(a))
         .map(|a| {
             json!({
                 "id": a.id,
                 "label": a.label,
+                // **作用面**(判据单源 = `ToolAction::scope`,2026-12-04):`"version"` = 行级动作,
+                // 必须带 `args["version"]`;`"module"` = 全局动作,不带版本。UI 与装配根都只读
+                // 这一个键,不许再各自挂动作 id 名单(见 bg_artifact::spec::ActionScope 头注)。
+                "scope": a.scope.key(),
+                // **摆位**(判据单源 = [`action_slot`],2026-12-04):工具条 / 版本行 / 字段带原位。
+                // pump 把它翻成 HostedState 的模型分流 + 四个能力布尔位,UI 零 id 名单。
+                "slot": action_slot(a),
                 // 判据档三键(出处见函数头注;宁缺勿假 = proof_class 序列化的
                 // 兜底档取 Unprovable,它正是"如实承认无法确认"的安全默认)
                 "proof_class": serde_json::to_value(a.proof_class)
@@ -263,6 +358,10 @@ pub fn capabilities(spec: &Spec, data_root: &std::path::Path) -> Value {
     json!({
         "config_dir": expand_config_dir(sv.get("config_dir").and_then(|v| v.as_str()), data_root),
         "repo_url": repo_url,
+        // 仓库地址的显示分段(同一值的纯渲染预处理,判据与理由见 [`repo_display`];
+        // 复制/打开走 `repo_url`,泵不拼接)
+        "repo_host": repo_host,
+        "repo_slug": repo_slug,
         "has_main_window": flag("has_main_window"),
         "has_stdout_log": flag("has_stdout_log"),
         // **共享数据目录的附注**(TASKS-STORAGE §3.6:机主点名必须有这句话)。
@@ -302,8 +401,11 @@ pub struct StorageObs<'a> {
     pub install: Option<&'a bg_kernel::dirstats::DirStat>,
     /// 数据目录度量(量的就是 `config_dir` 那个目录)
     pub data: Option<&'a bg_kernel::dirstats::DirStat>,
-    /// `(状态键, 失败原因, 账本指向)`,由 `crate::shortcut::State::view` 产出
-    pub shortcut: (&'static str, Option<&'a str>, Option<&'a str>),
+    /// `(状态键, 失败原因, 账本指向)`,由 `crate::shortcut::State::view` 产出;
+    /// **`None` = 本模块没有"桌面快捷方式"这一说**(能力位里没有 `create_shortcut`,
+    /// 见 `crate::host_view::BAND_SLOTS`),与 `absent`(有这一位、只是没建过)是两回事:
+    /// 前者三个键一起 null,后者发 `"absent"`。把"不适用"报成"未创建"就是谎报。
+    pub shortcut: Option<(&'static str, Option<&'a str>, Option<&'a str>)>,
 }
 
 /// 由 [`StorageObs`] 产出下发键(§2 B 的字段清单:install_dir / install_bytes /
@@ -331,7 +433,9 @@ pub struct StorageObs<'a> {
 /// - `data_*`:spec 没写 config_dir、记号展不开(APPDATA 缺失)、或该目录不存在 → 整组 null
 ///   (目录不存在时不报"0 字节",那会把"没有数据"说成"数据是空的");
 /// - `*_partial`:对应体积为 null 时同为 null —— 没有数就谈不上"是不是部分统计";
-/// - `shortcut_reason`/`shortcut_target`:只在 `failed` / `stale` 两档有值。
+/// - `shortcut_reason`/`shortcut_target`:只在 `failed` / `stale` 两档有值;
+/// - `shortcut_*` 整组 null:模块没有 `create_shortcut` 能力位(见 [`StorageObs::shortcut`]),
+///   这是"不适用",不是"未创建"。
 pub fn storage(obs: &StorageObs) -> Value {
     // 路径位:装在哪必须原样给(含分隔符的字面路径,UI 只做显示与复制,不二次加工)
     let install_dir = match obs.install_dir {
@@ -353,7 +457,15 @@ pub fn storage(obs: &StorageObs) -> Value {
     let (install_bytes, install_files, install_partial, install_size_text) =
         size_group(obs.install);
     let (data_bytes, data_files, data_partial, data_size_text) = size_group(obs.data);
-    let (state, reason, target) = obs.shortcut;
+    let (shortcut_state, shortcut_reason, shortcut_target) = match obs.shortcut {
+        // 不适用 = 三位一起 null(下发半组就是编数,理由见 [`StorageObs::shortcut`])
+        None => (Value::Null, Value::Null, Value::Null),
+        Some((state, reason, target)) => (
+            json!(state),
+            reason.map(|s| json!(s)).unwrap_or(Value::Null),
+            target.map(|s| json!(s)).unwrap_or(Value::Null),
+        ),
+    };
     json!({
         "install_dir": install_dir,
         "install_bytes": install_bytes,
@@ -366,9 +478,9 @@ pub fn storage(obs: &StorageObs) -> Value {
         "data_size_text": data_size_text,
         // `failed(reason)` 拆成 state + reason 两键:状态位必须是 UI 能 switch 的稳定枚举,
         // 把动态原因拼进字符串会让 UI 只剩前缀匹配一条路(档案 #25 的条件实例化同理)。
-        "shortcut_state": state,
-        "shortcut_reason": reason.map(|s| json!(s)).unwrap_or(Value::Null),
-        "shortcut_target": target.map(|s| json!(s)).unwrap_or(Value::Null),
+        "shortcut_state": shortcut_state,
+        "shortcut_reason": shortcut_reason,
+        "shortcut_target": shortcut_target,
     })
 }
 
@@ -719,14 +831,26 @@ mod tests {
     #[test]
     fn capabilities_actions_carry_proof_fields() {
         let root = std::path::Path::new("D:\\bg-data");
-        // flclash:import_local = SyncReceipt(hanxi service.go:336-344 同步回执),
-        // title_for 刻意留空(前端无实证 = 不编,flclash/spec.rs:174-176 注)
+        // flclash 的唯一一个动作 import_local 能力位是 Unwired(2026-12-04 与 airsnip 同档,
+        // hanxi service.go:336-344 的同步回执在 BG 侧还没有实现)→ **整条下发列表为空**。
+        // 这条断言同时证明能力位不是"airsnip 专用黑名单":换个模块,同一条判据照样挡。
         let cap = capabilities(bg_modules::flclash::spec(), root);
-        let import = &cap["actions"][0];
-        assert_eq!(import["id"], "import_local");
-        assert_eq!(import["proof_class"], "SyncReceipt");
-        assert_eq!(import["phrase"], "已执行(后端同步回执)");
-        assert_eq!(import["title_for"], json!([]));
+        assert!(
+            !cap["actions"]
+                .as_array()
+                .expect("actions 必须是数组")
+                .iter()
+                .any(|a| a["id"] == "import_local"),
+            "未接线的 flclash import_local 不得下发:{}",
+            cap["actions"]
+        );
+        assert!(
+            bg_modules::flclash::spec()
+                .actions
+                .iter()
+                .any(|a| a.id == "import_local"),
+            "flclash 仍在**声明面**留着这条动作(它是 hanxi 已有的服务面,台账不许丢)"
+        );
         // airsnip:shot = WindowAppears 且带分态话术(airsnip.ts:49-56 数据化)
         let cap = capabilities(gh_spec(), root);
         let shot = cap["actions"]
@@ -792,7 +916,7 @@ mod tests {
             install_dir: None,
             install: None,
             data: None,
-            shortcut: ("absent", None, None),
+            shortcut: Some(("absent", None, None)),
         });
         for key in [
             "install_dir",
@@ -821,7 +945,7 @@ mod tests {
             install_dir: Some(dir),
             install: Some(&stat(1024 * 1024, 348, false)),
             data: Some(&stat(5 * 1024 * 1024 * 1024, 20, true)),
-            shortcut: ("created", None, None),
+            shortcut: Some(("created", None, None)),
         });
         assert_eq!(v["install_dir"], "D:\\bg\\versions\\airsnip\\0.14.0");
         assert_eq!(v["install_bytes"], 1024 * 1024);
@@ -843,11 +967,11 @@ mod tests {
             install_dir: Some(std::path::Path::new("D:\\x")),
             install: None,
             data: None,
-            shortcut: (
+            shortcut: Some((
                 "failed",
                 Some("桌面路径取不到：SHGetFolderPathW code=1"),
                 None,
-            ),
+            )),
         });
         assert_eq!(v["install_dir"], "D:\\x");
         assert!(v["install_bytes"].is_null() && v["install_partial"].is_null());
@@ -864,7 +988,7 @@ mod tests {
             install_dir: Some(std::path::Path::new("D:\\v\\0.15.0")),
             install: Some(&stat(10, 1, false)),
             data: None,
-            shortcut: ("stale", None, Some("D:\\v\\0.14.0\\airsnip.exe")),
+            shortcut: Some(("stale", None, Some("D:\\v\\0.14.0\\airsnip.exe"))),
         });
         assert_eq!(v["shortcut_state"], "stale");
         assert_eq!(v["shortcut_target"], "D:\\v\\0.14.0\\airsnip.exe");
@@ -893,5 +1017,184 @@ mod tests {
             "不共享不许念这句: {}",
             cap["data_dir_note"]
         );
+    }
+
+    // ── 能力位闸门(2026-12-04):未接线的动作 id 根本不出现在下发列表里 ──
+
+    /// **不在能力位里的 id 不许下发**(任务书验收 4 的第一条)。判据单源 =
+    /// [`bg_artifact::spec::ToolAction::served`] → [`serviceable`];`actions[]` 是 UI
+    /// 唯一的动作消费面,它过滤掉了,工具条与版本行就**共用同一个判据**(旧
+    /// `hosted-console.slint::BandActions.claimed()` 只挡工具条,是那颗必败钮漏进
+    /// 版本行的根因)。
+    #[test]
+    fn capabilities_publish_only_serviceable_actions() {
+        let spec = bg_modules::airsnip::spec();
+        let cap = capabilities(spec, std::path::Path::new("D:\\bg-data"));
+        let rows = cap["actions"].as_array().expect("actions 必须是数组");
+        let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+        // ① 声明面确有 Unwired 动作(本轮的靶子就是它)
+        let unwired: Vec<&str> = spec
+            .actions
+            .iter()
+            .filter(|a| a.served == bg_artifact::spec::ActionSupport::Unwired)
+            .map(|a| a.id.as_str())
+            .collect();
+        assert_eq!(
+            unwired,
+            vec!["import_local"],
+            "airsnip 未接线的动作必须逐条可枚举(改成 Wired 前先补 handler)"
+        );
+        // ② 它们一条都不在下发列表里
+        for id in &unwired {
+            assert!(
+                !ids.contains(id),
+                "未接线的 {id} 不许出现在下发列表:{ids:?}"
+            );
+            assert!(!serviceable(spec, id), "{id} 不该被判成可服务");
+        }
+        // ③ 已接线的照常下发,且条数与声明面的 Wired 数严格相等(不是"少了几条也算过")
+        let wired = spec
+            .actions
+            .iter()
+            .filter(|a| a.served == bg_artifact::spec::ActionSupport::Wired)
+            .count();
+        assert_eq!(ids.len(), wired, "下发条数 = 能力位为 Wired 的条数");
+        for id in [
+            "shot",
+            "pin",
+            "settings",
+            "open_dir",
+            "open_config_dir",
+            "open_repo",
+            "set_active",
+            "uninstall",
+        ] {
+            assert!(ids.contains(&id), "已接线的 {id} 必须在下发列表:{ids:?}");
+            assert!(serviceable(spec, id), "{id} 应判为可服务");
+        }
+        // ④ 快捷方式既不在声明面也不在下发面(机主 2026-12-04 原话:airsnip 不需要桌面快捷图标)
+        assert!(
+            !spec.actions.iter().any(|a| a.id == "create_shortcut"),
+            "airsnip 不得声明 create_shortcut"
+        );
+        assert!(!ids.contains(&"create_shortcut"));
+        assert!(!serviceable(spec, "create_shortcut"));
+        // ⑤ 没在动作表里出现过的动词同样不服务(防"引擎会做所以允许")
+        assert!(!serviceable(spec, "shutdown_everything"));
+    }
+
+    /// 摆位键 `slot` 必须是 UI 唯一读取的那一键,且字段带四槽与工具条/行内互斥:
+    /// 同一颗钮不可能既在字段带原位又在工具条(旧写法靠 UI 名单去重,名单漏一条就重复)。
+    #[test]
+    fn capabilities_publish_the_band_slot_key() {
+        let cap = capabilities(bg_modules::airsnip::spec(), std::path::Path::new("D:\\d"));
+        let rows = cap["actions"].as_array().expect("actions 必须是数组");
+        let slot = |id: &str| -> String {
+            rows.iter()
+                .find(|r| r["id"] == id)
+                .unwrap_or_else(|| panic!("下发里缺 {id}"))
+                .get("slot")
+                .and_then(|v| v.as_str())
+                .unwrap_or_else(|| panic!("{id} 没下发 slot(UI 就只能靠 id 名单猜摆位)"))
+                .to_string()
+        };
+        assert_eq!(slot("open_dir"), "band_install");
+        assert_eq!(slot("open_config_dir"), "band_data");
+        assert_eq!(slot("open_repo"), "band_repo");
+        assert_eq!(slot("set_active"), "row", "行级动作进行内槽");
+        assert_eq!(slot("shot"), "toolbar", "全局动作进工具条槽");
+        // uninstall 是 Version 作用面,槽位仍是 row:类型化入口的去重留在泵里
+        // (`has_typed_hosted_call`),不在这里改判据
+        assert_eq!(slot("uninstall"), "row");
+        // 字段带槽必须都在 BAND_SLOTS 表上(表是字段带入口的唯一清单)
+        for (id, name) in BAND_SLOTS {
+            assert!(
+                ["band_install", "band_data", "band_shortcut", "band_repo"].contains(name),
+                "{id} 的槽位名 {name} 不在泵认的词汇表里"
+            );
+        }
+    }
+
+    /// `repo_host`/`repo_slug` 是 `repo_url` 的**显示分段**,不是第二个真相源:
+    /// ① 两者都从同一个 `repo_url_of(spec)` 切出来;② `repo_url` 缺席(非 GitHub 源)
+    /// 时三条键一起 null;③ 分段拼回去等于原值(证明零加工)。
+    #[test]
+    fn repo_display_segments_derive_from_the_single_repo_url() {
+        let root = std::path::Path::new("D:\\d");
+        let cap = capabilities(bg_modules::airsnip::spec(), root);
+        let url = cap["repo_url"].as_str().expect("airsnip 有仓库地址");
+        assert_eq!(url, "https://github.com/bd-dxg/airsnip");
+        let host = cap["repo_host"].as_str().expect("前段");
+        let slug = cap["repo_slug"].as_str().expect("尾段");
+        assert_eq!(host, "https://github.com/");
+        assert_eq!(
+            slug, "bd-dxg/airsnip",
+            "尾段必须是 owner/repo(窄窗靠它认仓库)"
+        );
+        assert_eq!(
+            format!("{host}{slug}"),
+            url,
+            "分段只是显示预处理,不得增删字符"
+        );
+        // 没有仓库地址的模块:**两条都得空** —— `repo_url_of` 的判据是「① spec.repo_url
+        // 非空就用它;② 否则从 Github 源拼;③ 其余源没有仓库可言」。只换 source 不清
+        // repo_url 时,airsnip 那条显式地址照样有效(判据 ①,不是 bug),故两条一起清。
+        for source in [
+            Source::Site {
+                feed_url: "https://www.snipaste.com/download.html".into(),
+                manifest_url: None,
+            },
+            Source::None,
+        ] {
+            let spec = Spec {
+                source,
+                repo_url: String::new(),
+                ..gh_spec().clone()
+            };
+            let cap = capabilities(&spec, root);
+            assert!(
+                cap["repo_url"].is_null(),
+                "{:?} 不该有仓库地址",
+                spec.source
+            );
+            assert!(cap["repo_host"].is_null() && cap["repo_slug"].is_null());
+        }
+    }
+
+    /// 分段函数的异形输入(单测钉边界,UI 不需要再兜一层):
+    /// 只有一层(裸主机)整串进尾段 = 不省略;多层路径取最后两段;末尾斜杠不参与分段。
+    #[test]
+    fn repo_display_splits_on_the_last_two_segments() {
+        let cases = [
+            (
+                "https://github.com/bd-dxg/airsnip",
+                "https://github.com/",
+                "bd-dxg/airsnip",
+            ),
+            ("https://example.com", "", "https://example.com"),
+            ("https://gitee.com/a/b/c", "https://gitee.com/a/", "b/c"),
+            // 末尾斜杠:先剥掉再分,不产生空尾段
+            (
+                "https://github.com/bd-dxg/airsnip/",
+                "https://github.com/",
+                "bd-dxg/airsnip",
+            ),
+            // 无斜杠的怪值:没有可省的中段,整串进尾段
+            ("airsnip", "", "airsnip"),
+            ("", "", ""),
+        ];
+        for (url, host, slug) in cases {
+            let got = repo_display(url);
+            assert_eq!(
+                (got.0.as_str(), got.1.as_str()),
+                (host, slug),
+                "分段不符:{url}"
+            );
+            assert_eq!(
+                format!("{}{}", got.0, got.1).trim_end_matches('/'),
+                url.trim_end_matches('/'),
+                "{url} 分段必须无损"
+            );
+        }
     }
 }

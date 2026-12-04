@@ -683,6 +683,81 @@ impl ProofClass {
     }
 }
 
+/// 动作的**作用面对象**:整个模块,还是版本表里的某一个版本。
+///
+/// 百工新增(2026-12-04,机主实测「设为使用版本不太好用」的定因修复)。判据形状照
+/// hanxi 的调用面:hanxi 的行钮自己带版本(`frontend/src/adapters/managedCommon.ts:63`
+/// 把 `version` 一路传给 `SetActiveVersion(version)`),而百工的 `run-action(id)` 只传 id,
+/// 装配根拿不到参数就回落到"当前使用版本"(见 `bg-app/src/bootstrap.rs` 的
+/// `hosted_action`)—— 结果是"在 v1.0.0 行点设为使用版本,却把当前版本又设一遍",
+/// 界面毫无变化还说了一句真话。**回落 = 假成功**,与本项目反复防的同一条红线
+/// (docs/FACTS.md #32 的"不许把没做成说成做成")。
+///
+/// 所以"这个动作要不要版本参数"必须是 **spec 声明面的一条显式标记**,不能由 UI 或
+/// 装配根各自抄一份 id 名单(名单会与新模块声明漂移;`ui/ui_lib/slint/components/
+/// hosted-console.slint` 的 `BandActions.claimed()` 已经是一份,不再叠第二份):
+/// - [`ActionScope::Module`] —— 全局动作,只认模块(`open_dir`/`open_config_dir`/
+///   `create_shortcut`/`open_repo`/截图/贴图/打开设置)。调用方**不许**塞空 version;
+/// - [`ActionScope::Version`] —— 行级动作,必须指名版本(`set_active`/`uninstall`/`import_local`)。
+///   缺 version 一律明确拒绝,不回落、不猜测。
+///
+/// 消费点(同一份判据,三处共用,单源在此):
+/// 1. `bg-app::host_view::capabilities` → 每条动作下发 `scope` 键,UI 按它决定钮画在
+///    工具条还是版本行,并按它决定是否带 version;
+/// 2. `bg-app::pump` 的 `action` 分支 → 按 scope 校验 ctx,缺上下文即上屏拒语(不静默);
+/// 3. `bg-app::bootstrap::hosted_action` → 执行前按 scope 复核 args 里的 version,
+///    拿不到就回错(引擎侧第二道闸,防任何调用方偷偷回落)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ActionScope {
+    /// 作用于整个模块:不需要(也不许传)版本参数。
+    #[default]
+    Module,
+    /// 作用于某一个版本:`args["version"]` 是必填参数。
+    Version,
+}
+
+impl ActionScope {
+    /// 全部档位(供 UI/装配根单测穷举,与 [`ProofClass::ALL`] 同构用途)。
+    pub const ALL: [ActionScope; 2] = [ActionScope::Module, ActionScope::Version];
+
+    /// 下发给 UI 的键值(`capabilities.actions[].scope`)。
+    /// 走 serde 变体名的小写形,与 §2.1 其它下发键(`proof_class` 用变体名)同一口径:
+    /// UI 只比字面量,不再自造映射表。
+    pub fn key(self) -> &'static str {
+        match self {
+            ActionScope::Module => "module",
+            ActionScope::Version => "version",
+        }
+    }
+}
+
+/// 动作的**服务能力位**:装配根/方言层今天是否真能服务这一条。
+///
+/// 百工新增(2026-12-04,机主实测截图里「导入本机已有版本」那颗必败的钮)。定因:
+/// spec 的动作表是「这个模块**应该有**哪些钮」的声明面,而"引擎今天有没有接线"是另一件事;
+/// 此前后者没有位置,于是被 UI 侧的硬编码名单代管(`hosted-console.slint` 的
+/// `BandActions.claimed()`)—— 那份名单只作用于工具条,上一轮把 `ActionScope::Version`
+/// 的动作从工具条搬进版本行后,`import_local` 就从名单的缝里逃逸回界面,点下去拿到
+/// `unknow airsnip dialect method: import_local`。声明与摆位/接线状态混在 UI 名单里 = 必然漏。
+///
+/// 所以这一位进 spec 声明面,和 [`ToolAction::scope`] 同构(见 [`ActionScope`] 头注:
+/// "必须是 spec 声明面的一条显式标记,不能由 UI 或装配根各自抄一份 id 名单"):
+/// - 消费点 1 `bg-app::host_view::capabilities` → 只有 [`ActionSupport::Wired`] 的动作
+///   才**下发**给 UI;未接线的 id 从来不出现在 `actions[]` 里,工具条与版本行因此
+///   **共用同一个判据**(旧 `BandActions.claimed()` 只挡工具条,挡不住行内);
+/// - 消费点 2 `bg-app::bootstrap::hosted_action` → 引擎面的动作不在能力位里就不执行
+///   (落方言层拿明确拒语),堵住"UI 藏了钮但动词还能被调用"这条越权路径。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ActionSupport {
+    /// 有真 handler:点了会走到实现,成功或**如实拒绝**都在话术里。
+    #[default]
+    Wired,
+    /// spec 已声明、引擎链**未落地**:不许渲染成钮(点了只能拿到"未接线"的拒语,
+    /// 那是假入口,档案 #32「不许把没做成说成做成」的镜像形态)。
+    /// 接线完成后改回 [`ActionSupport::Wired`] 即回显,UI 侧零改动。
+    Unwired,
+}
+
 /// 模块级快捷动作(控制台/版本表上「除通用启停外」的命令钮)。
 ///
 /// hanxi 未实现,百工新增:差异只进数据 —— hanxi 的钮硬编码在视图里
@@ -714,6 +789,22 @@ pub struct ToolAction {
     /// **命中不了不报错**:回落 [`ToolAction::phrase_for`] 的默认档,严禁空字符串上屏。
     #[serde(default)]
     pub title_for: Vec<(String, String)>,
+    /// **作用面对象**:全局动作还是行级动作(必须指名版本)。判据与三处消费点见
+    /// [`ActionScope`] 头注 —— 这一位是"要不要带 version 参数"的**唯一来源**,
+    /// UI 与装配根都不许再挂自己的 id 名单。
+    /// 默认 [`ActionScope::Module`] 的取向与 [`ToolAction::proof_class`] 同向:
+    /// 漏标只会把行级动作退化成"引擎要求指定版本"的明确拒绝(说得出口),
+    /// 而不是把错版本静默设成使用版本(说不出口)。
+    #[serde(default)]
+    pub scope: ActionScope,
+    /// **服务能力位**:这条动作今天有没有真 handler。判据与两个消费点(下发过滤、
+    /// 执行拒绝)见 [`ActionSupport`] 头注 —— UI 与装配根都不许再挂自己的 id 名单。
+    /// 默认 [`ActionSupport::Wired`] 与 [`ToolAction::proof_class`] 的"默认最保守"取向
+    /// **相反**,这是刻意的:动作表本身就是"这个模块该有这颗钮"的声明,漏标只会让一颗
+    /// 本来就该工作的钮出现在界面上(与今天的行为一致),而"明知未接线还标成 Wired"
+    /// 才是假入口 —— 后者由新增动作时的注释要求(hanxi 出处 + 接线状态)兜住。
+    #[serde(default)]
+    pub served: ActionSupport,
 }
 
 impl ToolAction {
@@ -1095,13 +1186,13 @@ impl InstallChannel {
 
 /// 单模块完整描述 —— bg-modules 的 spec.rs 只实例化这个结构。
 ///
-/// T-C 两轮新增的能力声明位共 26 个:**顶层 14**(`actions`/`has_main_window`/
+/// T-C 两轮新增的能力声明位共 27 个(含 2026-12-04 的 [`ActionSupport`] 一位):**顶层 14**(`actions`/`has_main_window`/
 /// `has_stdout_log`/`config_dir`/`repo_url`/`shortcut_name`/`install_channel`/
 /// `idle_policy`/`idle_requires_window_closed`/`min_version`/`radar_opt_out`/
 /// `data_dir_shared_with_upstream`/`uninstall_advisory`/`quit_advisory`)、
 /// **[`Layout`] 2**(`required`/`anchor_at_root`)、**[`ProcessRule`] 7**
 /// (`env`/`grace_ms`/`ready_probe`/`quit_signal`/`settle_timeout_ms`/`detached_ok`/
-/// `spawn_flags`)、**[`ToolAction`] 2**(`proof_class`/`title_for`)、**[`Channel`] 1**(`asset`)。
+/// `spawn_flags`)、**[`ToolAction`] 3**(`proof_class`/`title_for`/`served`)、**[`Channel`] 1**(`asset`)。
 /// 全部带默认值:字段级 `#[serde(default)]`(旧序列化数据缺键可解)+ [`Spec::default`],
 /// 故任何构造点都能以 `..Default::default()` 续写,不必读遍全字段。
 /// 归属纪律:形态专属数据(MSIX 身份四元组、NSIS 参数、MSI flow)收进
@@ -1786,6 +1877,7 @@ mod tests {
                 ("starting".into(), "启动中,请稍候…".into()),
                 ("running".into(), "冻结屏幕并框选".into()),
             ],
+            ..Default::default()
         };
         assert_eq!(shot.phrase_for("starting"), "启动中,请稍候…");
         assert_eq!(shot.phrase_for("running"), "冻结屏幕并框选");

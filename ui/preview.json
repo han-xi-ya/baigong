@@ -24,14 +24,16 @@
   "HostedState.has_stdout_log": true,
   "HostedState.actions": [
     { "id": "shot", "label": "截图" },
-    { "id": "settings", "label": "打开设置面板" },
-    { "id": "open_dir", "label": "打开安装目录" },
-    { "id": "open_config_dir", "label": "打开数据目录" },
-    { "id": "create_shortcut", "label": "创建桌面快捷方式" },
-    { "id": "open_repo", "label": "打开上游仓库" },
-    { "id": "import_local", "label": "导入本机已有版本" }
+    { "id": "pin", "label": "贴图" },
+    { "id": "settings", "label": "打开设置面板" }
   ],
   "HostedState.row-actions": [{ "id": "set_active", "label": "设为使用版本" }],
+  "HostedState.band_install": "open_dir",
+  "HostedState.band_data": "open_config_dir",
+  "HostedState.band_shortcut": "",
+  "HostedState.band_repo": "open_repo",
+  "HostedState.repo_host": "https://github.com/",
+  "HostedState.repo_slug": "bd-dxg/airsnip",
   "HostedState.install_dir": "D:\\bg\\versions\\airsnip\\1.1.1",
   "HostedState.install_files": 348,
   "HostedState.install_partial": false,

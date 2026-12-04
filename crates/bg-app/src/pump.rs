@@ -58,9 +58,29 @@ struct HostedPage {
     remote_error: slint::SharedString,
     config_dir: slint::SharedString,
     repo_url: slint::SharedString,
+    /// 仓库地址的显示分段(后端从同一个 `repo_url` 切出来;复制/打开永远用 `repo_url`)。
+    /// 为什么要分段:Slint 没有 substring/indexOf,中段省略只能在 Rust 侧切好再下发。
+    repo_host: slint::SharedString,
+    repo_slug: slint::SharedString,
+    /// 字段带四组的**能力位** = 该槽位那条动作的 id(判据 = 下发的 `actions[].slot`,
+    /// 单源 `crate::host_view::BAND_SLOTS`)。空串 = 这个模块没有这个入口(未声明,或
+    /// 声明了但能力位 Unwired)→ 原位那组/那颗钮整件不实例化,而不是摆一颗点了只能拿
+    /// 拒语的假钮(档案 #32)。UI 侧因此一个动作 id 字面量都没有。
+    band_install: slint::SharedString,
+    band_data: slint::SharedString,
+    band_shortcut: slint::SharedString,
+    band_repo: slint::SharedString,
     has_main_window: bool,
     has_stdout_log: bool,
     actions: Rc<VecModel<ui_lib::ActionItem>>,
+    /// spec 声明 `scope = Version` 的动作(渲染在版本表**行内**,钮的回调带该行版本号)。
+    /// 与 `actions` 的分流判据只有一处:下发的 `actions[].slot`
+    /// (由 `host_view::action_slot` 从 `ToolAction::scope` 与 `BAND_SLOTS` 算出);
+    /// UI 不再自挂动作 id 名单;已有类型化入口的动词(uninstall)不重复出钮。
+    row_actions: Rc<VecModel<ui_lib::ActionItem>>,
+    /// spec 下发的动作作用面账本(id → "version"|"module")。判据单源仍是
+    /// `ToolAction::scope`;这里只是缓存,供 "action" 分支决定 args 里有没有 version。
+    action_scopes: Vec<(String, String)>,
     // ── 存储可观测性(TASKS-STORAGE §2 B;字段名与默认值逐字照 state.slint 的 HostedState,
     //    不造第二个同值键:数据目录路径单源仍是上面的 config_dir)──
     // 数值缺档 = -1.0(`install_files`),文本缺档 = 空串,布尔缺档 = false:
@@ -113,9 +133,19 @@ impl HostedPage {
             remote_error: "".into(),
             config_dir: "".into(),
             repo_url: "".into(),
+            repo_host: "".into(),
+            repo_slug: "".into(),
+            // 能力位默认空串:首帧还没拿到总览时,字段带按"没有这些入口"渲染,
+            // 不许先摆一颗钮再等后端说话(那正是机主看到的"注定失败的按钮")
+            band_install: "".into(),
+            band_data: "".into(),
+            band_shortcut: "".into(),
+            band_repo: "".into(),
             has_main_window: false,
             has_stdout_log: false,
             actions: Rc::new(VecModel::default()),
+            row_actions: Rc::new(VecModel::default()),
+            action_scopes: Vec::new(),
             // 一律取 HostedState 的出厂默认(空串 / -1.0 / false / "absent"):
             // 首帧还没拿到总览时,UI 按"整组缺席"渲染,不许看见编出来的数
             install_dir: "".into(),
@@ -184,9 +214,16 @@ fn bind_page(win: &AppWindow, page: &HostedPage) {
     h.set_remote_error(page.remote_error.clone());
     h.set_config_dir(page.config_dir.clone());
     h.set_repo_url(page.repo_url.clone());
+    h.set_repo_host(page.repo_host.clone());
+    h.set_repo_slug(page.repo_slug.clone());
+    h.set_band_install(page.band_install.clone());
+    h.set_band_data(page.band_data.clone());
+    h.set_band_shortcut(page.band_shortcut.clone());
+    h.set_band_repo(page.band_repo.clone());
     h.set_has_main_window(page.has_main_window);
     h.set_has_stdout_log(page.has_stdout_log);
     h.set_actions(ModelRc::from(page.actions.clone()));
+    h.set_row_actions(ModelRc::from(page.row_actions.clone()));
     // 存储可观测性 11 位(名字逐字照 state.slint;缺数据就是上面的默认值,不编)
     h.set_install_dir(page.install_dir.clone());
     h.set_install_files(page.install_files);
@@ -213,6 +250,10 @@ struct PendingRequest {
     call: HostedCommand,
     completion: Option<String>,
     progress: Option<(u64, u64, String)>,
+    /// **静默重拉**:成功回执不覆写回执条(动作自己的那句话必须留在屏上)。
+    /// 动作后的总览重拉走这一档 —— 旧代码在这里写死「刷新成功」,把刚落的动作回执
+    /// 冲掉(机主看到的"绿色刷新成功"就是这么来的);失败仍要说(那是新事实)。
+    quiet: bool,
 }
 
 /// 注入目录;返回模型集合(泵直写)。模型挂进各自 global,根只留共享数据。
@@ -281,7 +322,7 @@ pub fn restore_theme(win: &AppWindow, state_root: &std::path::Path) {
 pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
     let weak = win.as_weak();
     let models = models.clone();
-    win.on_command(move |name, module, arg| {
+    win.on_command(move |name, module, arg, ctx| {
         let Some(win) = weak.upgrade() else { return };
         match name.as_str() {
             // ── 弹层:确认目标只由 Rust 保存,取消零副作用 ──
@@ -346,34 +387,77 @@ pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
                 return;
             }
 
-            // ── spec 声明的自定义动作(如 AirSnip「截图」):arg = ActionItem.id。
+            // ── spec 声明的自定义动作(如 AirSnip「截图」、版本行「设为使用版本」)。
+            // arg = ActionItem.id;ctx = **行上下文**(版本号),只在 spec 声明该动作
+            // `scope = Version` 时进 args —— 判据单源 `ToolAction::scope`,pump 不猜版本。
             // 只放行本模块动作集合里声明过的 id(spec 单源,挡 UI 侧任意方言注入);
             // 回执走 Event::Reply channel="module:<id>",在下面分流上屏。
             "action" => {
+                let id = arg.to_string();
                 if win.get_current_module() != module {
+                    // 静默 return = 机主看到的"点了没反应"(档案 #32 的可见状态缺口)。
+                    message(
+                        &win,
+                        &models,
+                        module.as_str(),
+                        &format!("操作未执行：{id} 不属于当前页面"),
+                        true,
+                    );
                     return;
                 }
-                let id = arg.to_string();
-                let declared = models
-                    .page(module.as_str())
-                    .borrow()
-                    .actions
-                    .iter()
-                    .any(|a| a.id == arg);
+                let page = models.page(module.as_str());
+                let declared = {
+                    let p = page.borrow();
+                    p.action_scopes.iter().any(|(a, _)| *a == id)
+                        || p.actions.iter().any(|a| a.id == id)
+                        || p.row_actions.iter().any(|a| a.id == id)
+                };
                 if !declared {
                     tracing::warn!(%module, %id, "action 拒绝:id 不在 spec 动作表");
+                    // 拒绝必须上屏,不许静默 return(那才是机主看到的"点了没反应、屏幕还停在
+                    // 上一条绿色『刷新成功』")。**这条闸现在是第二道**:字段带那颗「创建」
+                    // 钮这类假入口已经由能力位(`can_shortcut` 等,判据 = 下发 `actions[].slot`)
+                    // 在渲染层挡掉 —— 未声明/未接线的动作既不上屏也不被执行,两道闸同一判据
+                    // (`host_view::serviceable`),不各抄一份名单(档案 #2)。
+                    message(
+                        &win,
+                        &models,
+                        module.as_str(),
+                        &format!("操作未执行：{module} 未声明动作 {id}"),
+                        true,
+                    );
                     return;
                 }
+                // 带不带 version,只看 spec 下发的作用面(同一份判据)。
+                let version = (!ctx.is_empty()).then(|| ctx.to_string());
+                let args = match &version {
+                    // 全局动作不带 version 键(spec scope=module;ctx 空也一样不给空串)
+                    Some(v) => serde_json::json!({ "version": v }),
+                    None => serde_json::json!({}),
+                };
                 let cmd = Command::Module {
                     module: module.to_string(),
                     method: id.clone(),
-                    args: serde_json::json!({}),
+                    args,
                 };
                 match models.tx.try_send(cmd) {
                     Ok(()) => {
                         // 发送成功才记待回执动作:`module:` 回执不带方法名,判据话术
                         // 只能由这条记录反查(消费在 apply_event 的 module: 分支)。
                         models.page(module.as_str()).borrow_mut().pending_action = Some(id);
+                        // 点击当帧就把"已投递"落屏:回执条不许在"我到底点动了没"上留白
+                        // (requirement 4 —— 任何动作都必须有可见反馈,后续回执再覆盖它)。
+                        let phrase = models
+                            .page(module.as_str())
+                            .borrow()
+                            .action_phrases
+                            .iter()
+                            .find(|(a, _)| *a == arg.as_str())
+                            .map(|(_, ph)| ph.clone())
+                            .unwrap_or_default();
+                        if !phrase.is_empty() {
+                            message(&win, &models, module.as_str(), &phrase, false);
+                        }
                     }
                     Err(e) => message(
                         &win,
@@ -468,9 +552,6 @@ pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
         }
 
         let call = match name.as_str() {
-            "install" => Some(HostedCommand::Install {
-                version: (!arg.is_empty()).then(|| arg.to_string()),
-            }),
             "uninstall" => {
                 if win.get_current_module() != module || arg.is_empty() {
                     return;
@@ -487,11 +568,8 @@ pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
                 win.set_confirm_open(true);
                 return;
             }
-            "start" => Some(HostedCommand::Start),
-            "stop" => Some(HostedCommand::Stop),
-            "activate" => Some(HostedCommand::Activate),
-            "refresh" => Some(HostedCommand::Overview),
-            _ => None,
+            // 其余生命周期动词走**类型化命令**面(单源见 `typed_hosted_call`)。
+            other => typed_hosted_call(other, arg.as_str()),
         };
         if let Some(call) = call {
             if win.get_current_module() == module {
@@ -512,6 +590,47 @@ pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
             other => tracing::warn!(other, "未识别的 UI 命令"),
         }
     });
+}
+
+/// UI 命令名 → 类型化托管命令的**折叠表**(单源)。
+///
+/// 这张表同时回答两个问题,所以只此一份:
+/// 1. `wire_commands` 收到命令名时折成哪个 `HostedCommand`;
+/// 2. 某个 spec 动作是否**已有类型化入口**(`has_typed_hosted_call`)——
+///    有 = 版本行已按能力渲染原生钮(`uninstall` 带二段确认),动作通道就不再
+///    为同一个动词重复出钮,免得一颗走确认框、一颗绕过确认框。
+fn typed_hosted_call(name: &str, arg: &str) -> Option<HostedCommand> {
+    match name {
+        "install" => Some(HostedCommand::Install {
+            version: (!arg.is_empty()).then(|| arg.to_string()),
+        }),
+        "uninstall" if !arg.is_empty() => Some(HostedCommand::Uninstall {
+            version: arg.to_string(),
+        }),
+        "start" => Some(HostedCommand::Start),
+        "stop" => Some(HostedCommand::Stop),
+        "activate" => Some(HostedCommand::Activate),
+        "refresh" => Some(HostedCommand::Overview),
+        _ => None,
+    }
+}
+
+/// 动作的渲染槽位(下发键 `capabilities.actions[].slot` 的取值词汇表)。
+/// 值单源在 `crate::host_view::action_slot`(那里按 [`crate::host_view::BAND_SLOTS`]
+/// 与 `ToolAction::scope` 算出),这里只是泵这一侧的**同名常量**,避免两处写字面量:
+/// 字面量漂一个字 = 那颗钮静默消失(比"位置不对"更难发现)。
+/// 契约闸:`crates/bg-app/tests/ui_navigation.rs::slot_vocabulary_matches_host_view`。
+const SLOT_TOOLBAR: &str = "toolbar";
+const SLOT_ROW: &str = "row";
+const SLOT_BAND_INSTALL: &str = "band_install";
+const SLOT_BAND_DATA: &str = "band_data";
+const SLOT_BAND_SHORTCUT: &str = "band_shortcut";
+const SLOT_BAND_REPO: &str = "band_repo";
+
+/// 该动作 id 是否已被类型化命令面承接(判据 = 上面那张折叠表,不是新名单)。
+fn has_typed_hosted_call(id: &str) -> bool {
+    // arg 给一个非空占位:uninstall 的折叠要求带版本,而这正是"已有行级原生入口"的语义。
+    typed_hosted_call(id, "0").is_some()
 }
 
 fn send_platform(win: &AppWindow, models: &UiModels, cmd: Command, label: &'static str) {
@@ -575,6 +694,30 @@ fn message(win: &AppWindow, models: &UiModels, module: &str, text: &str, failed:
     }
 }
 
+/// 把回执里的存储观测键并进页仓(**只并在场键,缺键不动** = 不编数)。
+///
+/// 为什么泵要做这件事:引擎侧一次 `create_shortcut` 失败本身就是「快捷方式这一位」的
+/// 事实(三档分类见 `crate::shortcut::Failure`),而总览重拉只读文件系统
+/// (`.lnk` 不在场 = `absent`)—— 于是失败回执上屏后,字段条永远停在「未创建」,
+/// StorageUi 写好的 `failed` 档(带 `shortcut_reason`)根本没被喂到。这里让引擎把
+/// `shortcut_state/shortcut_reason` 随错误一起下发,泵按**键在场与否**并入,
+/// 不新增判据、不猜状态(键缺席就什么都不改)。
+fn apply_shortcut_keys(page: &mut HostedPage, value: &serde_json::Value) {
+    if let Some(state) = value
+        .get("shortcut_state")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        page.shortcut_state = state.into();
+    }
+    if let Some(reason) = value.get("shortcut_reason").and_then(|v| v.as_str()) {
+        page.shortcut_reason = reason.into();
+    }
+    if let Some(target) = value.get("shortcut_target").and_then(|v| v.as_str()) {
+        page.shortcut_target = target.into();
+    }
+}
+
 fn settings_message(win: &AppWindow, text: &str, failed: bool) {
     let s = win.global::<SettingsState>();
     s.set_busy(false);
@@ -593,10 +736,14 @@ fn show_pending(win: &AppWindow, models: &UiModels, module: &str) -> bool {
         let mut p = page.borrow_mut();
         p.busy = true;
         p.operation_failed = false;
-        p.operation_message = match &pending.completion {
-            Some(done) => format!("{done}，正在刷新状态…").into(),
-            None => format!("{}中…", action_name(&pending.call)).into(),
-        };
+        // quiet(动作后重拉)不改写回执条文案:那一句属于刚做完的动作,不能被
+        // "刷新状态中…"顶掉(需求:动作回执必须留在屏上)。
+        if !pending.quiet {
+            p.operation_message = match &pending.completion {
+                Some(done) => format!("{done}，正在刷新状态…").into(),
+                None => format!("{}中…", action_name(&pending.call)).into(),
+            };
+        }
         match &pending.progress {
             Some((done, total, desc)) => {
                 p.progress = if *total > 0 {
@@ -624,6 +771,32 @@ fn submit_hosted(
     module: &str,
     call: HostedCommand,
     completion: Option<String>,
+) {
+    submit_hosted_with(win, models, module, call, completion, false);
+}
+
+/// 动作后重拉总览用的入口:`quiet = true` = 成功后**不覆写回执条**。
+/// 为什么必须有这一档:动作回执落屏后紧接着的总览重拉,旧写法把回执写成「刷新成功」,
+/// 于是机主刚点完「创建快捷方式/设为使用版本」,屏幕最终停在一条与动作无关的绿色话术上
+/// —— 需求"回执必须永远上屏"被这条重拉冲掉,所以修在泵这一层(不是让 UI 记住上一条)。
+fn submit_hosted_quiet(win: &AppWindow, models: &UiModels, module: &str) {
+    submit_hosted_with(
+        win,
+        models,
+        module,
+        HostedCommand::Overview,
+        None,
+        /* quiet */ true,
+    );
+}
+
+fn submit_hosted_with(
+    win: &AppWindow,
+    models: &UiModels,
+    module: &str,
+    call: HostedCommand,
+    completion: Option<String>,
+    quiet: bool,
 ) {
     let mut requests = models.requests.borrow_mut();
     if requests.pending.contains_key(module) {
@@ -658,6 +831,7 @@ fn submit_hosted(
             call,
             completion,
             progress: None,
+            quiet,
         },
     );
     drop(requests);
@@ -732,6 +906,19 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                     }
                 }
                 let error = error.as_str().unwrap_or("操作失败");
+                if pending.quiet {
+                    // 动作已经落了回执;这次失败的是**其后的状态重拉**,要说清是哪一段失败,
+                    // 不许把动作那句冲掉。
+                    let last = models.page(&module).borrow().operation_message.to_string();
+                    let text = if last.is_empty() {
+                        format!("状态刷新失败：{error}")
+                    } else {
+                        format!("{last}；状态刷新失败：{error}")
+                    };
+                    message(win, models, &module, &text, true);
+                    paint_install_rows(win, models, &module);
+                    return;
+                }
                 let prefix = pending.completion.as_deref().unwrap_or(action_name(&call));
                 message(win, models, &module, &format!("{prefix}：{error}"), true);
                 paint_install_rows(win, models, &module);
@@ -741,6 +928,11 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                 models.page(&module).borrow_mut().busy = false;
                 if let Err(error) = apply_overview(win, models, &module, &reply.0) {
                     message(win, models, &module, error, true);
+                    return;
+                }
+                // 动作后的静默重拉:数据已经落屏(分通道错误由 §2.1 那两个 NoteBar 自己说),
+                // 回执条保留动作那句,不写「刷新成功」。
+                if pending.quiet {
                     return;
                 }
                 let done = pending.completion.as_deref().unwrap_or("刷新成功");
@@ -872,11 +1064,31 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                 let module = &chan["module:".len()..];
                 // 先摘记录:这条回执无论成败都终结那次动作,留着会让下一条回执错挂话术
                 let acted = models.page(module).borrow_mut().pending_action.take();
-                let value = serde_json::from_str::<serde_json::Value>(&json)
-                    .unwrap_or(serde_json::Value::Null);
+                let parsed = serde_json::from_str::<serde_json::Value>(&json);
+                // **读不出来的回执不许当成功**:旧写法 unwrap_or(Null) 后一路落到
+                // 「操作已完成」的绿色档 = 把"不知道发什么了"说成"做完了"。
+                let value = match parsed {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let head: String = json.chars().take(80).collect();
+                        message(
+                            win,
+                            models,
+                            module,
+                            &format!("回执无法解析：{e}（原文 {head}…）"),
+                            true,
+                        );
+                        return;
+                    }
+                };
                 if let Some(error) = value.get("error").and_then(|v| v.as_str()) {
+                    // 失败回执若同时带存储观测键(引擎侧的动作失败本身就是那一位的事实,
+                    // 见 bootstrap::hosted_action 的 create_shortcut 分支),就地并入页仓 ——
+                    // 否则字段条继续显示「未创建」,机主看到的仍是"没发生任何事"。
+                    apply_shortcut_keys(&mut models.page(module).borrow_mut(), &value);
                     message(win, models, module, &format!("操作失败：{error}"), true);
                 } else if value.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                    apply_shortcut_keys(&mut models.page(module).borrow_mut(), &value);
                     let reason = value
                         .get("reason")
                         .and_then(|v| v.as_str())
@@ -919,7 +1131,8 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                         .as_deref()
                         .is_some_and(|a| crate::bootstrap::MUTATING_ACTIONS.contains(&a))
                     {
-                        submit_hosted(win, models, module, HostedCommand::Overview, None);
+                        // quiet:重拉只为把事实读新,不抢回执条(见 submit_hosted_quiet 注)。
+                        submit_hosted_quiet(win, models, module);
                     }
                 }
             }
@@ -1147,6 +1360,9 @@ fn apply_overview(
         p.remote_error = text("remote_error");
         p.config_dir = text("config_dir");
         p.repo_url = text("repo_url");
+        // 显示分段与 repo_url 同键组:后端没地址 → null → 空串,UI 整组不渲染
+        p.repo_host = text("repo_host");
+        p.repo_slug = text("repo_slug");
         p.has_main_window = value
             .get("has_main_window")
             .and_then(|v| v.as_bool())
@@ -1176,8 +1392,10 @@ fn apply_overview(
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         p.data_size_text = text("data_size_text");
-        // shortcut_state 恒有值:缺键/空串一律回落 HostedState 的出厂值 "absent"
-        // (把"后端没说"说成"没创建"是同一类谎报,但这里两端默认值同档,不会多出一档假状态)
+        // shortcut_state 的回落档 = HostedState 的出厂值 "absent"。
+        // 2026-12-04 起后端可能整组发 null(模块没有 create_shortcut 能力位 = 这一位不适用,
+        // 见 host_view::StorageObs::shortcut):此时组本身按 `can_shortcut` 不渲染,回落值
+        // 不会被读到;刻意保留回落是为了"旧载荷缺键"不至于把状态位翻成一档新话术。
         p.shortcut_state = value
             .get("shortcut_state")
             .and_then(|v| v.as_str())
@@ -1191,12 +1409,19 @@ fn apply_overview(
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         p.data_dir_note = text("data_dir_note");
-        // §2.1 `actions[]` 判据三键(AppWiring 接线轮):id/label 上钮面(ActionItem
-        // 形状,UI 侧唯一消费面),phrase 进回执账(异形/缺 phrase 的旧载荷不编造,
-        // 回执回落原口径)。title_for 分态话术已随 JSON 下发,钮面消费需 .slint
-        // ActionItem 加字段(本轮禁改,缺口已汇报)。
+        // §2.1 `actions[]` 判据键:id/label 上钮面(ActionItem 形状,UI 侧唯一消费面),
+        // phrase 进回执账(异形/缺 phrase 的旧载荷不编造,回执回落原口径)。
+        // **分流只看下发键 `slot`**(2026-12-04 改;判据单源见 host_view::action_slot):
+        //  - `band_*` → 不进任何模型列表,改记四个能力布尔位,字段带那几组按位条件实例化;
+        //  - `row` → 版本行内钮(回调带该行版本号);已被类型化命令面接管的动词
+        //    (如 uninstall 走行内原生「卸载」+ 二段确认)不重复出钮;
+        //  - `toolbar` → 工具条钮(全局,不带版本)。
+        // 动作能不能进列表的**第一道闸在后端**:`capabilities.actions[]` 只下发
+        // `ToolAction::served == Wired` 的条目(未接线的 import_local 从不进模型),
+        // 所以工具条与版本行天然共用同一判据,UI 侧零 id 名单(档案 #27)。
+        // 缺 slot 键(旧载荷/异形)按 scope 回落 toolbar/row,与引擎侧"没声明就不服务"同向。
         let mut action_phrases: Vec<(String, String)> = Vec::new();
-        let actions: Vec<ui_lib::ActionItem> = value
+        let rows: Vec<(ui_lib::ActionItem, String)> = value
             .get("actions")
             .and_then(|v| v.as_array())
             .map(|list| {
@@ -1204,19 +1429,88 @@ fn apply_overview(
                     .filter_map(|a| {
                         let id = a.get("id").and_then(|v| v.as_str())?;
                         let label = a.get("label").and_then(|v| v.as_str())?;
+                        // 槽位优先读 `slot`;缺键/异形(旧载荷)按 scope 回落 toolbar/row ——
+                        // 与引擎侧"没声明就不服务"同向:回落只可能让钮回到工具条,不会
+                        // 把它塞进字段带(那里的位由下面的 can_* 判,回落时全 false)。
+                        let slot = a
+                            .get("slot")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| {
+                                matches!(
+                                    *s,
+                                    SLOT_TOOLBAR
+                                        | SLOT_ROW
+                                        | SLOT_BAND_INSTALL
+                                        | SLOT_BAND_DATA
+                                        | SLOT_BAND_SHORTCUT
+                                        | SLOT_BAND_REPO
+                                )
+                            })
+                            .map(str::to_string)
+                            .unwrap_or_else(|| {
+                                if a.get("scope").and_then(|v| v.as_str()) == Some("version") {
+                                    SLOT_ROW.to_string()
+                                } else {
+                                    SLOT_TOOLBAR.to_string()
+                                }
+                            });
                         if let Some(ph) = a.get("phrase").and_then(|v| v.as_str()) {
                             action_phrases.push((id.to_string(), ph.to_string()));
                         }
-                        Some(ui_lib::ActionItem {
-                            id: id.into(),
-                            label: label.into(),
-                        })
+                        Some((
+                            ui_lib::ActionItem {
+                                id: id.into(),
+                                label: label.into(),
+                            },
+                            slot,
+                        ))
                     })
                     .collect()
             })
             .unwrap_or_default();
+        // 字段带四位的**能力位**来自同一个 slot 键(判据单源 = host_view::BAND_SLOTS):
+        // 槽位命中就把那条动作的 id 记给 UI(钮的回调用它送命令),没命中就是空串 = 整件不渲染。
+        // 后端没发 = 未声明 / 能力位 Unwired(如 airsnip 的 import_local 与已撤下的
+        // create_shortcut)—— UI 因此一个动作 id 都不认识,旧 `BandActions.claimed()` 退休。
+        let band_id = |slot: &str| -> slint::SharedString {
+            rows.iter()
+                .find(|(_, s)| s == slot)
+                .map(|(a, _)| a.id.clone())
+                .unwrap_or_default()
+        };
+        p.band_install = band_id(SLOT_BAND_INSTALL);
+        p.band_data = band_id(SLOT_BAND_DATA);
+        p.band_shortcut = band_id(SLOT_BAND_SHORTCUT);
+        p.band_repo = band_id(SLOT_BAND_REPO);
+        let toolbar: Vec<ui_lib::ActionItem> = rows
+            .iter()
+            .filter(|(_, slot)| slot == SLOT_TOOLBAR)
+            .map(|(a, _)| a.clone())
+            .collect();
+        let row_actions: Vec<ui_lib::ActionItem> = rows
+            .iter()
+            .filter(|(a, slot)| slot == SLOT_ROW && !has_typed_hosted_call(a.id.as_str()))
+            .map(|(a, _)| a.clone())
+            .collect();
         p.actions.clear();
-        p.actions.extend(actions);
+        p.actions.extend(toolbar);
+        p.row_actions.clear();
+        p.row_actions.extend(row_actions);
+        // 动作 id → 作用面的账本(供 "action" 分支判"该不该带 version";判据仍是 spec 下发的
+        // scope,这里只是把它存下来,不再抄第二份名单)。
+        p.action_scopes = value
+            .get("actions")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|a| {
+                        let id = a.get("id").and_then(|v| v.as_str())?;
+                        let scope = a.get("scope").and_then(|v| v.as_str())?;
+                        Some((id.to_string(), scope.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         p.action_phrases = action_phrases;
     }
     // 目录侧状态(导航行/卡片)与可见页无关,按模块更新
@@ -1359,7 +1653,7 @@ pub fn smoke_open(win: &AppWindow, _core: &Core, module: &str) {
     let module: slint::SharedString = module.into();
     slint::Timer::single_shot(Duration::ZERO, move || {
         if let Some(win) = weak.upgrade() {
-            win.invoke_command("open".into(), module, "".into());
+            win.invoke_command("open".into(), module, "".into(), "".into());
         }
     });
 }

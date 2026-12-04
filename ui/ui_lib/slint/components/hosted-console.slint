@@ -77,10 +77,13 @@ global MBand {
     out property <length> chip: 76px;          // 快捷状态胶囊:四字档「指向已变」44 + 内衬 18,留 14
     out property <length> gi: Theme.gap_xs;    // 组内间距
     out property <length> gg: Theme.gap_sm;    // 组间间距(含分隔线两侧)
-    // 各组最小需求(组内固定件之和;路径/尾部文字另有 stretch,空间不足先省略它们)
-    out property <length> w-install: lbl + path-min + btn + btn + size-min + 2 * gi + 2 * gg; // 278
-    out property <length> w-data: lbl + path-min + btn + size-min + 2 * gi + gg;               // 220
-    out property <length> w-short: lbl + chip + btn + 2 * gi;                                  // 166
+    // 仓库地址段的保底宽:mono 11px 下「bd-dxg/airsnip」实测 ≈105,留 15 ——
+    // 窄窗先让前段(scheme+host)省略到零,尾段必须始终认得出是哪个仓库(2026-12-04 需求)
+    out property <length> repo-min: 120px;
+    // 折叠余量:下一优先级组登场前,要求上一组不仅「挤得下」还要「读得开」。
+    // keep1 给数据组尾部留一口;keep2 给长尾文字(reason/旧指向/地址前段)起步宽。
+    out property <length> keep1: Theme.gap_xl + Theme.gap_xs;  // 28:条内字段呼吸下限
+    out property <length> keep2: Theme.gap_lg + Theme.gap_xs;  // 20:长尾文字起步宽
     // 文件数段的登场门槛:它排在「路径全文 + 体积主句」之后让位 ——
     // path-full 取常见落位路径实测宽(D:\bg\versions\airsnip\1.1.1,mono 11px ≈ 130),
     // w-files 取「· 348 个文件」实测 ≈ 60。640 档(条实宽 375)够不到 → 文件数整段
@@ -88,14 +91,7 @@ global MBand {
     // 渲出「约 1.2 GB · 3…」半截数字两头都读不通(2026-12-04 出图判据)。
     out property <length> path-full: 130px;
     out property <length> w-files: 60px;
-    // 安装组「全文相」需求宽:路径全文 + 两钮 + 体积主句 + 文件数 + 组内间距
-    out property <length> w-install-full:
-        lbl + path-full + 2 * btn + size-min + 2 * gi + 2 * gg + w-files; // 418
-    // 折叠余量:下一优先级组登场前,要求上一组不仅「挤得下」还要「读得开」。
-    // keep1 给数据组尾部留一口;keep2 给快捷组的 reason/旧指向留省略起点。
-    out property <length> keep1: Theme.gap_xl + Theme.gap_xs;  // 28:条内字段呼吸下限
-    out property <length> keep2: Theme.gap_lg + Theme.gap_xs;  // 20:长尾文字起步宽
-    // 工具条分行判据(640 真窗出图判据 2026-12-04:刷新/启动/唤窗/停止 + 全部
+    // 工具条合并判据(640 真窗出图判据 2026-12-04:刷新/启动/唤窗/停止 + 全部
     // spec 动作钮硬挤一行,窄窗下「打开设置面板」被窗缘裁掉半颗 —— 拆成
     // 「核心钮一行 + spec 动作一行」;宽窗够排时才合并)。
     // core = 四颗定长钮实测 ≈308;act = 单颗动作钮均值(4 字标签 + 内衬 + 间距)≈96。
@@ -187,21 +183,15 @@ component FilesText inherits Text {
 }
 
 // spec 动作钮组(工具条右段或独立一行共用):
-// 隐藏件 = band-claimed 的五个 id。Slint 1.19 语法没有 `for x: if cond:`
-// (search-palette.slint:162 同结论),而布局对 0 宽子项仍计间距 —— 故每件套
-// 一个「0 尺寸包裹 + 自带右口间距(容器 spacing:0)」,隐藏件连间距一起归零,
-// 不留隐形空隙(档案 #25 的同一课,连 spacing 也算账)。
-global BandActions {
-    // 工具条不再渲染的动作 id:前四个由存储字段条原位展示,import_local 引擎
-    // 未接线本轮隐藏(点了只会拿「未知方法」回执;引擎通道接好后从这里删一条
-    // 即回显)。过滤只发生在 UI 渲染层:actions[] 模型与 spec 声明面原样不动,
-    // Rust 侧对动作集合的穷举断言(如 flclash_spec「ids == [import_local]」)不受影响。
-    public pure function claimed(id: string) -> bool {
-        return id == "open_dir" || id == "open_config_dir" || id == "open_repo"
-            || id == "create_shortcut" || id == "import_local";
-    }
-}
-
+// **这里不过滤任何动作**:能进 `actions` 模型的都已经过装配根的能力位闸门
+// (`capabilities.actions[]` 只下发 `ToolAction::served == Wired`,摆位由 `slot` 定,
+// 判据单源见 `bg-app/src/host_view.rs::capabilities` / `BAND_SLOTS`)。
+// 旧写法是本文件一个 `global BandActions { claimed(id) }` 硬编码 id 名单,它只作用于
+// 工具条 —— 上一轮把行级动作搬进版本行后,那颗注定失败的钮就从名单缝里漏了出来(档案 #2:
+// 同一判据两处表达必然漂移)。现在界面里一个动作 id 都不出现。
+// Slint 1.19 语法没有 `for x: if cond:`(search-palette.slint:162 同结论),而布局对
+// 0 宽子项仍计间距 —— 故每件套一个「0 尺寸包裹 + 自带右口间距(容器 spacing:0)」的
+// 手法不再需要(没有隐藏件了),直接平铺。
 component SpecActions inherits Rectangle {
     in property <[ActionItem]> actions;
     in property <bool> busy: false;
@@ -211,19 +201,12 @@ component SpecActions inherits Rectangle {
     width: sal.preferred-width;
     height: sal.preferred-height;
     sal := HorizontalLayout {
-        spacing: 0px;
-        for a in root.actions: Rectangle {
-            horizontal-stretch: 0;
-            vertical-stretch: 0;
-            width: BandActions.claimed(a.id) ? 0px : aa.width + Theme.gap_sm;
-            height: BandActions.claimed(a.id) ? 0px : aa.height;
-            aa := BaigongButton {
-                text: a.label;
-                tone: BtnTone.secondary;
-                enabled-state: !root.busy;
-                visible: !BandActions.claimed(a.id);
-                clicked => { root.run(a.id); }
-            }
+        spacing: Theme.gap_sm;
+        for a in root.actions: aa := BaigongButton {
+            text: a.label;
+            tone: BtnTone.secondary;
+            enabled-state: !root.busy;
+            clicked => { root.run(a.id); }
         }
     }
 }
@@ -249,6 +232,19 @@ export component HostedConsole inherits Rectangle {
     in property <string> remote_error: "";
     in property <string> config_dir: "";
     in property <string> repo_url: "";
+    /// 仓库地址的显示分段(装配根从同一个 repo_url 切出:前段 = scheme+host,
+    /// 尾段 = owner/repo)。Slint 没有 substring/indexOf,中段省略只能在 Rust 侧切好
+    /// 下发(判据见 bg-app/src/host_view.rs::repo_display);复制用 repo_url 全文。
+    in property <string> repo_host: "";
+    in property <string> repo_slug: "";
+    /// 字段带四组的**能力位** = 该槽位那条动作的 id(装配根下发 `actions[].slot` → 泵记账;
+    /// 空串 = 这个模块没有这个入口)。判据单源见 `bg-app/src/host_view.rs::BAND_SLOTS` ——
+    /// 界面里既不出现动作 id 字面量,也不另挂"布尔位 + id"两份表示(档案 #2)。
+    /// 缺席一律 `if` 条件实例化(档案 #25),不留「未创建」这种假入口。
+    in property <string> band_install: "";
+    in property <string> band_data: "";
+    in property <string> band_shortcut: "";
+    in property <string> band_repo: "";
     in property <bool> has_main_window: true;  // 未接线=显示唤窗钮(现状行为);spec 判定后由 Rust 置 false
     in property <bool> has_stdout_log: true;   // 未接线=日志区在场(现状行为);T-C 声明后空则隐藏
     in property <[ActionItem]> actions;
@@ -314,24 +310,47 @@ export component HostedConsole inherits Rectangle {
     // 判据基准是条实宽(窗宽 − 页内衬 gap_lg×2),不是窗口宽:rootvl 的 padding
     // 会把 32px 从可用宽里先扣掉,拿 root.width 比较会让每一级阈值虚高 32px。
     property <length> bandw: Math.max(0px, root.width - 2 * Theme.gap_lg);
+    // 各组的需求宽度**按能力位现算**(MBand 只给单件尺寸,整组宽度在根上算):
+    // 组里没有那颗钮,预算里就不许留它的位子,否则窄窗会按"有钮"提前把下一组挤掉,
+    // 出图就是"明明空着却不给仓库组上场"(档案 #25 的同一课,连 spacing 也算账)。
+    // 能力位的写法 = `root.band_* != ""`(该槽位有动作 id 才渲染那颗钮)。
+    property <length> w-install: MBand.lbl + MBand.path-min
+        + (root.band_install != "" ? MBand.btn : 0px) + MBand.btn + MBand.size-min
+        + 2 * MBand.gi + 2 * MBand.gg;
+    property <length> w-data: MBand.lbl + MBand.path-min
+        + (root.band_data != "" ? MBand.btn : 0px) + MBand.size-min
+        + 2 * MBand.gi + MBand.gg;
+    property <length> w-short: MBand.lbl + MBand.chip + MBand.btn + 2 * MBand.gi;
+    // 仓库组 = 标签 + 地址(前段可省 + 尾段钉住)+「打开」(能力位)+「复制」
+    property <length> w-repo: MBand.lbl + MBand.repo-min
+        + (root.band_repo != "" ? MBand.btn : 0px) + MBand.btn + 2 * MBand.gi + MBand.gg;
     property <bool> has-install: root.install_dir != "";
     // 数据组在场判据:路径(config_dir 单源)或体积任一有值;两者全空 = 整组无话可说
     property <bool> has-data: root.config_dir != "" || root.data_size_text != "";
+    // 仓库组在场判据:**有没有地址**(repo_url 单源;为空 = Source::Site/None 类模块,
+    // 整组不实例化,不留空框也不填「—」)。与快捷那组同一条纪律:组的"有没有"由
+    // 装配根下发的数据/能力位决定,界面里没有 id 名单(2026-12-04)。
+    property <bool> has-repo: root.repo_url != "";
     // 数据组门槛:安装组若在场,必须连带它「装在哪」一起读得开(优先级链)
     property <length> t-data:
-        (root.has-install ? MBand.w-install + MBand.gg : 0px) + MBand.w-data;
+        (root.has-install ? root.w-install + MBand.gg : 0px) + root.w-data;
     property <bool> show-data: root.has-data && root.bandw >= root.t-data;
     // 已排进条里的更高优先级需求宽度(逐链累加,show-data 用上面结果,无环)
-    property <length> need1: (root.has-install ? MBand.w-install : 0px)
-        + (root.show-data ? (root.has-install ? MBand.gg : 0px) + MBand.w-data : 0px);
-    // 快捷组门槛:更高优先级全部完整在场(数据缺失则不算挡路)再加余量;
-    // shortcut_state 恒有值,组本身总是「有话可说」,门槛只由优先级链决定
+    property <length> need1: (root.has-install ? root.w-install : 0px)
+        + (root.show-data ? (root.has-install ? MBand.gg : 0px) + root.w-data : 0px);
+    // 快捷组门槛:能力位先决(模块没声明 create_shortcut → 整组根本不参与排版,
+    // 机主 2026-12-04 原话「airsnip 截图工具不需要创建桌面快捷图标」),
+    // 再看更高优先级是否完整在场 + 宽度
     property <length> t-short: root.need1 + MBand.keep1;
-    property <bool> show-short: (!root.has-data || root.show-data)
-        && root.bandw >= root.t-short;
-    // 仓库钮门槛:快捷组之后(任务书把它排最低;与旧版一样,repo_url 空整钮缺席)
-    property <bool> show-repo: root.show-short && root.repo_url != ""
-        && root.bandw >= root.t-short + MBand.keep2;
+    property <bool> show-short: root.band_shortcut != ""
+        && (!root.has-data || root.show-data) && root.bandw >= root.t-short;
+    // 快捷组缺席(无能力位,或窄窗让位)后的已排宽度:仓库组的门槛跟着降,
+    // 不该为一个不存在的组预留位子
+    property <length> need2: root.need1
+        + (root.show-short ? MBand.gg + root.w-short : 0px);
+    property <bool> show-repo: root.has-repo && (!root.has-data || root.show-data)
+        && (root.band_shortcut == "" || root.show-short)
+        && root.bandw >= root.need2 + MBand.gg + root.w-repo;
 
     // 快捷方式四态(§2 B shortcut_state;未知值直显原串,不假装认识)
     property <string> sc-text: root.shortcut_state == "created" ? "已创建"
@@ -364,9 +383,13 @@ export component HostedConsole inherits Rectangle {
     // 都装得下「全文相」才出现。上一版只算安装组自己(418),860 档数据组同排后
     // 行超预算,文件数被裁成「· 3」残字挂在行中(2026-12-04 放大出图判据)——
     // 登场条件必须对全行负责。
-    property <bool> show-files: root.bandw >= MBand.w-install-full
+    // 安装组「全文相」需求宽(路径全文 + 钮 + 体积主句 + 文件数 + 间距),钮数按能力位算
+    property <length> w-install-full: MBand.lbl + MBand.path-full
+        + (root.band_install != "" ? 2 * MBand.btn : MBand.btn) + MBand.size-min
+        + 2 * MBand.gi + 2 * MBand.gg + MBand.w-files;
+    property <bool> show-files: root.bandw >= root.w-install-full
         + (root.install_partial ? MBand.chip + MBand.gi : 0px)
-        + (root.show-data ? MBand.gg + MBand.w-data
+        + (root.show-data ? MBand.gg + root.w-data
                           + (root.data_partial ? MBand.chip + MBand.gi : 0px) : 0px);
 
     // Rectangle 根的直接子布局不自动铺满(实测):显式绑 parent
@@ -472,9 +495,9 @@ export component HostedConsole inherits Rectangle {
         }
 
         // ── 存储可观测性字段条(TASKS-STORAGE §2 E;折叠链见上面 show-* 推导)──
-        // 行 1 = 安装位置 + 数据目录;行 2 = 快捷方式 + 仓库;行 3 = 共享附注。
+        // 行 1 = 安装位置 + 数据目录;行 2 = 快捷方式(按能力位)+ 仓库(按地址);行 3 = 共享附注。
         // 所有缺席一律 `if cond:` 条件实例化(档案 #25:visible:false 仍占位)。
-        if root.has-install || root.show-data || root.show-short
+        if root.has-install || root.show-data || root.show-short || root.show-repo
             || root.data_dir_note != "": VerticalLayout {
             vertical-stretch: 0;
             spacing: Theme.gap_xs;
@@ -492,9 +515,12 @@ export component HostedConsole inherits Rectangle {
                     spacing: Theme.gap_xs;
                     BandLabel { text: "安装"; accessible-label: "安装位置"; }
                     PathText { text: root.install_dir; }
-                    BaigongButton {
+                    if root.band_install != "": BaigongButton {
                         // 两字钮 + 屏读全称:同屏两颗「打开」靠原位标签消歧,
-                        // 六字全称钮会把这些行撑爆(真窗 640 档实测)
+                        // 六字全称钮会把这些行撑爆(真窗 640 档实测)。
+                        // **按能力位在场**:`band_install` 是装配根下发的那条动作的 id
+                        // (spec 未声明 / 未接线 → 空串 → 这颗钮不实例化,更不会点了拿拒语);
+                        // 界面里不写动作 id 字面量(判据单源 = host_view::BAND_SLOTS)。
                         text: "打开";
                         tone: BtnTone.secondary;
                         height: Theme.btn_h_row;
@@ -502,7 +528,7 @@ export component HostedConsole inherits Rectangle {
                         enabled-state: !root.busy;
                         accessible-role: button;
                         accessible-label: "打开安装目录";
-                        clicked => { root.run-action("open_dir", ""); }
+                        clicked => { root.run-action(root.band_install, ""); }
                     }
                     BaigongButton {
                         text: "复制";
@@ -535,7 +561,7 @@ export component HostedConsole inherits Rectangle {
                     spacing: Theme.gap_xs;
                     BandLabel { text: "数据"; accessible-label: "数据目录"; }
                     PathText { text: root.config_dir; }
-                    BaigongButton {
+                    if root.band_data != "": BaigongButton {
                         text: "打开";
                         tone: BtnTone.secondary;
                         height: Theme.btn_h_row;
@@ -543,7 +569,7 @@ export component HostedConsole inherits Rectangle {
                         enabled-state: !root.busy;
                         accessible-role: button;
                         accessible-label: "打开数据目录";
-                        clicked => { root.run-action("open_config_dir", ""); }
+                        clicked => { root.run-action(root.band_data, ""); }
                     }
                     if root.data_size_text != "": SizeText {
                         // 数据组只报体积(任务书口径:路径+打开+体积+共享附注;
@@ -559,12 +585,18 @@ export component HostedConsole inherits Rectangle {
                 Rectangle { horizontal-stretch: 1; min-width: 0px; }
             }
 
-            // ── 行 2:快捷方式(优先级 3;shortcut_state 恒有值,四态全可视)
-            //    + 仓库(优先级 4,最先让位)──
-            if root.show-short: HorizontalLayout {
+            // ── 行 2:快捷方式(优先级 3,**按能力位整组出场**)+ 仓库(优先级 4,
+            //    按 repo_url 出场)。两组的"有没有"同一条纪律:装配根不发 = 整组不实例化。
+            //    注意分工:外层行的在场判据是 `show-short || show-repo` —— 上一版把仓库
+            //    嵌在 `if show-short` 里,于是 airsnip 撤下快捷方式后**连仓库组一起消失**
+            //    (1368 真窗出图判据,2026-12-04)。──
+            if root.show-short || root.show-repo: HorizontalLayout {
                 spacing: Theme.gap_sm;
                 vertical-stretch: 0;
-                BandLabel { text: "快捷"; accessible-label: "桌面快捷方式"; }
+                if root.show-short: HorizontalLayout {
+                    horizontal-stretch: 0;
+                    spacing: Theme.gap_xs;
+                    BandLabel { text: "快捷"; accessible-label: "桌面快捷方式"; }
                 TonePill { text: root.sc-text; fg: root.sc-fg; bg: root.sc-bg; }
                 // stale:账本记的旧指向必须可见(「指向已变」没有旧路径就只是形容词);
                 // failed:失败原因可见。两者都省略收尾,全文在屏读文本流里。
@@ -589,8 +621,9 @@ export component HostedConsole inherits Rectangle {
                 }
                 // created 之外都该有下一步:absent 去创建、failed 重试、stale 重指;
                 // created 已就位,再摆一颗钮就是「还能再创建?」的误导(条件实例化)。
-                // 未装时点开由引擎按「请先下载」拒(TASKS-STORAGE 验收 5,不假成功),
-                // 所以钮不因 install_dir 缺席而隐藏 —— 拒得指名道姓也是一种送达。
+                // 未装时点开由引擎按「请先下载」拒(TASKS-STORAGE 验收 5,不假成功)。
+                // **整组的存在性由 `band_shortcut` 决定**(见上面 show-short):airsnip 已撤下
+                // create_shortcut 声明(机主 2026-12-04),所以它连「未创建」这一行都不该出现。
                 if root.shortcut_state != "created": BaigongButton {
                     text: root.shortcut_state == "stale" ? "重建" : "创建";
                     tone: BtnTone.secondary;
@@ -600,17 +633,65 @@ export component HostedConsole inherits Rectangle {
                     accessible-role: button;
                     accessible-label: root.shortcut_state == "stale"
                         ? "重新创建桌面快捷方式(指向当前使用版本)" : "创建桌面快捷方式";
-                    clicked => { root.run-action("create_shortcut", ""); }
+                    clicked => { root.run-action(root.band_shortcut, ""); }
                 }
-                // 仓库钮与旧版一样:repo_url 空整钮缺席;走 open-url 通道(pump 已接)
-                if root.show-repo: DividerLine {}
-                if root.show-repo: BaigongButton {
-                    text: "仓库";
-                    tone: BtnTone.secondary;
-                    height: Theme.btn_h_row;
-                    btn-min-w: MBand.btn;
-                    enabled-state: !root.busy;
-                    clicked => { root.open-url(root.repo_url); }
+                }
+                // ── 仓库组(机主 2026-12-04:「仓库把仓库地址显示出来，最好支持复制」)──
+                // 地址单源 = `repo_url`(装配根 host_view::repo_url_of,与「打开上游仓库」动作
+                // 同一个值);`repo_host`/`repo_slug` 只是它的显示分段(Slint 无 substring/indexOf,
+                // 中段省略只能切好再下发)。前段可缩到零、尾段钉住 = 窄窗仍认得出是哪个仓库。
+                // 复制走既有 copy-line 通道,复制的是**完整 repo_url**,不是屏上那截。
+                if root.show-short && root.show-repo: DividerLine {}
+                if root.show-repo: HorizontalLayout {
+                    horizontal-stretch: 0;
+                    spacing: Theme.gap_xs;
+                    BandLabel { text: "仓库"; accessible-label: "上游仓库地址"; }
+                    // 前段(scheme + host):空间不足先省略,屏读不给半截 —— 整组的完整
+                    // URL 挂在尾段的 accessible-label 上,前段标为 decorative 不进屏读流
+                    Text {
+                        horizontal-stretch: 0;
+                        min-width: 0px;
+                        vertical-alignment: center;
+                        text: root.repo_host;
+                        color: Theme.text_3;
+                        font-size: Theme.font_xs;
+                        font-family: Theme.mono_font;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                    // 尾段(owner/repo):钉住不许省略(布局压缩先落到前段),屏读读完整地址
+                    Text {
+                        min-width: self.preferred-width;
+                        vertical-alignment: center;
+                        text: root.repo_slug;
+                        color: Theme.text_1;
+                        font-size: Theme.font_xs;
+                        font-family: Theme.mono_font;
+                        accessible-role: text;
+                        accessible-label: "上游仓库地址：" + root.repo_url;
+                    }
+                    // 「打开」按能力位在场(空串 = 模块没声明 open_repo);回执由引擎给
+                    // 「已请求用默认浏览器打开…（无法确认页面出现）」,比静默开窗更可追
+                    if root.band_repo != "": BaigongButton {
+                        text: "打开";
+                        tone: BtnTone.secondary;
+                        height: Theme.btn_h_row;
+                        btn-min-w: MBand.btn;
+                        enabled-state: !root.busy;
+                        accessible-role: button;
+                        accessible-label: "用默认浏览器打开上游仓库页面";
+                        clicked => { root.run-action(root.band_repo, ""); }
+                    }
+                    BaigongButton {
+                        text: "复制";
+                        tone: BtnTone.secondary;
+                        height: Theme.btn_h_row;
+                        btn-min-w: MBand.btn;
+                        enabled-state: !root.busy;
+                        accessible-role: button;
+                        accessible-label: "复制完整仓库地址";
+                        clicked => { root.copy-line(root.repo_url); }
+                    }
                 }
                 Rectangle { horizontal-stretch: 1; min-width: 0px; }
             }

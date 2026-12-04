@@ -237,7 +237,63 @@ async fn dispatch_hosted(
 /// 会改变磁盘事实的引擎动作名单(回执后 pump 必须重拉总览,见 `pump` 的 `module:` 分支)。
 /// **单源在此**:路由表(`hosted_action` 的 match)与"要不要重拉"的判据共用一份名单,
 /// 分叉写两次一定漂移(新增会改事实的动作而不列这里 = 界面停在旧值)。
-pub const MUTATING_ACTIONS: &[&str] = &["create_shortcut", "set_active", "uninstall", "import_local"];
+/// TODO(与 `ToolAction::scope` 同一条债):这根轴(会不会改磁盘事实)也该进 spec 声明面,
+/// 现在留着是因为模块面还没铺开;新增动作时**必须同时**在这里登记。
+pub const MUTATING_ACTIONS: &[&str] =
+    &["create_shortcut", "set_active", "uninstall", "import_local"];
+
+/// 该动作是否**必须指名版本** —— 判据单源 = `ToolAction::scope`(spec 声明面),
+/// 不是 id 名单:动作没在 spec 动作表里声明过就按默认档 [`ActionScope::Module`] 处理
+/// (引擎不接管,原样落方言层),声明成 `Version` 就必须拿到 `args["version"]`。
+///
+/// 出处(2026-12-04,机主实测「设为使用版本不太好用」的定因):旧实现是
+/// `arg_version(args).or_else(|| tree.current_version())`,拿不到参数就回落到
+/// 当前使用版本 → 在 v1.0.0 行点钮却把 v1.1.1 又设一遍,回执还说真话。
+/// 回落 = 假成功(档案 #32),所以这一档改成拒绝。
+fn requires_version(spec: &bg_artifact::spec::Spec, method: &str) -> bool {
+    spec.actions
+        .iter()
+        .any(|a| a.id == method && a.scope == bg_artifact::spec::ActionScope::Version)
+}
+
+/// 行级动作的版本参数:在场就给出,**缺参数就直接给出可上屏的拒语**(不回落、不猜)。
+/// 拒语要指名可选版本:未装时仍说「请先下载」(hanxi service_test.go:409 的断言口径),
+/// 已装时把能指的版本念出来 —— 用户下一步该点什么,必须由回执说得清。
+fn version_or_refuse(
+    spec: &bg_artifact::spec::Spec,
+    method: &str,
+    args: &serde_json::Value,
+    tree: &Tree<'_>,
+) -> Result<String, Reply> {
+    if let Some(v) = arg_version(args) {
+        return Ok(v);
+    }
+    // 没有宾语就不执行(宁拒不猜)。**是否"必须指名版本"这句话术仍读 scope**:
+    // 声明成 Version 的动作直接把判据写在拒语里,让人能从屏幕追溯到 spec。
+    let label = spec
+        .actions
+        .iter()
+        .find(|a| a.id == method)
+        .map(|a| a.label.as_str())
+        .unwrap_or(method);
+    let installed: Vec<String> = tree
+        .installed_dirs()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(v, _)| v)
+        .collect();
+    Err(Reply::err(if installed.is_empty() {
+        // 未装档必须含「下载」(hanxi service_test.go:409 的断言口径)
+        format!("{label} 必须指名版本（尚未安装任何版本，请先下载或导入）")
+    } else if requires_version(spec, method) {
+        format!(
+            "{label} 必须指名版本（spec 声明 scope=Version：在版本表对应行上操作；已装：{}）",
+            installed.join("、")
+        )
+    } else {
+        format!("{label} 必须指名版本（已装：{}）", installed.join("、"))
+    }))
+}
 
 /// 托管模块的**引擎面动作**(§2 C/D):动作表里"引擎自己能做完"的那批 id。
 /// 返回 `None` = 本层不接管,原样落方言 `Module::rpc`(没人接就如实报未知方法 —— 宁拒不假;
@@ -258,6 +314,15 @@ async fn hosted_action(
     method: &str,
     args: &serde_json::Value,
 ) -> Option<Reply> {
+    // ── 能力位闸门(2026-12-04,与渲染面同一个判据 [`host_view::serviceable`])──
+    // 下面的 match 是"引擎会做哪些动词",spec 的动作表是"这个模块答应了哪些动词":
+    // 两者必须**同时**成立才执行。旧写法只看 method 字面,于是"UI 把钮藏了"与
+    // "动词还能被调用"是两套判据(档案 #2 同族:同一事实两处表达必然漂移),
+    // 任何调用方(脚本、旧页仓、别的 UI)都能绕开界面去跑一个模块没答应的动作。
+    // 不接管 = 原样落 `Module::rpc`,由方言层给"给人看的中文"拒语,不假成功。
+    if !crate::host_view::serviceable(spec, method) {
+        return None;
+    }
     // 落位根:未装 = Ok(None);树判读失败 = Err(两种事实不许共用一句"请先下载")
     let exe_dir: Option<std::path::PathBuf> = match tree.current_exe_dir() {
         Ok(d) => d,
@@ -318,8 +383,18 @@ async fn hosted_action(
                         "message": message,
                     }))
                 }
-                // 三档失败分类(桌面取不到 / 目标不在 / 写被拒)由 shortcut::classify 成文
-                Err(f) => Reply::err(f.reason()),
+                // 三档失败分类(桌面取不到 / 目标不在 / 写被拒)由 shortcut::classify 成文。
+                // 失败同时回填存储字段条那一位的三键(判据 = 刚发生的这次尝试本身):
+                // 只有 error 串的话,泵与 UI 都无从把「快捷」位翻成 failed 档,机主看到的
+                // 就只是回执闪一下、字段条永远写「未创建」(requirement 5 的断链处)。
+                Err(f) => {
+                    let reason = f.reason();
+                    Reply(serde_json::json!({
+                        "error": reason,
+                        "shortcut_state": "failed",
+                        "shortcut_reason": reason,
+                    }))
+                }
             }
         }),
         "open_repo" => Some(match crate::host_view::repo_url_of(spec) {
@@ -341,10 +416,10 @@ async fn hosted_action(
                     spec.id
                 )));
             };
-            let version = arg_version(args).or_else(|| tree.current_version().ok().flatten());
-            Some(match version {
-                None => Reply::err(crate::shortcut::not_installed_note(spec)),
-                Some(v) => match tree.set_active(&v) {
+            // **不回落当前版本**(判据 = `ToolAction::scope`,见 `requires_version`)。
+            Some(match version_or_refuse(spec, "set_active", args, tree) {
+                Err(r) => r,
+                Ok(v) => match tree.set_active(&v) {
                     Ok(()) => {
                         // 生效版本换了 = install_dir 换人 = 整棵版本子树的观测作废
                         crate::sizes::invalidate(&tree.module_dir());
@@ -366,10 +441,13 @@ async fn hosted_action(
                     spec.id
                 )));
             };
-            let version = arg_version(args).or_else(|| tree.current_version().ok().flatten());
-            Some(match version {
-                None => Reply::err(crate::shortcut::not_installed_note(spec)),
-                Some(v) => {
+            // 同上:删目录是破坏性动作,没指名版本就没有执行资格。
+            // UI 侧的卸载入口是版本行那颗钮(走 `HostedCommand::Uninstall{version}` +
+            // 二段确认,见 pump 的 typed_hosted_call),这条动作通道只补"调用方自己带了
+            // 版本"的情形,不再替调用方猜一个版本去删。
+            Some(match version_or_refuse(spec, "uninstall", args, tree) {
+                Err(r) => r,
+                Ok(v) => {
                     // 失效点在 hosted_uninstall 内部(两条入口共用一处,不分叉)
                     hosted_uninstall(core, tree, spec, &v).await
                 }
@@ -379,9 +457,11 @@ async fn hosted_action(
     }
 }
 
-/// 动作参数里的版本号(版本表行钮会带 `{"version": "0.14.0"}`;动作栏不带时
-/// 调用方回落"当前使用版本",见 set_active/uninstall 两处)。
+/// 动作参数里的版本号(版本表行钮带 `{"version": "0.14.0"}`)。
 /// **只认 version 一个键**:别把目录路径当版本号使 —— 未识别的形态一律 None。
+/// 拿不到版本**不再回落到当前使用版本**(2026-12-04 定因修复):行级动作
+/// (`ToolAction::scope == Version`)缺参数走 `version_or_refuse` 明确拒绝 ——
+/// 回落会把"点了没变化"说成"已完成",属假成功(见 `ActionScope` 头注)。
 fn arg_version(args: &serde_json::Value) -> Option<String> {
     args.get("version")
         .and_then(|v| v.as_str())
@@ -563,17 +643,28 @@ async fn hosted_overview(
     // 数据目录路径 = 已下发的 config_dir(同一真相源,不另发展开逻辑、不新发 data_dir 键)
     let data_dir = caps["config_dir"].as_str().map(std::path::PathBuf::from);
     let (install_stat, data_stat) = observe_sizes(exe_dir.clone(), data_dir).await;
-    let shortcut = crate::shortcut::overview(&core.state_root, spec, exe_dir.as_deref());
-    let (shortcut_state, shortcut_reason, shortcut_target) = shortcut.view();
+    // ── 「快捷」这一组的观测也走能力位(2026-12-04,与渲染/执行面同一判据)──
+    // 模块没声明 `create_shortcut`(airsnip 已撤下)就不去碰机主桌面:每次总览一趟
+    // SHGetFolderPathW + `.lnk` 存在性 + COM 回读,是为一组根本不会渲染的字段白做的 IO,
+    // 而且"读到 airsnip 用户手工建的 .lnk 就报『已创建』"本身也不是百工建的东西。
+    // 不适用 ≠ 未创建:三个键一起 null,由 host_view::storage 保证成组缺席。
+    let shortcut = if crate::host_view::serviceable(spec, "create_shortcut") {
+        Some(crate::shortcut::overview(
+            &core.state_root,
+            spec,
+            exe_dir.as_deref(),
+        ))
+    } else {
+        None
+    };
+    let shortcut_view = shortcut.as_ref().map(|s| s.view());
     let storage = crate::host_view::storage(&crate::host_view::StorageObs {
         install_dir: exe_dir.as_deref(),
         install: install_stat.as_ref(),
         data: data_stat.as_ref(),
-        shortcut: (
-            shortcut_state,
-            shortcut_reason.as_deref(),
-            shortcut_target.as_deref(),
-        ),
+        shortcut: shortcut_view
+            .as_ref()
+            .map(|(state, reason, target)| (*state, reason.as_deref(), target.as_deref())),
     });
     Reply::ok(&serde_json::json!({
         "module": spec.id,
@@ -600,6 +691,9 @@ async fn hosted_overview(
         // Spec 能力面(T-C 落地即流入;记号展开在装配根,见 host_view)
         "config_dir": caps["config_dir"],
         "repo_url": caps["repo_url"],
+        // 仓库地址的显示分段(同一值派生,复制/打开仍用 repo_url;判据见 host_view::repo_display)
+        "repo_host": caps["repo_host"],
+        "repo_slug": caps["repo_slug"],
         "has_main_window": caps["has_main_window"],
         "has_stdout_log": caps["has_stdout_log"],
         // 共享数据目录的附注(§3.6):判据在 spec,句子单源在 host_view::SHARED_DATA_NOTE

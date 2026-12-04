@@ -93,6 +93,8 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
             ("running".into(), "唤起窗口".into()),
             ("stopped".into(), "启动 OpenIDEA 并打开窗口".into()),
         ],
+        // scope 不写 = Module:唤窗作用于模块,不存在"某个版本的唤窗"
+        ..Default::default()
     }],
     // **有**主窗口:service.go:409-412「OpenWindow 窗口唤起编排中枢:…external…插件回调
     // show+focus 外部主窗口;running 自有实例直接信使唤窗;stopped/failed…

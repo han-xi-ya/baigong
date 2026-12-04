@@ -75,6 +75,17 @@ export global HostedState {
     in property <string> remote_error: "";
     in property <string> config_dir: "";
     in property <string> repo_url: "";
+    // 仓库地址的显示分段(Slint 1.19 字符串无 substring/indexOf,中段省略只能由装配根切好
+    // 下发;同一个 repo_url 派生,复制/打开仍用 repo_url —— 判据见 host_view::repo_display)
+    in property <string> repo_host: "";
+    in property <string> repo_slug: "";
+    // 字段带四组的**能力位**(后端下发 `actions[].slot` → 泵把该槽位那条动作的 id 记下来;
+    // **空串 = 这个模块没有这个入口**,整组/整颗钮条件实例化缺席,不留假入口 —— 判据单源见
+    // `host_view::BAND_SLOTS`,UI 里不出现任何动作 id 字面量,也不另挂布尔位+id 两份表示)
+    in property <string> band_install: "";
+    in property <string> band_data: "";
+    in property <string> band_shortcut: "";
+    in property <string> band_repo: "";
     // 能力声明(T-C spec 下发):false/空 的辅助区一律不渲染
     in property <bool> has_main_window: false;
     in property <bool> has_stdout_log: false;
