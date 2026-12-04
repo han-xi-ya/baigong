@@ -25,6 +25,7 @@ fn dispatch_roundtrip_offline() {
         state_root: std::env::temp_dir().join(format!("bgdisp_state_{}", std::process::id())),
         guards: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
         hosted_inflight: std::sync::Mutex::new(Default::default()),
+        kill_tokens: std::sync::Mutex::new(Default::default()),
         radar_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     let mut sub = router.subscribe();

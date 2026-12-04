@@ -319,6 +319,7 @@ fn test_core(router: Arc<Router>) -> Arc<Core> {
         state_root: std::env::temp_dir().join(format!("bgstor_state_{stamp}_{seq}")),
         guards: Arc::new(Mutex::new(Default::default())),
         hosted_inflight: Mutex::new(Default::default()),
+        kill_tokens: Mutex::new(Default::default()),
         radar_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     })
 }

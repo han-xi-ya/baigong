@@ -52,6 +52,15 @@ export struct ActionItem {
     label: string,
 }
 
+// ── 强杀确认框的子孙清单行(后端键 = `TargetInfo.descendants[]`,单源
+//    bg-win32/src/terminate.rs 的 `DescendantProc{pid,depth,name}`;键名逐字照抄,
+//    泵只搬运不加工)。深度用来把「儿子 / 孙子」念得出来,不是装饰。 ──
+export struct KillProcRow {
+    pid: string,
+    name: string,
+    depth: int,
+}
+
 // ── 托管页私有状态(35 托管共用;Rust 泵直写) ──
 export global HostedState {
     in property <[VersionRow]> versions;
@@ -118,6 +127,40 @@ export global HostedState {
     in property <string> shortcut_target: "";
     in property <bool> data_dir_shared: false;
     in property <string> data_dir_note: "";
+
+    // ── 外部实例强杀(TASKS-TERMINATE §2;确认框的每一个键 = `probe()` 回传的
+    //    `TargetInfo` 字段名,泵只搬运不加工 —— 载荷在 host_view::terminate_probe 装配)──
+    // **能力位**(与 band_* 同一机制,判据单源 = 下发的 `actions[].slot`,见
+    // `host_view::SLOT_TERMINATE`):值 = 那条动作的 id;空串 = 这颗钮不出现。
+    // 与 band_* 不同的一点:这里**还叠了运行时条件** —— 只有总览报 `external` 且拿到
+    // pid 才写值(否则就是一颗"没有外部实例也能点"的假钮,档案 #32)。
+    in property <string> terminate: "";
+    // 回执条的色档:-1 = 沿用旧映射(失败红 / 成功绿),0..3 = 装配根直接指定。
+    // 为什么要有这一位:NoteBar 本来就支持四档,而"它本来就已经退了"(AlreadyGone)
+    // 既不是绿色成功也不是红色失败 —— 只有布尔位就会被压成两档之一(谎报)。
+    in property <int> operation_tone: -1;
+    // 确认框在场时的身份回显(框不在场 = 全是默认值,不参与渲染)
+    in property <string> kill-pid: "";
+    in property <string> kill-name: "";
+    in property <string> kill-image-path: "";
+    in property <string> kill-started-at: "";
+    in property <string> kill-running-for: "";
+    in property <string> kill-parent-pid: "";
+    // 同名**其它**实例的个数与清单(引擎已排除自身并逐个复核存活)
+    in property <int> kill-siblings: 0;
+    in property <string> kill-sibling-pids: "";
+    in property <[KillProcRow]> kill-descendants: [];
+    in property <int> kill-top-windows: 0;
+    // 在场档的人话(后端 `presence_text` 键,由 host_view::terminate_presence_text 从
+    // `Presence` 渲染;原始 `presence` 键泵不往 UI 搬 —— 没有消费点的字段就是僵尸位)
+    in property <string> kill-presence-text: "";
+    // 拒杀名单命中时的拒因**原文**(非空 = 不弹框,直接红字回执;见 host_view::terminate_gate)
+    in property <string> kill-denied: "";
+    in property <string> kill-identity-notes: "";
+    in property <string> kill-grace-text: "";
+    // 「以后这个模块不再问」勾选位:**UI 持有、泵读**(in-out 的理由:模态框在场时
+    // 只有框里的勾是实时状态,泵在 confirm 那一帧读它;开框/收框由泵清回 false)
+    in-out property <bool> kill-remember: false;
 }
 
 // ── 设置页私有状态 ──
@@ -126,4 +169,9 @@ export global SettingsState {
     in property <bool> busy: false;
     in property <string> message: "";
     in property <bool> message_failed: false;
+    // 「以后这个模块不再问」名单的人话串(模块显示名顿号成串;Slint 没有 join,
+    // 与 repo_host/repo_slug 同一纪律:分段/拼接都在装配根做完再下发)。
+    // 空串 = 一个都没记 → 那一组整件不渲染(不留空框,档案 #25)。
+    // 存储真相在 `state/app.json` 的 `terminate_no_ask`(存 module id),这里只是显示档。
+    in property <string> terminate-no-ask: "";
 }

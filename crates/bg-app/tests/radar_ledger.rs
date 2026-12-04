@@ -44,6 +44,7 @@ fn restore_keeps_only_live_update_entries() {
         state_root: state.clone(),
         guards: Arc::new(Mutex::new(Default::default())),
         hosted_inflight: Mutex::new(Default::default()),
+        kill_tokens: Mutex::new(Default::default()),
         radar_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     let mut sub = router.subscribe();

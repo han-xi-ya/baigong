@@ -9,6 +9,7 @@ use bg_artifact::releaseinfo::{
     architectures, form_of, release_digest_grade, release_url, DigestGrade,
 };
 use bg_artifact::spec::{Source, Spec};
+use bg_win32::terminate::TargetInfo;
 use serde_json::{json, Value};
 
 /// 远端 release 行(§2.1 `releases[]`)。
@@ -237,12 +238,18 @@ pub fn serviceable(spec: &Spec, method: &str) -> bool {
 
 /// 动作的渲染槽位(下发键 `capabilities.actions[].slot`)。
 /// 取值:`"band_install"`/`"band_data"`/`"band_shortcut"`/`"band_repo"`(字段带原位,
-/// 见 [`BAND_SLOTS`])、`"row"`(版本行内,`ActionScope::Version`)、`"toolbar"`(工具条)。
+/// 见 [`BAND_SLOTS`])、`"row"`(版本行内,`ActionScope::Version`)、
+/// [`SLOT_TERMINATE`](外部实例强杀那颗钮,出场条件见它自己的注释)、`"toolbar"`(工具条)。
 /// 先查字段带表再查作用面:字段带的四颗钮都是"作用于模块"的,但它们的**位置**由表定,
 /// 不该同时出现在工具条上(重复入口 = 两套摆位)。
 pub fn action_slot(a: &bg_artifact::spec::ToolAction) -> &'static str {
     if let Some((_, slot)) = BAND_SLOTS.iter().find(|(id, _)| *id == a.id.as_str()) {
         return slot;
+    }
+    // 强杀那颗钮不进通用工具条列表:它的出场条件是「外部实例在场 + 拿到了 pid」,
+    // 由泵算完这两个事实才决定(判据见 [`SLOT_TERMINATE`] 的注释与 `pump::apply_overview`)。
+    if a.id == TERMINATE_ACTION {
+        return SLOT_TERMINATE;
     }
     match a.scope {
         bg_artifact::spec::ActionScope::Version => "row",
@@ -522,6 +529,350 @@ pub(crate) fn expand_config_dir(raw: Option<&str>, data_root: &std::path::Path) 
     }
     out.push_str(rest);
     json!(out)
+}
+
+// ─────────────────── 外部实例强杀:确认框载荷 + 回执话术单源 ───────────────────
+//
+// 任务书 `docs/refactor/TASKS-TERMINATE.md` §2/§3。这一节是**纯映射**(与文件头口径一致):
+// 引擎层(`bg-win32::terminate` + 编排 `bg-process::terminate`)给事实,这里只决定
+// "说哪句话、发哪个键",不碰进程、不判权限。
+//
+// 三条硬口径(逐条来自引擎头注 `bg_win32::terminate::terminate_target` 的返回口径):
+// - `Err(..)` = **根本没动手** → 五档错误各说各的话,不许合并成"失败";
+// - `Ok(report)` = 已动手或确认无需动手 → 成败看 `stage` + `ended/forced/skipped/survivors/failures`;
+// - 「部分子孙杀不掉」不升格成 Err,所以**回执必须把 survivors 念出来**,不能只报"成功"。
+
+/// 「结束外部实例」这颗钮的动作 id(**单源在此**):spec 声明面、装配根路由、泵的能力位
+/// 回落都读这一个常量,不在 UI 里出现 id 字面量(档案 #27:判据引用用符号名)。
+pub const TERMINATE_ACTION: &str = "terminate_external";
+/// 该动作的渲染槽位(下发键 `capabilities.actions[].slot` 的取值之一)。
+/// 刻意**不**落在 `toolbar`:工具条那颗钮的条件是"外部实例在场",由泵把 pid/状态一起
+/// 算完才决定(见 `pump::apply_overview` 的 `terminate` 位),混进通用动作列表就丢掉了
+/// 这个条件,变成一颗"没外部实例也能点"的假钮(档案 #32)。
+pub const SLOT_TERMINATE: &str = "terminate";
+/// 审计的 `actor` 位(引擎不猜,见 `bg_win32::terminate::AuditRecord::actor` 的注释):
+/// 谁按的钮 —— 托管页控制台,固定串,历史日志按它筛。
+pub const TERMINATE_ACTOR: &str = "ui:hosted-console";
+
+/// uptime 文案。**hanxi 未实现,百工新增**(§2.1 `uptime_secs` 为百工新增字段,
+/// 无既有词形可抄):分钟/小时粗粒度。数据源见 [`uptime_secs`]
+/// (GetProcessTimes 或 Guard 自记时刻);拿不到即空串,调用侧按"空不渲染"隐藏本行。
+/// (2026-12-04 自 `pump.rs` 搬入:强杀确认框也要同一份"它跑了多久",两处一份词形。)
+pub fn human_uptime(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs} 秒")
+    } else if secs < 3600 {
+        format!("{} 分", secs / 60)
+    } else {
+        format!("{} 小时 {} 分", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+/// 启动时刻的人话形制:`2026-12-04 09:12`,取不到 → 空串(空 = UI 那一行整行缺席)。
+///
+/// **口径是 UTC**(尾缀 ` UTC` 明写):本机没有可用的时区换算通道 ——
+/// `bg-artifact::tree::now_rfc3339` 同样按 UTC 落账,而换算要 Win32 的
+/// `GetLocalTime`/`GetDynamicTimeZoneInformation`,那在禁改的 `bg-win32` 里。
+/// 宁可标着 UTC 说真话,也不发一个不带时区的裸钟面假装是本地时间。
+/// 绝对时刻 + [`human_uptime`] 的相对时长**同时给出**:同名多实例时只有钟面分得开,
+/// 而"跑了多久"才是机主判断"是不是我早上开的那个"的直觉量。
+fn started_at_text(t: Option<std::time::SystemTime>) -> String {
+    let Some(t) = t else { return String::new() };
+    let Ok(d) = t.duration_since(std::time::SystemTime::UNIX_EPOCH) else {
+        // 早于 1970 = 时钟异常,不编一个日期
+        return String::new();
+    };
+    let secs = d.as_secs() as i64;
+    let (y, mo, da) = civil_from_days(secs / 86400);
+    let sod = secs.rem_euclid(86400);
+    format!(
+        "{y:04}-{mo:02}-{da:02} {:02}:{:02} UTC",
+        sod / 3600,
+        sod % 3600 / 60
+    )
+}
+
+/// Howard Hinnant `civil_from_days`(z 天数 → 年月日)。与
+/// `bg-artifact::tree::now_rfc3339` 同一算法(那份是私有的,这里引不到;抄录在此并注明出处,
+/// 不另发明第三份日期数学)。
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// 探测回执 → 确认框渲染载荷(**键名逐字照 `TargetInfo` 的字段**,泵只搬运不加工)。
+///
+/// 为什么要装配根先渲染一遍:`TargetInfo` 里是 `SystemTime`/`Option<String>`/`Vec<u32>`,
+/// 而 Slint 1.19 的字符串没有 `substring`/格式化能力(同 `repo_display` 的既有结论),
+/// 数值与时刻的加工只能在这一层做完。缺档一律空串 / 0 / 空表,**不填猜测值**。
+pub fn terminate_probe(info: &TargetInfo) -> Value {
+    let started = started_at_text(info.started_at);
+    let running_for = info
+        .started_at
+        .and_then(|t| t.elapsed().ok())
+        .map(|d| human_uptime(d.as_secs()))
+        .unwrap_or_default();
+    json!({
+        "stage": "probe",
+        "pid": info.pid.to_string(),
+        "name": info.name,
+        "image_path": info.image_path.clone().unwrap_or_default(),
+        "started_at": started,
+        "running_for": running_for,
+        "parent_pid": info.parent_pid.map(|p| p.to_string()).unwrap_or_default(),
+        // 同名**其它**实例(引擎已排除自身并逐个复核存活):计数与清单都给,
+        // 计数进框上的那句话,清单给"场上还有谁"那一行
+        "siblings": info.siblings_with_same_name.len(),
+        "sibling_pids": join_pids(&info.siblings_with_same_name),
+        "descendants": info
+            .descendants
+            .iter()
+            .map(|d| json!({ "pid": d.pid.to_string(), "name": d.name, "depth": d.depth }))
+            .collect::<Vec<_>>(),
+        // 顶层窗数 = 优雅通道有没有处可投(0 = 投了也没用,引擎会落回强杀档)
+        "top_windows": info.top_windows,
+        "presence": presence_key(info.presence),
+        // 确认框上屏的那句话(原始键给机器/审计,人话键给 UI —— 泵不自己翻译)
+        "presence_text": terminate_presence_text(presence_key(info.presence)),
+        "denied": info
+            .denied
+            .as_ref()
+            .map(|d| d.to_string())
+            .unwrap_or_default(),
+        "identity_notes": info.identity_notes.join("；"),
+        // 引擎自己的判据(`TargetInfo::killable`),泵不再重算一遍(档案 #2)
+        "killable": info.killable(),
+        "grace_text": grace_text(bg_win32::terminate::DEFAULT_GRACE_MS),
+    })
+}
+
+fn join_pids(pids: &[u32]) -> String {
+    pids.iter()
+        .map(|p| p.to_string())
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
+/// `Presence` → 线上键(小写下划线,与 §2.1 那些状态词同一词形;UI 直显靠 [`terminate_presence_text`])。
+fn presence_key(p: bg_win32::terminate::Presence) -> &'static str {
+    use bg_win32::terminate::Presence;
+    match p {
+        Presence::Alive => "alive",
+        Presence::Gone => "gone",
+        Presence::Denied => "denied",
+        Presence::ClockSkew => "clock_skew",
+    }
+}
+
+/// 在场档的人话(确认框那一行);未知键直显原串,不假装认识(同 `status_text` 的兜底纪律)。
+pub fn terminate_presence_text(key: &str) -> String {
+    match key {
+        "alive" => "在场".to_string(),
+        "gone" => "已经退出".to_string(),
+        "denied" => "在场但读不到(权限不足)".to_string(),
+        "clock_skew" => "在场,但启动时刻算不出来".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// 宽限档的话术(`grace_ms` → 「约 2 秒」)。数值来自引擎常量,不在 UI 里写死。
+fn grace_text(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms} 毫秒")
+    } else {
+        let s = ms as f64 / 1000.0;
+        let t = if s.fract() == 0.0 {
+            format!("{}", s as u64)
+        } else {
+            format!("{s:.1}")
+        };
+        format!("约 {t} 秒")
+    }
+}
+
+/// 探测之后泵该走哪一步(**分流判据单源在此**,泵与测试共用,不分叉)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminateGate {
+    /// 命中永久拒杀名单:**不出确认框**,红字回执说清为什么拒(任务书 §2 最后一行)
+    Refused(String),
+    /// 没法杀 / 不必杀(已退出、读不到身份、无权限):同样不出框,话说清下一步
+    NothingToDo(String),
+    /// 这个模块已勾过「以后不再问」:直接执行,回执仍要完整(§2 第三行)
+    Direct,
+    /// 默认档:弹确认框,指名道姓
+    Ask,
+}
+
+/// 分流:`probe` 回执载荷 + 该模块是否已勾「不再问」。
+///
+/// 判据顺序照引擎 `TargetInfo::killable()`(名单 → 身份 → 在场)与 §2 表格,
+/// **拒杀名单先于一切**:命中就不给"强行继续"的机会。
+pub fn terminate_gate(payload: &Value, no_ask: bool) -> TerminateGate {
+    let pid = payload["pid"].as_str().unwrap_or_default();
+    let name = payload["name"].as_str().unwrap_or_default();
+    let denied = payload["denied"].as_str().unwrap_or_default();
+    if !denied.is_empty() {
+        return TerminateGate::Refused(format!("百工拒绝结束 pid {pid}（{name}）：{denied}"));
+    }
+    if payload["killable"].as_bool() != Some(true) {
+        let reason = match payload["presence"].as_str().unwrap_or_default() {
+            // 收行口径:它已经退了,这**不是**一次失败的强杀
+            "gone" => {
+                format!("pid {pid}（{name}）已经不在了，百工什么都没做。按「刷新」把状态读新即可。")
+            }
+            // 无权限:本层没有提权通道,只能这么说(错误档 `AccessDenied` 同话术方向)
+            "denied" => format!(
+                "读不到 pid {pid} 的身份（权限不足），看不清它是谁，所以不杀。\
+                 要结束它请以管理员权限重新运行百工。"
+            ),
+            _ => format!(
+                "pid {pid}（{name}）的身份不够确认（路径读不出来），看不清它是谁，所以不杀。\
+                 按「刷新」再试一次。"
+            ),
+        };
+        return TerminateGate::NothingToDo(reason);
+    }
+    if no_ask {
+        TerminateGate::Direct
+    } else {
+        TerminateGate::Ask
+    }
+}
+
+/// 五档错误的各自话术(**不许合并**;错误码原值随文案一起上屏,可诊断)。
+/// 出处:任务书 §3「失败回执要带错误码原值(可诊断),但外层是人话」。
+pub fn terminate_error_text(err: &bg_win32::terminate::TerminateError) -> String {
+    use bg_win32::terminate::TerminateError as E;
+    match err {
+        // 收行:别说"杀失败"
+        E::NotFound { .. } => format!("它本来就已经退了，没有要结束的东西了。原话：{err}"),
+        // 本层没有提权通道(提权在 bg-win32::elevate,不在本轮接线范围),只能问
+        E::AccessDenied { .. } => format!(
+            "权限不足，百工这一层没法结束它——需要以管理员权限重新运行百工。原话：{err}"
+        ),
+        // 拒杀名单:拒因原文照抄(任务书「显示拒因原文，不许强行继续」)
+        E::Protected { .. } => format!("百工拒绝结束它：{err}"),
+        E::IdentityUnavailable { .. } => format!("看不清它是谁，所以不杀。{err}"),
+        // PID 复用:确认框期间那个人已经换人坐着了
+        E::IdentityMismatch { .. } => format!(
+            "它已经不是确认时看到的那个进程了（疑似 PID 复用），已中止。请先按「刷新」重新扫描后再试。原话：{err}"
+        ),
+        E::Win32 { .. } => format!("系统调用失败（已带错误码）：{err}"),
+        E::Unsupported => "这台机器上没有这套进程身份数据源（仅 Windows 支持）。".to_string(),
+    }
+}
+
+/// `Ok(report)` 的完整回执(任务书 §2 第三行:哪些 pid、路径、**是否走了强杀分支**)。
+/// 返回 `(话术, NoteBar 色档)`;色档口径同 `feedback.slint::NoteBar`:
+/// 0 中性 1 危险 2 进行中 3 成功。
+///
+/// **不许把 Ok 一律当成功**:`AlreadyGone` 要说"它本来就已经退了"(中性档),
+/// `survivors`/`failures` 非空要说"没杀干净"(危险档),即便引擎回的是 Ok。
+pub fn terminate_receipt(
+    info: &TargetInfo,
+    report: &bg_win32::terminate::TerminateReport,
+) -> (String, i32) {
+    use bg_win32::terminate::TerminateStage as S;
+    let target = format!("pid {}（{}）", report.pid, info.name);
+    let path = info
+        .image_path
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|p| format!("，路径 {p}"))
+        .unwrap_or_default();
+    let waited = report.waited_ms.to_string();
+    let head = match report.stage {
+        S::AlreadyGone => (
+            format!("{target}{path} 在你点确认之前就已经退了，百工没有动它。"),
+            0,
+        ),
+        S::ExitedGracefully => (
+            format!(
+                "已请 {target}{path} 自行退出，它在{}内自己退了 —— 没有强杀（未调用 TerminateProcess）。",
+                match report.mode.grace_ms() {
+                    Some(ms) => format!(" {} 宽限", grace_text(ms)),
+                    None => " 宽限期".to_string(),
+                }
+            ),
+            3,
+        ),
+        S::ForcedImmediate => (
+            format!(
+                "已按你的要求**立即强杀** {target}{path}：跳过宽限、没投优雅退出信号，直接 TerminateProcess。它没机会保存任何未存盘的东西。"
+            ),
+            3,
+        ),
+        S::ForcedNoWindow => (
+            format!(
+                "{target}{path} 没有自己的顶层窗口，优雅退出没处可投 → 已强杀结束（未消耗宽限）。"
+            ),
+            3,
+        ),
+        S::ForcedAfterGrace => (
+            format!(
+                "{target}{path} 收到优雅退出信号后没退（等了 {waited} 毫秒）→ 已强杀结束。"
+            ),
+            3,
+        ),
+    };
+    let mut lines: Vec<String> = vec![head.0];
+    let mut tone = head.1;
+
+    // 整树才会出现多 pid;单目标档 ended 就是那一个,不复读一遍目标本身
+    if report.ended.len() > 1 {
+        lines.push(format!("实际结束的 pid：{}", join_pids(&report.ended)));
+    }
+    if !report.forced.is_empty() {
+        lines.push(format!(
+            "其中被 TerminateProcess 带走的：{}",
+            join_pids(&report.forced)
+        ));
+    }
+    if !report.skipped.is_empty() {
+        let detail = report
+            .skipped
+            .iter()
+            .map(|(pid, why)| format!("pid {pid} — {why}"))
+            .collect::<Vec<_>>()
+            .join("；");
+        lines.push(format!(
+            "命中永久拒杀名单、没有动的 {} 个：{detail}",
+            report.skipped.len()
+        ));
+    }
+    if !report.survivors.is_empty() {
+        let detail = report
+            .survivors
+            .iter()
+            .map(|r| format!("pid {}（{}）— {}", r.pid, r.name, r.why))
+            .collect::<Vec<_>>()
+            .join("；");
+        lines.push(format!(
+            "仍在场的 {} 个：{detail}。默认只结束你点名的那一个，子孙只报告、不动手。",
+            report.survivors.len()
+        ));
+        // 有剩 = 这件事没做完,不许留在绿色档里
+        tone = 1;
+    }
+    if !report.failures.is_empty() {
+        let detail = report
+            .failures
+            .iter()
+            .map(|(pid, why)| format!("pid {pid} — {why}"))
+            .collect::<Vec<_>>()
+            .join("；");
+        lines.push(format!("这几个没杀干净：{detail}"));
+        tone = 1;
+    }
+    (lines.join("\n"), tone)
 }
 
 #[cfg(test)]
@@ -1196,5 +1547,341 @@ mod tests {
                 "{url} 分段必须无损"
             );
         }
+    }
+
+    // ── 外部实例强杀:确认框载荷 / 分流 / 五档错误 / 回执五档(合成身份,零真进程) ──
+    //
+    // 副作用红线(档案 #32):这一批**全部用合成 `TargetInfo`**,不 spawn 不结束任何进程。
+    // 真靶子的端到端用例在 `crates/bg-app/tests/terminate_flow.rs`,且 `#[ignore]`。
+
+    fn fake_target(pid: u32, name: &str, path: Option<&str>) -> TargetInfo {
+        TargetInfo {
+            pid,
+            name: name.to_string(),
+            image_path: path.map(str::to_string),
+            started_at: Some(
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+            ),
+            parent_pid: Some(4321),
+            siblings_with_same_name: Vec::new(),
+            descendants: Vec::new(),
+            presence: bg_win32::terminate::Presence::Alive,
+            top_windows: 2,
+            denied: None,
+            identity_notes: Vec::new(),
+        }
+    }
+
+    fn fake_report(
+        stage: bg_win32::terminate::TerminateStage,
+        ended: &[u32],
+        forced: &[u32],
+        survivors: &[(&str, &str)],
+        failures: &[(&str, &str)],
+    ) -> bg_win32::terminate::TerminateReport {
+        bg_win32::terminate::TerminateReport {
+            pid: 4321,
+            stage,
+            mode: bg_win32::terminate::TerminateMode::GracefulThenForce { grace_ms: 2000 },
+            scope: bg_win32::terminate::TerminateScope::Single,
+            posted_windows: if stage == bg_win32::terminate::TerminateStage::ExitedGracefully {
+                1
+            } else {
+                0
+            },
+            waited_ms: 120,
+            ended: ended.to_vec(),
+            forced: forced.to_vec(),
+            skipped: Vec::new(),
+            survivors: survivors
+                .iter()
+                .map(|(name, why)| bg_win32::terminate::ResidualProc {
+                    pid: 9001,
+                    name: name.to_string(),
+                    why: why.to_string(),
+                })
+                .collect(),
+            failures: failures
+                .iter()
+                .map(|(pid, why)| (pid.parse().expect("pid"), why.to_string()))
+                .collect(),
+            descendants: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn probe_payload_carries_the_identity_four_set() {
+        let mut info = fake_target(4321, "airsnip_it.exe", Some("d:\\bg\\airsnip.exe"));
+        info.siblings_with_same_name = vec![4400, 4401];
+        info.descendants = vec![bg_win32::terminate::DescendantProc {
+            pid: 9001,
+            depth: 1,
+            name: "ping.exe".into(),
+        }];
+        let v = terminate_probe(&info);
+        // 指名道姓四件套(任务书 §2):进程名 / 完整路径 / 启动时间 / PID
+        assert_eq!(v["name"], "airsnip_it.exe");
+        assert_eq!(v["image_path"], "d:\\bg\\airsnip.exe");
+        assert_eq!(v["pid"], "4321");
+        assert_eq!(
+            v["started_at"], "2023-11-14 22:13 UTC",
+            "启动时刻要给人看的形制,不是 unix 秒"
+        );
+        assert_eq!(v["siblings"], 2, "另有 N 个同名实例在场");
+        assert_eq!(v["sibling_pids"], "4400、4401");
+        assert_eq!(v["descendants"].as_array().unwrap().len(), 1);
+        assert_eq!(v["descendants"][0]["name"], "ping.exe");
+        assert_eq!(v["top_windows"], 2);
+        assert_eq!(v["presence"], "alive");
+        assert_eq!(v["killable"], true);
+        assert_eq!(v["denied"], "", "没命中名单就是空串(UI 据此不渲染拒因行)");
+        assert_eq!(v["grace_text"], "约 2 秒");
+    }
+
+    /// 缺档不编:路径读不到 / 时刻读不到 / 无父 pid 时,对应键一律空串。
+    #[test]
+    fn probe_payload_leaves_missing_identity_empty() {
+        let mut info = fake_target(7, "svchost.exe", None);
+        info.started_at = None;
+        info.parent_pid = None;
+        info.presence = bg_win32::terminate::Presence::Denied;
+        info.identity_notes = vec!["QueryFullProcessImageNameW code=0x00000005".into()];
+        let v = terminate_probe(&info);
+        assert_eq!(v["image_path"], "");
+        assert_eq!(v["started_at"], "");
+        assert_eq!(v["running_for"], "");
+        assert_eq!(v["parent_pid"], "");
+        assert_eq!(v["presence"], "denied");
+        assert_eq!(v["killable"], false, "路径取不到 → 引擎判不可杀,泵不重算");
+        assert!(v["identity_notes"].as_str().unwrap().contains("0x00000005"));
+    }
+
+    /// 错误五档各说各的话(**不许合并**);任务书 §3 要求外层人话、原值可诊断。
+    #[test]
+    fn each_error_arm_gets_its_own_words() {
+        use bg_win32::terminate::TerminateError as E;
+        let cases = [
+            (
+                E::NotFound {
+                    pid: 4321,
+                    code: Some(0xC0000008),
+                },
+                "本来就已经退",
+            ),
+            (
+                E::AccessDenied { pid: 4321, code: 5 },
+                "以管理员权限重新运行",
+            ),
+            (
+                E::Protected {
+                    pid: 4,
+                    reason: bg_win32::terminate::DenyReason::ReservedPid {
+                        pid: 4,
+                        name: "System",
+                    },
+                },
+                "拒绝结束",
+            ),
+            (
+                E::IdentityUnavailable {
+                    pid: 4321,
+                    missing: "完整路径读不出来",
+                },
+                "看不清它是谁",
+            ),
+            (
+                E::IdentityMismatch {
+                    pid: 4321,
+                    detail: "启动时刻已变".into(),
+                },
+                "重新扫描",
+            ),
+            (
+                E::Win32 {
+                    api: "TerminateProcess",
+                    pid: 4321,
+                    code: 5,
+                },
+                "系统调用失败",
+            ),
+        ];
+        let mut texts = Vec::new();
+        for (err, must) in &cases {
+            let t = terminate_error_text(err);
+            assert!(t.contains(must), "{err} 的话术该含「{must}」：{t}");
+            texts.push(t);
+        }
+        // 五档不许撞成同一句(合并 = 机主看不出该做什么)
+        for i in 0..texts.len() {
+            for j in (i + 1)..texts.len() {
+                assert_ne!(texts[i], texts[j], "错误档 {i}/{j} 话术撞车");
+            }
+        }
+        // AccessDenied 要带上原始错误码(可诊断),且**不许**谎称已经杀了
+        assert!(
+            terminate_error_text(&cases[1].0).contains("code=0x00000005"),
+            "错误码原值必须留在回执里"
+        );
+        for t in &texts {
+            assert!(
+                !t.contains("已成功结束") && !t.contains("杀成功"),
+                "没动手的档位不能说成杀成功:{t}"
+            );
+        }
+    }
+
+    /// 回执五档 + "部分没杀干净不升格成 Err,但 UI 必须念出来"。
+    #[test]
+    fn receipt_follows_stage_and_survivors_not_just_ok() {
+        use bg_win32::terminate::TerminateStage as S;
+        let info = fake_target(4321, "airsnip_it.exe", Some("d:\\bg\\airsnip_it.exe"));
+
+        let (gone, tone) =
+            terminate_receipt(&info, &fake_report(S::AlreadyGone, &[], &[], &[], &[]));
+        assert!(
+            gone.contains("已经退了") && gone.contains("没有动它"),
+            "{gone}"
+        );
+        assert_eq!(tone, 0, "AlreadyGone 不是成功也不是失败:中性档");
+
+        let (nice, tone) = terminate_receipt(
+            &info,
+            &fake_report(S::ExitedGracefully, &[4321], &[], &[], &[]),
+        );
+        assert!(
+            nice.contains("自己退了") && nice.contains("没有强杀") && nice.contains("约 2 秒"),
+            "{nice}"
+        );
+        assert_eq!(tone, 3);
+
+        let (nowin, _) = terminate_receipt(
+            &info,
+            &fake_report(S::ForcedNoWindow, &[4321], &[4321], &[], &[]),
+        );
+        assert!(
+            nowin.contains("没有自己的顶层窗口") && nowin.contains("强杀"),
+            "{nowin}"
+        );
+
+        let (after, _) = terminate_receipt(
+            &info,
+            &fake_report(S::ForcedAfterGrace, &[4321], &[4321], &[], &[]),
+        );
+        assert!(
+            after.contains("等了 120 毫秒") && after.contains("强杀"),
+            "{after}"
+        );
+
+        let (imm, _) = terminate_receipt(
+            &info,
+            &fake_report(S::ForcedImmediate, &[4321], &[4321], &[], &[]),
+        );
+        assert!(
+            imm.contains("立即强杀") && imm.contains("跳过宽限"),
+            "{imm}"
+        );
+        // 回执要说清"结束的是哪一个"(§3):pid + 名字 + 路径
+        for t in [&nice, &imm, &nowin, &after] {
+            assert!(
+                t.contains("pid 4321")
+                    && t.contains("airsnip_it.exe")
+                    && t.contains("d:\\bg\\airsnip_it.exe"),
+                "回执必须带身份: {t}"
+            );
+        }
+
+        // Ok 但没杀干净 → 危险档 + survivors 原文上屏(不许只报成功)
+        let (dirty, tone) = terminate_receipt(
+            &info,
+            &fake_report(
+                S::ForcedImmediate,
+                &[4321],
+                &[4321],
+                &[("ping.exe", "句柄仍存活")],
+                &[],
+            ),
+        );
+        assert!(
+            dirty.contains("仍在场") && dirty.contains("ping.exe") && dirty.contains("句柄仍存活"),
+            "{dirty}"
+        );
+        assert_eq!(tone, 1, "有剩就不许是绿色成功档");
+
+        let (partial, tone) = terminate_receipt(
+            &info,
+            &fake_report(
+                S::ForcedImmediate,
+                &[4321],
+                &[4321],
+                &[],
+                &[("9002", "code=0x00000005")],
+            ),
+        );
+        assert!(
+            partial.contains("没杀干净") && partial.contains("9002"),
+            "{partial}"
+        );
+        assert_eq!(tone, 1);
+    }
+
+    /// 分流判据:拒杀名单与"看不清身份"都不出确认框;只有可杀 + 没勾过才 Ask。
+    #[test]
+    fn gate_refuses_and_silences_but_never_kills_blindly() {
+        let mut denied = fake_target(4, "System", Some("System"));
+        denied.denied = Some(bg_win32::terminate::DenyReason::ReservedPid {
+            pid: 4,
+            name: "System",
+        });
+        let v = terminate_probe(&denied);
+        match terminate_gate(&v, true) {
+            // 已勾「不再问」也必须先过名单闸:记住的是"少问一次",不是"绕过名单"
+            TerminateGate::Refused(t) => {
+                assert!(t.contains("pid 4") && t.contains("永久拒杀"), "{t}");
+            }
+            other => panic!("拒杀名单命中要出拒语,得 {other:?}"),
+        }
+
+        let mut blind = fake_target(4321, "x.exe", None);
+        blind.presence = bg_win32::terminate::Presence::Denied;
+        let v = terminate_probe(&blind);
+        assert!(
+            matches!(terminate_gate(&v, false), TerminateGate::NothingToDo(t) if t.contains("看不清它是谁")),
+            "读不到身份要走「所以不杀」那句"
+        );
+
+        let mut gone = fake_target(4321, "x.exe", Some("d:\\x.exe"));
+        gone.presence = bg_win32::terminate::Presence::Gone;
+        let v = terminate_probe(&gone);
+        assert!(
+            matches!(terminate_gate(&v, false), TerminateGate::NothingToDo(t) if t.contains("已经不在了")),
+            "已退的要走收行那句(不是杀失败)"
+        );
+
+        let ok = terminate_probe(&fake_target(4321, "a.exe", Some("d:\\a.exe")));
+        assert_eq!(terminate_gate(&ok, false), TerminateGate::Ask, "默认必问");
+        assert_eq!(
+            terminate_gate(&ok, true),
+            TerminateGate::Direct,
+            "勾过的模块直接执行"
+        );
+    }
+
+    #[test]
+    fn grace_and_presence_words_are_distinct() {
+        assert_eq!(grace_text(0), "0 毫秒");
+        assert_eq!(grace_text(800), "800 毫秒");
+        assert_eq!(grace_text(2000), "约 2 秒");
+        assert_eq!(grace_text(1500), "约 1.5 秒");
+        for key in ["alive", "gone", "denied", "clock_skew"] {
+            assert!(
+                !terminate_presence_text(key).is_empty(),
+                "{key} 要说得出人话"
+            );
+        }
+        assert_eq!(
+            terminate_presence_text("weird"),
+            "weird",
+            "未知档直显原串,不假装认识"
+        );
     }
 }

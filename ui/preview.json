@@ -44,6 +44,26 @@
   "HostedState.shortcut_target": "D:\\bg\\versions\\airsnip\\1.1.0\\airsnip.exe",
   "HostedState.data_dir_shared": true,
   "HostedState.data_dir_note": "这是与上游共享的目录，卸载不会清除你的数据",
+  "HostedState.terminate": "terminate_external",
+  "HostedState.operation_tone": -1,
+  "HostedState.kill-pid": "4321",
+  "HostedState.kill-name": "airsnip.exe",
+  "HostedState.kill-image-path": "D:\\Program Files\\AirSnip\\airsnip.exe",
+  "HostedState.kill-started-at": "2026-12-04 01:12 UTC",
+  "HostedState.kill-running-for": "3 小时 41 分",
+  "HostedState.kill-parent-pid": "12044",
+  "HostedState.kill-siblings": 1,
+  "HostedState.kill-sibling-pids": "4400",
+  "HostedState.kill-top-windows": 2,
+  "HostedState.kill-presence-text": "在场",
+  "HostedState.kill-denied": "",
+  "HostedState.kill-identity-notes": "",
+  "HostedState.kill-grace-text": "约 2 秒",
+  "HostedState.kill-descendants": [
+    { "pid": "9001", "name": "ping.exe", "depth": 1 },
+    { "pid": "9002", "name": "conhost.exe", "depth": 2 }
+  ],
+  "SettingsState.terminate-no-ask": "AirSnip 截图",
   "HostedState.versions": [
     {
       "version": "1.1.1", "tag": "v1.1.1",

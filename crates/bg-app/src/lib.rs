@@ -17,6 +17,15 @@ pub struct Core {
     pub guards: Arc<Mutex<std::collections::HashMap<String, bg_process::Guard>>>,
     /// 托管请求按模块互斥，包含只读总览；资格在回执发出前释放。
     pub hosted_inflight: Mutex<std::collections::HashSet<String>>,
+    /// **强杀身份令牌**(`module id → probe 出来的 TargetInfo`)。
+    ///
+    /// 为什么放在装配根:`bg_process::terminate::terminate_external` 的入参是 `&TargetInfo`
+    /// 而**没有 `Deserialize`** —— 令牌不能序列化过线程边界,只能由探测它的那个线程留着,
+    /// 确认时原地取用(引擎头注「没探测过就没法调用」这条类型约束的落地位置)。
+    /// 泵(UI 线程)只拿到探测回执的**渲染载荷**,拿不到令牌本身,因此
+    /// 「没探测就杀不了」在跨线程这一层也成立:没有这条记录,执行面直接拒。
+    /// 生命周期:`probe` 落一份(覆盖旧的)→ `confirm` 取走(`take`,一次性)→ 取消/换目标即清。
+    pub kill_tokens: Mutex<std::collections::HashMap<String, bg_win32::terminate::TargetInfo>>,
     /// 雷达周期调度收手信号(退出编排置位;runtime drop 是兜底)
     pub radar_stop: Arc<std::sync::atomic::AtomicBool>,
 }

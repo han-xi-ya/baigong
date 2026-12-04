@@ -50,6 +50,8 @@ struct HostedPage {
     progress_desc: slint::SharedString,
     operation_message: slint::SharedString,
     operation_failed: bool,
+    // 回执条色档(-1 = 按 operation_failed 回落两档;0..3 = 装配根指定,见 HostedState)
+    operation_tone: i32,
     // ── §2.2 HostedState 追加面(总览下发的实例/能力信息,页仓持久化供回绑)──
     status_tone: i32,
     pid_text: slint::SharedString,
@@ -70,6 +72,10 @@ struct HostedPage {
     band_data: slint::SharedString,
     band_shortcut: slint::SharedString,
     band_repo: slint::SharedString,
+    /// 「结束外部实例」那颗钮的能力位(= `slot == host_view::SLOT_TERMINATE` 那条动作的 id)。
+    /// 与 band_* 同机制,但**多一道运行时闸**:只有总览报 `external` 且拿到了 pid 才写值
+    /// (判据与理由见 `state.slint` 的 `terminate` 注释;不满足就是空串 = 钮整件缺席)。
+    terminate: slint::SharedString,
     has_main_window: bool,
     has_stdout_log: bool,
     actions: Rc<VecModel<ui_lib::ActionItem>>,
@@ -126,6 +132,8 @@ impl HostedPage {
             progress_desc: "".into(),
             operation_message: "".into(),
             operation_failed: false,
+            // 出厂 -1:没有装配根指定色档时,回执条仍是旧的"红/绿"两档行为
+            operation_tone: -1,
             status_tone: 0,
             pid_text: "".into(),
             uptime_text: "".into(),
@@ -141,6 +149,8 @@ impl HostedPage {
             band_data: "".into(),
             band_shortcut: "".into(),
             band_repo: "".into(),
+            // 同上:首帧没有总览,这颗钮不出场(不许先摆钮再等后端说话)
+            terminate: "".into(),
             has_main_window: false,
             has_stdout_log: false,
             actions: Rc::new(VecModel::default()),
@@ -167,13 +177,19 @@ impl HostedPage {
     }
 }
 
-/// 泵直写的模型与 UI 线程请求账本;切页不取消后台任务。
+/// 泵直写的模型与 UI 线程请求账本;切页不取消后台动作。
 #[derive(Clone)]
 pub struct UiModels {
     pages: Rc<RefCell<HashMap<String, Rc<RefCell<HostedPage>>>>>,
     pub hits: Rc<VecModel<SearchHit>>,
     requests: Rc<RefCell<Requests>>,
     tx: tokio::sync::mpsc::Sender<Command>,
+    /// 设置落盘根(`state/app.json` 的所在)。
+    /// 「以后这个模块不再问」这一份名单要在**两处**被读到:设置页那一组要显示它、
+    /// 强杀入口要据此决定弹不弹框(`crate::settings::terminate_no_ask`)。
+    /// 为什么不缓存进页仓:它不是页面状态,是机主的持久偏好 —— 缓存就多一处真相源,
+    /// 而这份文件小(getpid 级 IO),读一次比维持一致性便宜(档案 #2)。
+    state_root: std::path::PathBuf,
 }
 
 impl UiModels {
@@ -206,6 +222,7 @@ fn bind_page(win: &AppWindow, page: &HostedPage) {
     h.set_progress_desc(page.progress_desc.clone());
     h.set_operation_message(page.operation_message.clone());
     h.set_operation_failed(page.operation_failed);
+    h.set_operation_tone(page.operation_tone);
     // §2.2 追加面(字段名逐字照契约)
     h.set_status_tone(page.status_tone);
     h.set_pid_text(page.pid_text.clone());
@@ -220,6 +237,7 @@ fn bind_page(win: &AppWindow, page: &HostedPage) {
     h.set_band_data(page.band_data.clone());
     h.set_band_shortcut(page.band_shortcut.clone());
     h.set_band_repo(page.band_repo.clone());
+    h.set_terminate(page.terminate.clone());
     h.set_has_main_window(page.has_main_window);
     h.set_has_stdout_log(page.has_stdout_log);
     h.set_actions(ModelRc::from(page.actions.clone()));
@@ -288,6 +306,7 @@ pub fn seed_catalog(win: &AppWindow, core: &Core) -> UiModels {
         hits: Rc::new(VecModel::<SearchHit>::default()),
         requests: Rc::new(RefCell::new(Requests::default())),
         tx: core.router.command_sender(),
+        state_root: core.state_root.clone(),
     };
     win.set_cards(ModelRc::from(Rc::new(VecModel::from(cards))));
     win.set_nav_items(ModelRc::from(Rc::new(VecModel::from(navs))));
@@ -328,12 +347,12 @@ pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
             // ── 弹层:确认目标只由 Rust 保存,取消零副作用 ──
             "confirm-cancel" => {
                 models.requests.borrow_mut().confirmation = None;
-                win.set_confirm_open(false);
+                win.set_confirm_kind(0);
                 return;
             }
             "confirm-ok" => {
                 let target = models.requests.borrow_mut().confirmation.take();
-                win.set_confirm_open(false);
+                win.set_confirm_kind(0);
                 if let Some((module, version)) = target {
                     submit_hosted(
                         &win,
@@ -345,7 +364,106 @@ pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
                 }
                 return;
             }
-            _ if win.get_confirm_open() => return,
+
+            // ── 「结束外部实例」(TASKS-TERMINATE §2)──
+            // 流程被结构定死:`probe → 界面回显身份 → 机主确认 → terminate(token, mode)`。
+            // 泵手里**没有 pid 也没有令牌**:目标由装配根现算(`terminate_flow`),
+            // 令牌留在 `Core::kill_tokens`(见 lib.rs 注释),这里只发意图与模式。
+            "terminate" => {
+                // 命令名与动作 id 同源:UI 送来的 arg 就是能力位里那条动作的 id,
+                // 泵不认字面量,只比 `host_view::TERMINATE_ACTION`(判据单源)。
+                if arg.as_str() != crate::host_view::TERMINATE_ACTION {
+                    message(
+                        &win,
+                        &models,
+                        module.as_str(),
+                        &format!("操作未执行：{module} 未声明动作 {arg}"),
+                        true,
+                    );
+                    return;
+                }
+                if win.get_current_module() != module {
+                    message(
+                        &win,
+                        &models,
+                        module.as_str(),
+                        "操作未执行：目标不属于当前页面",
+                        true,
+                    );
+                    return;
+                }
+                // 点击当帧就把"在核对身份"落屏:回执条不许留白(与 "action" 分支同纪律)
+                message_tone(
+                    &win,
+                    &models,
+                    module.as_str(),
+                    "正在核对要结束的实例身份…",
+                    false,
+                    2,
+                );
+                send_terminate(
+                    &win,
+                    &models,
+                    module.as_str(),
+                    serde_json::json!({ "stage": "probe" }),
+                );
+                return;
+            }
+            "kill-cancel" => {
+                close_kill_dialog(&win, &models);
+                // 通知装配根销毁令牌:机主没点头,这张身份票就不该还留在场上
+                send_terminate(
+                    &win,
+                    &models,
+                    win.get_current_module().as_str(),
+                    serde_json::json!({ "stage": "cancel" }),
+                );
+                return;
+            }
+            "kill-graceful" | "kill-immediate" => {
+                let mode = if name.as_str() == "kill-immediate" {
+                    "immediate"
+                } else {
+                    "graceful"
+                };
+                let module = win.get_current_module().to_string();
+                // 勾了「以后不再问」才写盘;写盘本身在装配根随执行一起做(回执要报告落没落)
+                let remember = win.global::<HostedState>().get_kill_remember();
+                close_kill_dialog(&win, &models);
+                message_tone(
+                    &win,
+                    &models,
+                    &module,
+                    if mode == "immediate" {
+                        "已确认：正在立即强杀（跳过宽限）…"
+                    } else {
+                        "已确认：正在优雅退出，不行再强杀…"
+                    },
+                    false,
+                    2,
+                );
+                send_terminate(
+                    &win,
+                    &models,
+                    &module,
+                    serde_json::json!({ "stage": "confirm", "mode": mode, "remember": remember }),
+                );
+                return;
+            }
+            // 设置页「恢复询问」:清空名单(写盘走 `settings::set_terminate_no_ask` 同一个口)
+            "terminate-reset" => {
+                let root = models.state_root.clone();
+                let cleared = crate::settings::set_terminate_no_ask(&root, None, false);
+                match cleared {
+                    Ok(()) => {
+                        settings_message(&win, "已恢复：所有模块结束外部实例前都会再问一次", false);
+                        fill_terminate_no_ask(&win, &models);
+                    }
+                    Err(e) => settings_message(&win, &format!("恢复询问没写进设置：{e}"), true),
+                }
+                return;
+            }
+            _ if win.get_confirm_kind() != 0 => return,
 
             // ── 纯 UI 动作:剪贴板(不经后端,无命令可谎报) ──
             "copy" => {
@@ -474,6 +592,7 @@ pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
             "settings" => {
                 win.set_selected_nav(-1);
                 win.set_page(Page::Settings);
+                fill_terminate_no_ask(&win, &models);
                 return;
             }
             "close-settings" => {
@@ -565,7 +684,7 @@ pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
                 win.set_confirm_body(
                     format!("确认卸载版本 {arg}？将删除该版本的安装文件。").into(),
                 );
-                win.set_confirm_open(true);
+                win.set_confirm_kind(1);
                 return;
             }
             // 其余生命周期动词走**类型化命令**面(单源见 `typed_hosted_call`)。
@@ -639,6 +758,229 @@ fn send_platform(win: &AppWindow, models: &UiModels, cmd: Command, label: &'stat
     }
 }
 
+/// 发一条「结束外部实例」的装配根命令(动作 id 单源 = `host_view::TERMINATE_ACTION`,
+/// 走 `Command::Module` 的方言通道;阶段与模式在 args 里)。
+/// 提交失败必须上屏:静默 return = 机主看到"点了没反应"(档案 #32)。
+fn send_terminate(win: &AppWindow, models: &UiModels, module: &str, args: serde_json::Value) {
+    let cmd = Command::Module {
+        module: module.to_owned(),
+        method: crate::host_view::TERMINATE_ACTION.to_string(),
+        args,
+    };
+    if let Err(e) = models.tx.try_send(cmd) {
+        message_tone(
+            win,
+            models,
+            module,
+            &format!("结束外部实例：命令提交失败，{e}"),
+            true,
+            1,
+        );
+    }
+}
+
+/// 确认框里最多列几行子孙(框高有限:子孙再多也不该把「取消」挤出屏幕)。
+/// 上限不是口径:总数照样在回执里说全(`terminate_receipt` 念 survivors/ended 全清单)。
+const KILL_LIST_ROWS: usize = 8;
+
+/// 打开身份确认框:probe 载荷逐键搬进 `HostedState.kill-*`(键名 = `TargetInfo` 字段名,
+/// 泵不加工数值/时刻 —— 装配都在 `host_view::terminate_probe` 做完,见那里的分工注释)。
+fn open_kill_dialog(win: &AppWindow, payload: &serde_json::Value) {
+    let h = win.global::<HostedState>();
+    let text = |key: &str| -> slint::SharedString {
+        payload
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .into()
+    };
+    let int = |key: &str| -> i32 { payload.get(key).and_then(|v| v.as_u64()).unwrap_or(0) as i32 };
+    h.set_kill_pid(text("pid"));
+    h.set_kill_name(text("name"));
+    h.set_kill_image_path(text("image_path"));
+    h.set_kill_started_at(text("started_at"));
+    h.set_kill_running_for(text("running_for"));
+    h.set_kill_parent_pid(text("parent_pid"));
+    h.set_kill_siblings(int("siblings"));
+    h.set_kill_sibling_pids(text("sibling_pids"));
+    h.set_kill_top_windows(int("top_windows"));
+    h.set_kill_presence_text(text("presence_text"));
+    h.set_kill_identity_notes(text("identity_notes"));
+    h.set_kill_grace_text(text("grace_text"));
+    // 拒杀位刻意清零:能开框就说明不在名单上(名单命中走不到这里,见 apply_event)
+    h.set_kill_denied("".into());
+    let rows: Vec<ui_lib::KillProcRow> = payload
+        .get("descendants")
+        .and_then(|v| v.as_array())
+        .map(|list| {
+            list.iter()
+                .take(KILL_LIST_ROWS)
+                .map(|d| ui_lib::KillProcRow {
+                    pid: d.get("pid").and_then(|v| v.as_str()).unwrap_or("").into(),
+                    name: d.get("name").and_then(|v| v.as_str()).unwrap_or("").into(),
+                    depth: d.get("depth").and_then(|v| v.as_u64()).unwrap_or(1) as i32,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    h.set_kill_descendants(ModelRc::from(Rc::new(VecModel::from(rows))));
+    // 勾选位每次开框回到默认(不记住上一次勾了什么:那是机主这一次的决定)
+    h.set_kill_remember(false);
+    win.set_confirm_title(
+        format!("结束这个外部实例？{}", h.get_kill_name()).into(), // 结束这个外部实例？
+    );
+    win.set_confirm_body(
+        // 框上的第一句话就指名道姓 + 说清不可逆(任务书 §2「指名道姓」、§3「不许半英文」)
+        "百工将结束下面这一个进程。强杀不给它保存未存盘工作的机会。".into(), // 百工将结束下面这一个进程。…
+    );
+    win.set_confirm_kind(2);
+}
+
+/// 收模态框并**清空身份字段**:屏上不留陈旧身份,下次开框必须是新一次 probe 的结果。
+fn close_kill_dialog(win: &AppWindow, models: &UiModels) {
+    let h = win.global::<HostedState>();
+    for set in [
+        HostedState::set_kill_pid,
+        HostedState::set_kill_name,
+        HostedState::set_kill_image_path,
+        HostedState::set_kill_started_at,
+        HostedState::set_kill_running_for,
+        HostedState::set_kill_parent_pid,
+        HostedState::set_kill_sibling_pids,
+        HostedState::set_kill_presence_text,
+        HostedState::set_kill_identity_notes,
+        HostedState::set_kill_grace_text,
+        HostedState::set_kill_denied,
+    ] {
+        set(&h, "".into());
+    }
+    h.set_kill_siblings(0);
+    h.set_kill_top_windows(0);
+    h.set_kill_remember(false);
+    h.set_kill_descendants(ModelRc::from(Rc::new(
+        VecModel::<ui_lib::KillProcRow>::default(),
+    )));
+    if win.get_confirm_kind() == 2 {
+        win.set_confirm_kind(0);
+    }
+    // 页仓不受影响(身份字段是弹层私有的,不进页仓 = 切页回绑不会把它复活)
+    let _ = models;
+}
+
+/// 「结束外部实例」的阶段回执:probe → 决定弹框/直接执行/拒;terminate → 三色回执。
+///
+/// 分流判据不在这里写第二份:`host_view::terminate_gate` 是**唯一**决定"弹不弹框"的函数
+/// (单测直接钉它,见 host_view 的 `gate_refuses_...`),这里只把它给的四种结局落到屏。
+fn apply_terminate_reply(
+    win: &AppWindow,
+    models: &UiModels,
+    module: &str,
+    value: &serde_json::Value,
+) {
+    use crate::host_view::TerminateGate as G;
+    match value.get("stage").and_then(|v| v.as_str()).unwrap_or("") {
+        "probe" => {
+            // 装配根没能给出身份载荷(探测本身报错 / 外部实例不在场):一句话,不弹框
+            if value.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                close_kill_dialog(win, models);
+                let text = value
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("探测身份失败");
+                let tone = tone_of(value, true);
+                message_tone(win, models, module, text, tone == 1, tone);
+                return;
+            }
+            let no_ask = crate::settings::terminate_no_ask(&models.state_root, module);
+            match crate::host_view::terminate_gate(value, no_ask) {
+                // 命中永久拒杀名单:红字 + 拒因原文,**不给"强行继续"的机会**(§2)
+                G::Refused(text) => {
+                    close_kill_dialog(win, models);
+                    message_tone(win, models, module, &text, true, 1);
+                }
+                // 不必杀 / 没法杀(已退出、看不清身份):中性一句话,同样不弹确认框
+                G::NothingToDo(text) => {
+                    close_kill_dialog(win, models);
+                    message_tone(win, models, module, &text, false, 0);
+                }
+                // 已勾「以后不再问」:直接执行默认档(先礼后兵),回执仍要完整(§2 第三行)
+                G::Direct => {
+                    close_kill_dialog(win, models);
+                    message_tone(
+                        win,
+                        models,
+                        module,
+                        // 不再问 ≠ 不报告:这一句先说清"按记忆直接动手"
+                        "该模块已设为不再询问，正在直接结束外部实例（先优雅退出，不行再强杀）…",
+                        false,
+                        2,
+                    );
+                    send_terminate(
+                        win,
+                        models,
+                        module,
+                        serde_json::json!({ "stage": "confirm", "mode": "graceful", "remember": false }),
+                    );
+                }
+                G::Ask => open_kill_dialog(win, value),
+            }
+        }
+        "terminate" => {
+            close_kill_dialog(win, models);
+            let text = value
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("结束动作已执行");
+            let tone = tone_of(value, true);
+            message_tone(win, models, module, text, tone == 1, tone);
+            // 结束了没结束都是"场上事实变了":立刻静默重拉总览
+            // (`bootstrap::MUTATING_ACTIONS` 已登记这条动作;不重拉界面会继续挂着
+            // 刚被结束掉的那个 pid —— 任务书 §4-4 的验收点)
+            submit_hosted_quiet(win, models, module);
+        }
+        // 取消的回执:机主已经看到"没动它"这句话(收框时落的),这里不再覆写回执条
+        "cancel" => {
+            close_kill_dialog(win, models);
+        }
+        other => {
+            tracing::warn!(other, "未知的结束外部实例阶段回执");
+        }
+    }
+}
+
+/// 回执自带的色档(缺键/异形时回落:失败红 / 成功绿)。
+fn tone_of(value: &serde_json::Value, failed_default: bool) -> i32 {
+    match value.get("tone").and_then(|v| v.as_i64()) {
+        Some(t) if (0..=3).contains(&t) => t as i32,
+        _ => {
+            if failed_default {
+                1
+            } else {
+                3
+            }
+        }
+    }
+}
+
+/// 设置页那一组的显示档:名单(module id)→ 模块显示名顿号串。
+/// 名字取自导航条目(单源 = 目录),条目里没有(隐藏模块)就直显 id —— 不编显示名。
+fn fill_terminate_no_ask(win: &AppWindow, models: &UiModels) {
+    let ids = crate::settings::load(&models.state_root).terminate_no_ask;
+    let navs = win.get_nav_items();
+    let names: Vec<String> = ids
+        .iter()
+        .map(|id| {
+            (0..navs.row_count())
+                .filter_map(|i| navs.row_data(i))
+                .find(|n| n.id == id.as_str())
+                .map(|n| n.name.to_string())
+                .unwrap_or_else(|| id.clone())
+        })
+        .collect();
+    win.global::<SettingsState>()
+        .set_terminate_no_ask(names.join("、").into());
+}
+
 /// 回设置页之前的落点:有模块上下文回托管页(回绑仓,不重拉),否则回首页。
 fn goto_module_or_home(win: &AppWindow, models: &UiModels) {
     let module = win.get_current_module();
@@ -673,11 +1015,27 @@ fn action_name(call: &HostedCommand) -> &'static str {
 
 /// 操作反馈写进对应模块页仓;仅当前页上屏(N2:后台完成不打扰,回来仍看得见)。
 fn message(win: &AppWindow, models: &UiModels, module: &str, text: &str, failed: bool) {
+    message_tone(win, models, module, text, failed, -1);
+}
+
+/// 带**色档**的回执(0 中性 1 危险 2 进行中 3 成功;-1 = 沿用 `failed` 两档映射)。
+/// 为什么需要第三档:`host_view::terminate_receipt` 对 `AlreadyGone` 说的是
+/// 「它本来就已经退了，百工什么都没做」—— 这句既不是"办成了"(绿)也不是"没办成"(红)。
+/// 只有布尔位就会被压成绿色成功,那是谎报(任务书 §2「不许把 Ok 一律当成功」)。
+fn message_tone(
+    win: &AppWindow,
+    models: &UiModels,
+    module: &str,
+    text: &str,
+    failed: bool,
+    tone: i32,
+) {
     let page = models.page(module);
     {
         let mut p = page.borrow_mut();
         p.operation_message = text.into();
         p.operation_failed = failed;
+        p.operation_tone = tone;
         if failed {
             p.logs.push(ui_lib::LogLine {
                 line: text.into(),
@@ -735,10 +1093,12 @@ fn show_pending(win: &AppWindow, models: &UiModels, module: &str) -> bool {
     {
         let mut p = page.borrow_mut();
         p.busy = true;
-        p.operation_failed = false;
-        // quiet(动作后重拉)不改写回执条文案:那一句属于刚做完的动作,不能被
-        // "刷新状态中…"顶掉(需求:动作回执必须留在屏上)。
+        // quiet(动作后重拉)不改写回执条**任何一位**(文案/红绿/色档):那三件属于刚做完的
+        // 动作,重拉只是把事实读新。旧写法只护住文案却把 operation_failed 清成 false,
+        // 于是"仍在场"的红回执在紧接着的重拉那一拍被洗成绿色档口径(2026-12-04 实测)。
         if !pending.quiet {
+            p.operation_failed = false;
+            p.operation_tone = -1;
             p.operation_message = match &pending.completion {
                 Some(done) => format!("{done}，正在刷新状态…").into(),
                 None => format!("{}中…", action_name(&pending.call)).into(),
@@ -1081,6 +1441,17 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                         return;
                     }
                 };
+                // ── 「结束外部实例」的阶段回执走自己的分流(任务书 §2 返回口径)──
+                // 通用动作回执那条路只有"成功/失败 + 判据话术"两档,而强杀的回执要按
+                // `stage` + `survivors/failures` 分三色说,且 probe 那一步的产物是
+                // **确认框**而不是一句话 —— 混在通用分支里必然把 Ok 当成功。
+                if matches!(
+                    value.get("stage").and_then(|v| v.as_str()),
+                    Some("probe") | Some("terminate") | Some("cancel")
+                ) {
+                    apply_terminate_reply(win, models, module, &value);
+                    return;
+                }
                 if let Some(error) = value.get("error").and_then(|v| v.as_str()) {
                     // 失败回执若同时带存储观测键(引擎侧的动作失败本身就是那一位的事实,
                     // 见 bootstrap::hosted_action 的 create_shortcut 分支),就地并入页仓 ——
@@ -1355,7 +1726,9 @@ fn apply_overview(
             }
             None => None,
         };
-        p.uptime_text = secs.map(|s| human_uptime(s).into()).unwrap_or_default();
+        p.uptime_text = secs
+            .map(|s| crate::host_view::human_uptime(s).into())
+            .unwrap_or_default();
         p.installed_error = text("installed_error");
         p.remote_error = text("remote_error");
         p.config_dir = text("config_dir");
@@ -1444,7 +1817,7 @@ fn apply_overview(
                                         | SLOT_BAND_DATA
                                         | SLOT_BAND_SHORTCUT
                                         | SLOT_BAND_REPO
-                                )
+                                ) || *s == crate::host_view::SLOT_TERMINATE
                             })
                             .map(str::to_string)
                             .unwrap_or_else(|| {
@@ -1482,6 +1855,16 @@ fn apply_overview(
         p.band_data = band_id(SLOT_BAND_DATA);
         p.band_shortcut = band_id(SLOT_BAND_SHORTCUT);
         p.band_repo = band_id(SLOT_BAND_REPO);
+        // ── 「结束外部实例」能力位 = 槽位命中 **且** 这一页真的看见外部实例在场 ──
+        // 运行时条件为什么在泵算而不在界面拼:UI 手里只有 `status` 字符串与格式化过的
+        // `pid_text`(带「PID 」前缀),自己判"external + 有 pid"就是第二份判据(档案 #2),
+        // 而且还得去解析字符串。装配根下发的是裸 `pid`(见 `pid_of`),这里一次算清。
+        // 不满足 = 空串 = 那颗钮整件不实例化(hosted-console 的 `if root.terminate != ""`)。
+        p.terminate = if status == "external" && pid_of(value).is_some() {
+            band_id(crate::host_view::SLOT_TERMINATE)
+        } else {
+            "".into()
+        };
         let toolbar: Vec<ui_lib::ActionItem> = rows
             .iter()
             .filter(|(_, slot)| slot == SLOT_TOOLBAR)
@@ -1576,18 +1959,7 @@ fn status_tone(status: &str) -> i32 {
     }
 }
 
-/// uptime 文案。**hanxi 未实现,百工新增**(§2.1 uptime_secs 为百工新增字段,
-/// 无既有词形可抄):分钟/小时粗粒度。数据源见 `host_view::uptime_secs`
-/// (Guard 自记时刻或 GetProcessTimes);拿不到即空串,T-A 按"空不渲染"隐藏本行。
-fn human_uptime(secs: u64) -> String {
-    if secs < 60 {
-        format!("{secs} 秒")
-    } else if secs < 3600 {
-        format!("{} 分", secs / 60)
-    } else {
-        format!("{} 小时 {} 分", secs / 3600, (secs % 3600) / 60)
-    }
-}
+// (uptime 文案已搬至 `host_view::human_uptime`:强杀确认框要用同一份词形,一处一份。)
 
 /// 版本行 state 2/3 上色 + 当前页回绑(幂等;数据模型是同一个 Rc,行内改即所见)。
 /// 下载中:state=2,进度封顶 99%(照 hanxi `managedProgress.ts:24-29` 锁定规则);

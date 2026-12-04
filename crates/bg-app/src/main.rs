@@ -37,6 +37,7 @@ fn main() -> Result<()> {
         state_root: boot.root.state(),
         guards: Arc::new(std::sync::Mutex::new(Default::default())),
         hosted_inflight: std::sync::Mutex::new(Default::default()),
+        kill_tokens: std::sync::Mutex::new(Default::default()),
         radar_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     bootstrap::spawn_dispatch(&core, cmd_rx);

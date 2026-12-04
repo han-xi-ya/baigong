@@ -97,6 +97,10 @@ global MBand {
     // core = 四颗定长钮实测 ≈308;act = 单颗动作钮均值(4 字标签 + 内衬 + 间距)≈96。
     out property <length> tb-core: 300px;
     out property <length> tb-act: 96px;
+    // 「结束外部实例」那颗钮的定长:六字 × font_md 13 = 78 + 图标 16 + 图标缝 gap_xs 4
+    // + 左右内衬 2×btn_pad_x 12 + 与邻钮的 gap_sm 8 ≈ 130(口径同上面 tb-core/tb-act:
+    // 逐项累加,不是拍的)。缺席时这一项**不参与**门槛,否则窄窗会为不存在的钮提前拆行。
+    out property <length> tb-kill: 130px;
 }
 
 // 组间分隔线(1px,Theme.border;外层铺满行高、内层定长居中 —— Rectangle
@@ -221,6 +225,10 @@ export component HostedConsole inherits Rectangle {
     in property <string> progress_desc: "";
     in property <string> operation_message: "";
     in property <bool> operation_failed: false;
+    // 回执条色档:-1 = 沿用旧映射(失败红 / 成功绿),0..3 = 装配根指定。
+    // 强杀回执需要第三档:「它本来就已经退了」(AlreadyGone)既不是成功也不是失败,
+    // 只有布尔位就会被压成绿色"办成了"——那是谎报(任务书 §2 返回口径)。
+    in property <int> operation_tone: -1;
     in property <[LogLine]> log_lines;
 
     // ── §2.2 追加输入(hosted-view 转发接线前,能力位默认取「不劣于现状」档,见各行注) ──
@@ -251,6 +259,11 @@ export component HostedConsole inherits Rectangle {
     /// 版本行内要出的动作钮(spec `ToolAction.scope == Version`,由 pump 分流到此)。
     /// 与 `actions` 同一份判据,UI 侧零 id 名单(档案 #27:判据引用用符号名)。
     in property <[ActionItem]> row-actions;
+    // ── 「结束外部实例」能力位(= 该槽位那条动作的 id;空串 = 这颗钮整件不实例化)──
+    // 值由泵写:判据 = 下发的 `actions[].slot` 命中 `host_view::SLOT_TERMINATE`
+    // **且**总览报 `external` 且拿到了 pid(运行时条件,见 pump::apply_overview)。
+    // 界面里因此没有任何动作 id 名单,也没有 status/pid 的二次推断(档案 #2/#27)。
+    in property <string> terminate: "";
 
     // ── 存储可观测性(TASKS-STORAGE §2 B;名字逐字照 hosted_overview 下发键,
     //    Rust 泵直写 HostedState,这里只转发。在场判据 = size_text != ""
@@ -280,12 +293,19 @@ export component HostedConsole inherits Rectangle {
     // 分通道重试:channel = "local"(本地账本)| "remote"(远端),互不拖累(§2.1)
     callback retry(channel: string);
     callback run-action(id: string, version: string);
+    // 「结束外部实例」:只发意图,不发 pid —— 目标由装配根现算(判据见 pump 的 terminate 分支)。
+    // 名字带 -external 而不是 `terminate`:同名的输入位(`terminate` = 那颗钮的能力位)
+    // 已经占了这个名字,Slint 不允许回调与属性同名(实测报错后定的名)。
+    callback terminate-external();
 
     // 色档解析:tone 有效值 0..4,越界按中性;-1 回落旧映射(running 绿/external 蓝/absent 灰/其余琥珀)
     property <int> eff_tone: root.status_tone >= 0 && root.status_tone <= 4 ? root.status_tone
         : root.status_tone == -1 ? (root.status == "running" ? 1
             : root.status == "external" ? 2
             : root.status == "absent" ? 0 : 4) : 0;
+    // 回执条色档:同一形制的回落链(-1 = 按旧的失败/成功两档算,不改变既有页面观感)
+    property <int> eff-msg-tone: root.operation_tone >= 0 && root.operation_tone <= 3
+        ? root.operation_tone : (root.operation_failed ? 1 : 3);
     property <color> chip_fg: root.eff_tone == 1 ? Theme.ok
         : root.eff_tone == 2 ? Theme.info
         : root.eff_tone == 3 ? Theme.danger
@@ -377,8 +397,11 @@ export component HostedConsole inherits Rectangle {
         return n >= 0 ? " · " + Math.round(n) + " 个文件" : "";
     }
 
-    // 工具条合并判据:核心四钮 + 每颗动作钮均值 ×数量 排得下才并行(见 MBand.tb-*)
-    property <bool> tb-inline: root.bandw >= MBand.tb-core + root.actions.length * MBand.tb-act;
+    // 工具条合并判据:核心四钮 +「结束外部实例」(能力位在场才算)+ 每颗动作钮均值
+    // ×数量 排得下才并行(见 MBand.tb-*)
+    property <bool> tb-inline: root.bandw >= MBand.tb-core
+        + (root.terminate != "" ? MBand.tb-kill : 0px)
+        + root.actions.length * MBand.tb-act;
     // 文件数段登场判据:整行(含已排场的更高优先级组、两枚「未统计完」胶囊)
     // 都装得下「全文相」才出现。上一版只算安装组自己(418),860 档数据组同排后
     // 行超预算,文件数被裁成「· 3」残字挂在行中(2026-12-04 放大出图判据)——
@@ -476,6 +499,18 @@ export component HostedConsole inherits Rectangle {
                     tone: BtnTone.secondary;
                     enabled-state: root.status == "running" && !root.busy;
                     clicked => { root.stop(); }
+                }
+                // ── 「结束外部实例」:出场判据只有一条 = 能力位在场(空串 = 不实例化)──
+                // 这颗钮不进 SpecActions 那个通用列表:它还要「总览报 external 且拿到 pid」
+                // 这个运行时条件,而那个条件由泵算完才写进 `terminate` 位
+                // (判据单源 pump::apply_overview + host_view::SLOT_TERMINATE)。
+                // 点了**不直接杀**:先发 probe,身份框出来核对(任务书 §2 红线)。
+                if root.terminate != "": BaigongButton {
+                    text: "结束外部实例";
+                    glyph: BtnGlyph.stop;
+                    tone: BtnTone.danger;
+                    enabled-state: !root.busy;
+                    clicked => { root.terminate-external(); }
                 }
                 if root.tb-inline: Rectangle { horizontal-stretch: 1; }
                 if root.tb-inline: SpecActions {
@@ -774,8 +809,8 @@ export component HostedConsole inherits Rectangle {
         }
         // 操作回执:成功/失败两态各有色有图标;空串整条缺席
         if root.operation_message != "": NoteBar {
-            tone: root.operation_failed ? 1 : 3;
-            glyph: root.operation_failed ? BtnGlyph.alert : BtnGlyph.check;
+            tone: root.eff-msg-tone;
+            glyph: root.eff-msg-tone == 3 ? BtnGlyph.check : BtnGlyph.alert;
             text: root.operation_message;
         }
 

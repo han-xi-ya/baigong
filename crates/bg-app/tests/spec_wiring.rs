@@ -130,6 +130,7 @@ fn test_core(router: Arc<Router>) -> Arc<Core> {
             .join(format!("bgwiring_state_{}", std::process::id())),
         guards: Arc::new(Mutex::new(Default::default())),
         hosted_inflight: Mutex::new(Default::default()),
+        kill_tokens: Mutex::new(Default::default()),
         radar_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     })
 }

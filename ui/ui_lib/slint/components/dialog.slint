@@ -1,7 +1,60 @@
 // ConfirmDialog / PromptDialog(useConfirm/usePrompt 对应物)。
 // 根为布局组件:外部可读 implicit-height 定弹层高。
-import { Button, LineEdit } from "std-widgets.slint";
+//
+// 2026-12-04 起本件同时承载「结束外部实例」的**身份确认框**
+// (`docs/refactor/TASKS-TERMINATE.md` §2):判据 = `target-pid != ""` —— 有身份就是
+// 身份框,没有就与旧版逐字相同(卸载二段确认不受影响)。
+// 为什么扩这一件而不是另起一套:模态壳(遮罩 + 焦点格 + Esc + 命令闸)在 main.slint
+// 只有一份,再开一个弹层组件 = 两套键盘/遮罩/色板各自维持(任务书明令「不要新建第二套模态框」)。
+// 红线照任务书执行:**默认焦点落在「取消」上**(`forward-focus: cancel_button`),
+// 没有超时自动确认,「立即强杀」是**第二颗显式钮**而不是默认档。
+// 钮改用 BaigongButton(原来两枚是 std Button):本件的三个动作里出现了 danger 档,
+// 而危险色的唯一来源是 components/button.slint 的色表(feedback.slint 同裁决);
+// 焦点环与 Enter/Space 也由控件本体负责,确认框正是最需要键盘的弹层。
+import { Button, CheckBox, LineEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
+import { BaigongButton, BtnTone } from "button.slint";
+import { KillProcRow } from "../state.slint";
+
+// 身份框的度量(全部由 Theme 阶梯合成,不写裸数)。
+// `export` 的理由与 Glyphs 同:未导出的 global 外部取不到,而 main.slint 的弹层宽
+// 必须与这里同档,否则宽窄两处各写一份数(实测报 "No exported type called ...")。
+export global KillMetrics {
+    // 身份块内衬:与 feedback.slint 详情块同档(那里 StateMetrics.detail-pad = gap_sm)
+    out property <length> pad: Theme.gap_sm;
+    // 弹层宽:与搜索面板同档(main.slint 的 palette-w = gap_xl ×19 = 456,窄窗再收进窗宽)
+    out property <length> wide: Theme.gap_xl * 19;
+    // 标签与值之间的一丝呼吸:比 gap_xs 还小,Slint 阶梯下没有更小的档,取 1px 缝
+    out property <length> seam: 1px;
+}
+
+// 一栏身份:淡标签在上、值在下。不做「左标签右值」两列排 —— 完整路径必须整行宽换行,
+// 两列里它只能被省略,而路径正是这个框要机主核对的身份本体。
+component KillField inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> mono: false;
+    in property <color> value-color: Theme.text_1;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    min-width: 0px;
+    height: kv.preferred-height;
+    kv := VerticalLayout {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        spacing: KillMetrics.seam;
+        Text { text: root.label; color: Theme.text_3; font-size: Theme.font_xs; }
+        Text {
+            text: root.value;
+            color: root.value-color;
+            font-size: root.mono ? Theme.font_xs : Theme.font_sm;
+            font-family: root.mono ? Theme.mono_font : Theme.ui_font;
+            wrap: word-wrap;
+            min-width: 0px;
+        }
+    }
+}
 
 export component ConfirmDialog inherits Rectangle {
     in property <string> title;
@@ -10,10 +63,31 @@ export component ConfirmDialog inherits Rectangle {
     callback confirmed();
     callback cancelled();
 
+    // ── 身份确认档(键与 `TargetInfo` 字段对齐;装配单源 host_view::terminate_probe)──
+    in property <string> target-pid: "";
+    in property <string> target-name: "";
+    in property <string> target-path: "";
+    in property <string> target-started: "";
+    in property <string> target-running: "";
+    in property <string> target-parent: "";
+    in property <int> sibling-count: 0;
+    in property <string> sibling-pids: "";
+    in property <[KillProcRow]> descendants: [];
+    in property <int> top-windows: 0;
+    in property <string> presence-text: "";
+    in property <string> identity-notes: "";
+    in property <string> grace-text: "";
+    in property <string> module-name: "";
+    in-out property <bool> remember: false;
+    callback confirmed-force();
+    // 在场判据:有 pid 就是身份框(不另开一份布尔位 = 少一处能各说各话的地方)
+    property <bool> identity: root.target-pid != "";
+
     background: Theme.surface_1;
     border-radius: Theme.radius;
+    // 身份框是破坏性确认:边框走危险色(与 feedback.slint 的 danger_soft 同档,零发光)
     border-width: 1px;
-    border-color: Theme.border;
+    border-color: root.identity ? Theme.danger.with-alpha(0.45) : Theme.border;
 
     preferred-height: hl.preferred-height;
     forward-focus: cancel_button;
@@ -24,17 +98,122 @@ export component ConfirmDialog inherits Rectangle {
         height: parent.height;
         spacing: Theme.gap_md;
         padding: Theme.gap_md;
-        VerticalLayout {
+        vl := VerticalLayout {
             spacing: Theme.gap_xs;
             Text { text: root.title; min-width: 0px; color: Theme.text_1; font-size: Theme.font_lg; font-weight: 700; wrap: word-wrap; }
             Text { text: root.body; min-width: 0px; color: Theme.text_2; font-size: Theme.font_md; wrap: word-wrap; }
+            // ── 身份块:进程名 / PID / 完整路径 / 启动时间 四件套 + 父进程 + 同名实例 + 子孙 ──
+            if root.identity: panel := Rectangle {
+                vertical-stretch: 0;
+                min-width: 0px;
+                height: idl.preferred-height + KillMetrics.pad * 2;
+                border-radius: Theme.radius;
+                background: Theme.soft;
+                border-width: 1px;
+                border-color: Theme.border;
+                idl := VerticalLayout {
+                    x: KillMetrics.pad; y: KillMetrics.pad;
+                    width: parent.width - KillMetrics.pad * 2;
+                    height: parent.height - KillMetrics.pad * 2;
+                    spacing: Theme.gap_xs;
+                    KillField { label: "进程名"; value: root.target-name; }
+                    KillField { label: "PID"; value: root.target-pid; mono: true; }
+                    KillField {
+                        label: "完整路径";
+                        // 读不到路径 = 引擎判不可杀,这里如实显「读不到」而不是留白
+                        value: root.target-path != "" ? root.target-path : "读不到";
+                        mono: true;
+                        value-color: root.target-path != "" ? Theme.text_1 : Theme.danger;
+                    }
+                    KillField {
+                        label: "启动时间";
+                        // 绝对时刻(UTC,后端标注)+ 已跑多久:同名多实例只有钟面分得开
+                        value: root.target-started
+                            + (root.target-running != "" ? " · 已运行 " + root.target-running : "");
+                    }
+                    if root.target-parent != "": KillField { label: "父进程 PID"; value: root.target-parent; mono: true; }
+                    if root.sibling-count > 0: Text {
+                        // 「场上不止一个」必须说,并点清百工只动被选中的那一个(档案 #148)
+                        text: "另有 " + root.sibling-count + " 个同名实例在场"
+                            + (root.sibling-pids != "" ? "：" + root.sibling-pids : "")
+                            + "。百工只结束上面这一个。";
+                        color: Theme.warn;
+                        font-size: Theme.font_sm;
+                        wrap: word-wrap;
+                        min-width: 0px;
+                    }
+                    if root.descendants.length > 0: VerticalLayout {
+                        spacing: KillMetrics.seam;
+                        Text { text: "它启动的子进程（不会被结束，只列出来）："; color: Theme.text_3; font-size: Theme.font_xs; wrap: word-wrap; min-width: 0px; }
+                        for d in root.descendants: Text {
+                            text: (d.depth >= 2 ? "   └ " : "└ ") + d.name + " · pid " + d.pid;
+                            color: Theme.text_2;
+                            font-size: Theme.font_xs;
+                            font-family: Theme.mono_font;
+                            wrap: word-wrap;
+                            min-width: 0px;
+                        }
+                    }
+                    if root.presence-text != "": Text {
+                        // 窗数 = 优雅通道有没有处可投(0 窗投了也必然落回强杀,这句话必须先说)
+                        text: "在场状态：" + root.presence-text
+                            + (root.top-windows == 0
+                                ? "；它没有自己的窗口，优雅退出多半没处可投"
+                                : "；自有顶层窗口 " + root.top-windows + " 个");
+                        color: Theme.text_2;
+                        font-size: Theme.font_xs;
+                        wrap: word-wrap;
+                        min-width: 0px;
+                    }
+                    if root.identity-notes != "": Text {
+                        text: "身份取样疑点：" + root.identity-notes;
+                        color: Theme.text_3;
+                        font-size: Theme.font_xs;
+                        font-family: Theme.mono_font;
+                        wrap: word-wrap;
+                        min-width: 0px;
+                    }
+                }
+            }
+            // 两颗钮各自是什么后果,必须先读得懂再点(宽限时长是后端下发的数值,UI 不写死)
+            if root.identity: Text {
+                text: "优雅退出：先投关窗信号，等" + root.grace-text + "，不退才强杀。"
+                    + "立即强杀：跳过宽限直接终止，它没机会保存未存盘的东西。";
+                color: Theme.text_2;
+                font-size: Theme.font_xs;
+                wrap: word-wrap;
+                min-width: 0px;
+            }
             HorizontalLayout {
                 alignment: end;
-                cancel_button := Button { text: "\u{53d6}\u{6d80}"; clicked => { root.cancelled(); } } // 取消
-                Button {
-                    text: root.danger ? "\u{5220}\u{9664}" : "\u{786e}\u{5b9a}"; // 删除/确定
+                spacing: Theme.gap_sm;
+                cancel_button := BaigongButton {
+                    text: "取消";
+                    tone: BtnTone.secondary;
+                    clicked => { root.cancelled(); }
+                }
+                if !root.identity: BaigongButton {
+                    text: root.danger ? "删除" : "确定";
+                    tone: root.danger ? BtnTone.danger : BtnTone.primary;
                     clicked => { root.confirmed(); }
                 }
+                if root.identity: BaigongButton {
+                    // 默认档:先礼后兵(任务书 §1-5)。它是推荐路径,但不是焦点所在。
+                    text: "优雅退出，不行再强杀";
+                    tone: BtnTone.primary;
+                    clicked => { root.confirmed(); }
+                }
+                if root.identity: BaigongButton {
+                    // 第二颗显式选择:跳过宽限(回执与审计都会写明跳过了)
+                    text: "立即强杀";
+                    tone: BtnTone.danger;
+                    clicked => { root.confirmed-force(); }
+                }
+            }
+            // 「以后这个模块不再问」:按 module id 持久化,不是全局开关(§2 表格第二行)
+            if root.identity: remember_box := CheckBox {
+                text: "以后" + root.module-name + "不再问";
+                checked <=> root.remember;
             }
         }
     }

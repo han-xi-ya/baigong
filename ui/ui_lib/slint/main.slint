@@ -10,7 +10,7 @@ import { ModuleCard } from "components/module-card.slint";
 import { VersionRow } from "components/hosted-console.slint";
 import { LogLine } from "components/logstream.slint";
 import { SearchHit, SearchPalette } from "components/search-palette.slint";
-import { ConfirmDialog } from "components/dialog.slint";
+import { ConfirmDialog, KillMetrics } from "components/dialog.slint";
 import { HomeView } from "views/home-view.slint";
 import { HostedView } from "views/hosted-view.slint";
 import { SettingsView } from "views/settings-view.slint";
@@ -68,14 +68,24 @@ export component AppWindow inherits Window {
     // ── 全局弹层(跨页) ──
     in-out property <string> query: "";
     in-out property <bool> palette_open: false;
-    in-out property <bool> confirm_open: false;
+    // 模态确认的**种类单源**:0 = 无弹层,1 = 卸载二段确认,2 = 结束外部实例的身份确认。
+    // 为什么不是一个布尔 + 一份 id 名单:两颗闸各说各话就可能出现「遮罩在但内容是旧的」
+    // (档案 #2)。现在 `confirm_kind != 0` 就是当年那个 `confirm_open`,而"是哪一种"
+    // 与"有没有模态"来自同一个数,泵一处写、界面多处读。
+    // 身份确认的**内容**不走根属性,而走 `HostedState.kill-*`(页面私有状态归 global,U1)。
+    in-out property <int> confirm_kind: 0;
     in property <string> confirm_title: "";
     in property <string> confirm_body: "";
     // 浮层宽度:顶档间距 ×19 = 456,且窄窗时收进窗宽(旧版硬写 460px 是魔法数)
     property <length> palette-w: Math.min(Theme.gap_xl * 19, root.width - Theme.gap_xl);
+    // 确认弹层宽:身份框要放下完整路径,取 KillMetrics.wide(同 ×19 档,单源在 dialog.slint);
+    // 卸载那种两句话的窄框仍是原来的 380px。
+    property <length> confirm-w: Math.min(
+        root.confirm_kind == 2 ? KillMetrics.wide : 380px,
+        root.width - 2 * Theme.gap_lg);
 
-    changed confirm_open => {
-        if (root.confirm_open) {
+    changed confirm_kind => {
+        if (root.confirm_kind != 0) {
             root.palette_open = false;
             modalkeys.focus();
         } else {
@@ -117,9 +127,10 @@ export component AppWindow inherits Window {
         width: Math.max(0px, root.width - Theme.rail_w - 1px);
         height: root.height;
         key-pressed(event) => {
-            if (root.confirm_open) {
+            if (root.confirm_kind != 0) {
                 if (event.text == "\u{1b}") {
-                    root.command("confirm-cancel", "", "", "");
+                    // Esc 只关当前那一种弹层(强杀那一种的取消键名不同)
+                    root.command(root.confirm_kind == 2 ? "kill-cancel" : "confirm-cancel", "", "", "");
                 }
                 return EventResult.accept;
             }
@@ -169,6 +180,11 @@ export component AppWindow inherits Window {
             run-action(id, version) => {
                 root.command("action", root.current_module, id, version);
             }
+            // 强杀入口:arg 送的是**那颗动作的 id**(能力位,空串时这颗钮根本不在场),
+            // 不送 pid —— 目标由装配根现算(pump 的 "terminate" 分支)
+            terminate-external() => {
+                root.command("terminate", root.current_module, HostedState.terminate, "");
+            }
         }
         settings := SettingsView {
             visible: root.page == Page.settings;
@@ -178,6 +194,7 @@ export component AppWindow inherits Window {
             back() => { root.command("close-settings", "", "", ""); }
             theme(mode) => { root.command("theme", "", mode, ""); }
             open-data-dir() => { root.command("open-data-dir", "", "", ""); }
+            reset-terminate() => { root.command("terminate-reset", "", "", ""); }
         }
     }
 
@@ -187,7 +204,7 @@ export component AppWindow inherits Window {
         height: Math.min(palette.preferred-height, root.height - Theme.gap_lg * 4);
         x: (root.width - root.palette-w) / 2;
         y: Theme.gap_lg * 5;
-        visible: root.palette_open && !root.confirm_open;
+        visible: root.palette_open && root.confirm_kind == 0;
         palette := SearchPalette {
             width: root.palette-w;
             open: root.palette_open;
@@ -201,11 +218,11 @@ export component AppWindow inherits Window {
         x: 0; y: 0;
         width: root.width;
         height: root.height;
-        visible: root.confirm_open;
+        visible: root.confirm_kind != 0;
         forward-focus: cdlg;
         key-pressed(event) => {
             if (event.text == "\u{1b}") {
-                root.command("confirm-cancel", "", "", "");
+                root.command(root.confirm_kind == 2 ? "kill-cancel" : "confirm-cancel", "", "", "");
                 return EventResult.accept;
             }
             return EventResult.reject;
@@ -218,15 +235,37 @@ export component AppWindow inherits Window {
             TouchArea {}
         }
         cdlg := ConfirmDialog {
-            width: Math.min(380px, parent.width - 2 * Theme.gap_lg);
+            width: root.confirm-w;
             height: self.preferred-height;
             x: (parent.width - self.width) / 2;
             y: Math.max(Theme.gap_lg, (parent.height - self.height) / 2);
             title: root.confirm_title;
             body: root.confirm_body;
             danger: true;
-            confirmed() => { root.command("confirm-ok", "", "", ""); }
-            cancelled() => { root.command("confirm-cancel", "", "", ""); }
+            // ── 身份确认档(kind == 2):内容全部来自 HostedState.kill-*,值是后端
+            //    probe 回执原样搬运(装配见 host_view::terminate_probe),UI 不加工 ──
+            target-pid: HostedState.kill-pid;
+            target-name: HostedState.kill-name;
+            target-path: HostedState.kill-image-path;
+            target-started: HostedState.kill-started-at;
+            target-running: HostedState.kill-running-for;
+            target-parent: HostedState.kill-parent-pid;
+            sibling-count: HostedState.kill-siblings;
+            sibling-pids: HostedState.kill-sibling-pids;
+            descendants: HostedState.kill-descendants;
+            top-windows: HostedState.kill-top-windows;
+            presence-text: HostedState.kill-presence-text;
+            identity-notes: HostedState.kill-identity-notes;
+            grace-text: HostedState.kill-grace-text;
+            module-name: root.current_module_name;
+            remember <=> HostedState.kill-remember;
+            confirmed() => {
+                root.command(root.confirm_kind == 2 ? "kill-graceful" : "confirm-ok", "", "", "");
+            }
+            confirmed-force() => { root.command("kill-immediate", "", "", ""); }
+            cancelled() => {
+                root.command(root.confirm_kind == 2 ? "kill-cancel" : "confirm-cancel", "", "", "");
+            }
         }
     }
 }

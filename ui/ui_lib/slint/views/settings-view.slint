@@ -66,6 +66,8 @@ export component SettingsView inherits Rectangle {
     callback back();
     callback theme(mode: string);
     callback open-data-dir();
+    // 「恢复询问」:清掉「以后这个模块不再问」名单(存储见 state/app.json 的 terminate_no_ask)
+    callback reset-terminate();
 
     // Rectangle 根的直接子布局不自动铺满(坑 #2):显式绑 parent
     sv := VerticalLayout {
@@ -141,6 +143,34 @@ export component SettingsView inherits Rectangle {
                 // state.slint 只有 message/busy/theme 三样,拿不到目录本身,
                 // 所以这里宁可空着:只给「打开」,不把路径编出来。
                 Rectangle { horizontal-stretch: 1; }
+            }
+        }
+
+        // ── 外部实例强杀(TASKS-TERMINATE §2:「不再问」要能回到默认)──
+        // 这一组**只在名单非空时出场**:一个都没记过 = 没有可恢复的东西,不留空框
+        // (缺席一律 `if` 条件实例化,档案 #25)。
+        if SettingsState.terminate-no-ask != "": SettingGroup {
+            heading: "外部实例强杀";
+            note: "下面这些模块已经勾过「以后不再问」，点「结束外部实例」会直接动手（回执仍会说清结束了哪个 pid、有没有走强杀）。";
+            row3 := HorizontalLayout {
+                vertical-stretch: 0;
+                spacing: Theme.gap_sm;
+                Text {
+                    text: SettingsState.terminate-no-ask;
+                    color: Theme.text_2;
+                    font-size: Theme.font_sm;
+                    vertical-alignment: center;
+                    min-width: 0px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+                BaigongButton {
+                    // 钮面说清后果:恢复的是「每次都要问」,不是删掉什么东西
+                    text: "恢复询问";
+                    tone: BtnTone.secondary;
+                    enabled-state: !SettingsState.busy;
+                    clicked => { root.reset-terminate(); }
+                }
             }
         }
 

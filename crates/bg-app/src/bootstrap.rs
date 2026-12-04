@@ -98,7 +98,12 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) {
         Command::CheckAllUpdates => Reply::ok(&crate::radar::check_all(core).await),
         // 主题:先落盘再回执解析结果;UI 侧已乐观应用,落盘失败只如实报错不回滚(hanxi 同口径)
         Command::SetTheme { mode } => {
-            let settings = crate::settings::AppSettings { theme: mode };
+            // 读最新档再改一位:`terminate_no_ask` 那份名单不能被一次改主题抹掉
+            // (写盘的合并口收在 `settings::set_terminate_no_ask`,这里同理)
+            let settings = crate::settings::AppSettings {
+                theme: mode,
+                ..crate::settings::load(&core.state_root)
+            };
             match crate::settings::save(&core.state_root, &settings) {
                 Ok(()) => Reply::ok(&serde_json::json!({
                     "theme": theme_key(mode),
@@ -239,8 +244,15 @@ async fn dispatch_hosted(
 /// 分叉写两次一定漂移(新增会改事实的动作而不列这里 = 界面停在旧值)。
 /// TODO(与 `ToolAction::scope` 同一条债):这根轴(会不会改磁盘事实)也该进 spec 声明面,
 /// 现在留着是因为模块面还没铺开;新增动作时**必须同时**在这里登记。
-pub const MUTATING_ACTIONS: &[&str] =
-    &["create_shortcut", "set_active", "uninstall", "import_local"];
+pub const MUTATING_ACTIONS: &[&str] = &[
+    "create_shortcut",
+    "set_active",
+    "uninstall",
+    "import_local",
+    // 强杀改的是「场上有没有这个实例」这条事实:回执落屏后必须重拉总览,
+    // 否则界面继续挂着刚被结束掉的那个 pid(任务书 §4-4 的验收点就是它)
+    crate::host_view::TERMINATE_ACTION,
+];
 
 /// 该动作是否**必须指名版本** —— 判据单源 = `ToolAction::scope`(spec 声明面),
 /// 不是 id 名单:动作没在 spec 动作表里声明过就按默认档 [`ActionScope::Module`] 处理
@@ -331,11 +343,22 @@ async fn hosted_action(
                 "open_dir" | "create_shortcut" | "set_active" | "uninstall" => {
                     Some(Reply::err(format!("落位目录不可判读：{e}")))
                 }
+                // 强杀:目录判读不出来就无从知道"外部实例跑在哪",一律拒手不猜
+                m if m == crate::host_view::TERMINATE_ACTION => {
+                    Some(Reply::ok(&serde_json::json!({
+                        "ok": false, "stage": "probe", "tone": 1,
+                        "message": format!("落位目录不可判读，无法确认要结束的是哪个外部实例：{e}"),
+                    })))
+                }
                 _ => None,
-            }
+            };
         }
     };
     match method {
+        // 「结束外部实例」(任务书 §1-2):两步协议 + 身份令牌都在 `terminate_flow`
+        m if m == crate::host_view::TERMINATE_ACTION => {
+            Some(terminate_flow(core, spec, exe_dir, args).await)
+        }
         "open_dir" => Some(reveal_dir(
             "安装目录",
             exe_dir.clone(),
@@ -503,6 +526,197 @@ fn reveal_dir(what: &str, dir: Option<std::path::PathBuf>, missing: &str) -> Rep
     }
 }
 
+/// 「这个模块的实例现在算什么」:`(status 档, pid)`。
+///
+/// 判据顺序(总览与强杀**共用**,不许两处各抄一遍):
+/// 1. 先看共享 Guard 表 —— 百工自起的实例必须报 `running`(临时新造 Guard 会把自有
+///    进程误判 external,那是 §23 那条"不代关机主自己开的程序"的反面);
+/// 2. 表里没有才现造探测器探外部实例(避开 Guard 的 TTL 缓存,与 `hosted_uninstall`
+///    的前置探测同一形制);
+/// 3. `Lifecycle::Unknown` 与探活失败都折进 §2.1 的 `unconfirmed` —— **"无法确认"不是
+///    "没在跑"**,误报 absent 会诱导用户在进程活着时卸载(§3-T-B)。
+///
+/// 没有落位目录(`exe_dir = None`)= 未安装 → `("absent", None)`:这是事实,不是探活失败。
+async fn instance_probe(
+    core: &Arc<Core>,
+    spec: &'static bg_artifact::spec::Spec,
+    exe_dir: Option<std::path::PathBuf>,
+) -> (String, Option<u32>) {
+    let Some(dir) = exe_dir else {
+        return ("absent".to_string(), None);
+    };
+    let existing = core
+        .guards
+        .lock()
+        .unwrap()
+        .get(spec.id)
+        .and_then(|g| g.pid())
+        .filter(|p| bg_win32::process::is_alive(*p));
+    if let Some(p) = existing {
+        return ("running".to_string(), Some(p));
+    }
+    let mut g = bg_process::Guard::new(spec.id.into(), dir, spec.process.clone());
+    match g.probe().await {
+        Ok(st) => (
+            match st.lifecycle {
+                bg_process::Lifecycle::Unknown => "unconfirmed".to_string(),
+                other => format!("{other:?}").to_lowercase(),
+            },
+            st.pid,
+        ),
+        Err(e) => {
+            tracing::warn!(%e, "实例探活失败:按 unconfirmed 下发");
+            ("unconfirmed".to_string(), None)
+        }
+    }
+}
+
+/// 「**结束外部实例**」的两步协议(任务书 §1-2:没探测过就没法调用)。
+///
+/// 引擎的 `terminate_external` 收的是 `probe()` 出来的 `TargetInfo`,而它**没有
+/// `Deserialize`** —— 身份令牌天生不能过 serde 边界。所以两步都在装配根做,令牌
+/// 暂存在 `Core::kill_tokens`(见 lib.rs 那段注释):
+/// - `{"stage":"probe"}`:只读探测 → 确认框载荷 + 令牌入库(覆盖旧的);
+/// - `{"stage":"confirm","mode":"graceful"|"immediate","remember":bool}`:
+///   **取走**令牌(一次性)→ 交引擎执行 → 完整回执。没有令牌就拒手,不猜 pid。
+///
+/// 目标 pid **只从 [`instance_probe`] 现算**,绝不采纳 UI 传上来的 pid:界面可以陈旧,
+/// 也可以被别的调用方伪造,而"机主点名要结束的是这个模块的外部实例"才是这件事的
+/// 宾语。状态不是 `external`(百工自有实例 / 没在跑 / 判不了)就一句话说明并收手 ——
+/// 自有实例的出口是「停止」,那是另一条通道(`Guard::stop`,§23 立场原样保留)。
+async fn terminate_flow(
+    core: &Arc<Core>,
+    spec: &'static bg_artifact::spec::Spec,
+    exe_dir: Option<std::path::PathBuf>,
+    args: &serde_json::Value,
+) -> Reply {
+    use bg_win32::terminate::TerminateMode;
+    let stage = args.get("stage").and_then(|v| v.as_str()).unwrap_or("");
+    // 机主取消:身份票作废。留着 = 下一次可以跳过确认框直接动手(任务书 §2 的红线)
+    if stage == "cancel" {
+        core.kill_tokens.lock().unwrap().remove(spec.id);
+        return Reply::ok(&serde_json::json!({ "ok": true, "stage": "cancel" }));
+    }
+    let (status, pid) = instance_probe(core, spec, exe_dir).await;
+    if stage == "probe" {
+        return match pid.filter(|_| status == "external") {
+            Some(pid) => match bg_process::terminate::probe(pid) {
+                Ok(info) => {
+                    // 令牌入库:确认那一步要用它(同一模块重复探测 = 覆盖,不留旧身份)
+                    core.kill_tokens
+                        .lock()
+                        .unwrap()
+                        .insert(spec.id.to_string(), info.clone());
+                    let mut v = crate::host_view::terminate_probe(&info);
+                    v["ok"] = serde_json::json!(true);
+                    Reply(v)
+                }
+                // Err = 根本没探测到身份(不弹框、也不可能有令牌),话术按五档各说
+                Err(e) => Reply::ok(&serde_json::json!({
+                    "ok": false,
+                    "stage": "probe",
+                    "tone": 1,
+                    "message": crate::host_view::terminate_error_text(&e),
+                })),
+            },
+            // 外部实例不在场:没什么可结束的(按钮本不该在场,这里是执行侧的第二道闸)
+            None => Reply::ok(&serde_json::json!({
+                "ok": false,
+                "stage": "probe",
+                "tone": 0,
+                "message": format!(
+                    "现在没有可结束的 {} 外部实例(状态:{})。百工什么都没做 —— 按「刷新」把状态读新。",
+                    spec.name_cn, status
+                ),
+            })),
+        };
+    }
+    if stage != "confirm" {
+        return Reply::ok(&serde_json::json!({
+            "ok": false, "stage": "terminate", "tone": 1,
+            "message": format!("结束外部实例只认 probe / confirm 两个阶段,收到的是「{stage}」——已中止,什么都没动。"),
+        }));
+    }
+    // 宽限档由界面那颗钮决定:**Immediate 必须是显式选择**,默认档先礼后兵(§2 红线)
+    let mode = match args.get("mode").and_then(|v| v.as_str()) {
+        Some("immediate") => TerminateMode::Immediate,
+        other => {
+            if other != Some("graceful") {
+                tracing::warn!(?other, "terminate confirm 档收到未知 mode:回落先礼后兵");
+            }
+            TerminateMode::GracefulThenForce {
+                grace_ms: bg_win32::terminate::DEFAULT_GRACE_MS,
+            }
+        }
+    };
+    let Some(token) = core.kill_tokens.lock().unwrap().remove(spec.id) else {
+        return Reply::ok(&serde_json::json!({
+            "ok": false, "stage": "terminate", "tone": 1,
+            "message": "没有先探测身份就没有动手的资格（确认流程已失效或从未开始）。按「刷新」重新扫描后再试。",
+        }));
+    };
+    // 引擎这一步会真等宽限(最多 DEFAULT_GRACE_MS)再决定是否 TerminateProcess:
+    // **绝不能在 dispatch 线程上干等**,照 observe_sizes 的 spawn_blocking 形制交出去。
+    let actor = crate::host_view::TERMINATE_ACTOR;
+    let outcome = tokio::task::spawn_blocking(move || {
+        let report = bg_process::terminate::terminate_external(&token, mode, actor);
+        // 令牌要随回执一起回来(话术里的路径/进程名只有它有)
+        (token, report)
+    })
+    .await;
+    let (info, result) = match outcome {
+        Ok(pair) => pair,
+        Err(e) => {
+            tracing::warn!(%e, "强杀任务未落地");
+            return Reply::ok(&serde_json::json!({
+                "ok": false, "stage": "terminate", "tone": 1,
+                "message": format!("结束动作没落地（执行线程被打断：{e}）。这台机器上百工没有完成它，请按「刷新」看现在的事实。"),
+            }));
+        }
+    };
+    let (mut text, mut tone) = match result {
+        Ok(report) => {
+            let forced = report.stage.forced();
+            let (t, tone) = crate::host_view::terminate_receipt(&info, &report);
+            // 是否走了强杀分支必须说得出口(§2 第三行);mode 一并在内(跳过宽限要留痕)
+            (
+                format!(
+                    "{t}\n策略：{}{}。",
+                    report.mode.label(),
+                    if forced {
+                        "（走了强杀分支）"
+                    } else {
+                        "（未动用强杀）"
+                    }
+                ),
+                tone,
+            )
+        }
+        // Err = 根本没动手(名单拒 / 身份不足 / 无权限 / PID 复用)
+        Err(e) => (crate::host_view::terminate_error_text(&e), 1),
+    };
+    // 「以后这个模块不再问」:只在机主**勾了并且真的动手了**之后落盘(§2 表格第三行)
+    if args.get("remember").and_then(|v| v.as_bool()) == Some(true) {
+        match crate::settings::set_terminate_no_ask(&core.state_root, Some(spec.id), true) {
+            Ok(()) => text.push_str(&format!(
+                "\n已记住：以后 {} 不再弹这个确认框（设置页「外部实例强杀」一组可恢复）。",
+                spec.name_cn
+            )),
+            Err(e) => {
+                tone = tone.max(1);
+                text.push_str(&format!("\n但「不再问」没写进设置，下次仍会问：{e}"));
+            }
+        }
+    }
+    Reply::ok(&serde_json::json!({
+        "ok": tone != 1,
+        "stage": "terminate",
+        "tone": tone,
+        "message": text,
+        "skipped_grace": matches!(mode, TerminateMode::Immediate),
+    }))
+}
+
 async fn hosted_overview(
     core: &Arc<Core>,
     tree: &Tree<'_>,
@@ -526,57 +740,22 @@ async fn hosted_overview(
         .ok()
         .flatten()
         .or_else(|| installed.first().map(|m| m.version.clone()));
-    // 实例状态:有落位才探(零副作用)。先看共享 Guard 表——百工自起的实例
-    // 必须报 running(临时新造 Guard 会把自有进程误判 external);表里没有才现造探测外部实例。
-    let mut status = "absent".to_string();
-    let mut pid: Option<u32> = None;
+    // 实例状态:有落位才探(零副作用)。判据链单源在 [`instance_probe`] —— 总览与
+    // 「结束外部实例」共用它(两处各写一遍 = 「界面看到的 pid」与「后端动的 pid」
+    // 能漂到两个人身上,档案 #2/#29 同族)。
     // 落位根在总览里要用三次(探活目标 / install_dir 下发 / 安装目录体积),先绑出来
     let mut exe_dir: Option<std::path::PathBuf> = None;
-    match tree.current_exe_dir() {
-        Ok(Some(dir)) => {
-            exe_dir = Some(dir.clone());
-            let existing = core
-                .guards
-                .lock()
-                .unwrap()
-                .get(spec.id)
-                .and_then(|g| g.pid())
-                .filter(|p| bg_win32::process::is_alive(*p));
-            match existing {
-                Some(p) => {
-                    status = "running".into();
-                    pid = Some(p);
-                }
-                _ => {
-                    let mut g = bg_process::Guard::new(spec.id.into(), dir, spec.process.clone());
-                    match g.probe().await {
-                        // Lifecycle::Unknown = "探活中/状态未知"(status.rs:15-16):
-                        // 与探活失败同义,折进 §2.1 的 unconfirmed,不混进 absent。
-                        Ok(st) => {
-                            pid = st.pid;
-                            status = match st.lifecycle {
-                                bg_process::Lifecycle::Unknown => "unconfirmed".into(),
-                                other => format!("{other:?}").to_lowercase(),
-                            };
-                        }
-                        // 探活失败 = "无法确认"而非"没在跑":绝不回落 absent(§3-T-B;
-                        // hanxi 未实现,百工新增:误报 absent 会诱导用户在进程活着时卸载)。
-                        Err(e) => {
-                            tracing::warn!(%e, "实例探活失败:按 unconfirmed 下发");
-                            status = "unconfirmed".into();
-                        }
-                    }
-                }
-            }
+    let (status, pid) = match tree.current_exe_dir() {
+        Ok(dir) => {
+            exe_dir = dir.clone();
+            instance_probe(core, spec, dir).await
         }
-        // 未安装(目录不存在):absent 是事实,不属"探活失败"。
-        Ok(None) => {}
         // 连目录枚举都失败(账本通道之外的 IO 故障):同样不许谎报 absent。
         Err(e) => {
             tracing::warn!(%e, "落位目录不可判读:按 unconfirmed 下发");
-            status = "unconfirmed".into();
+            ("unconfirmed".to_string(), None)
         }
-    }
+    };
     let running = matches!(status.as_str(), "running" | "external" | "starting");
     let (mut remote, remote_error, update): (
         Vec<serde_json::Value>,

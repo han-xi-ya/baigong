@@ -249,6 +249,12 @@ export component BaigongButton inherits Rectangle {
     // 键盘触发(2026-12-04 PagePolish 实测:裸 FocusScope 只画焦点环,Tab 能到但
     // Enter/Space 不触发 clicked;标准件同构 slint 1.19.1 widgets/fluent/button.slint:112-125)。
     // accept 后事件不再冒泡 → KeyButton(feedback.slint)外层域不会二次触发。
+    // `forward-focus: fs`:让「这颗钮本身」成为可被转交焦点的目标 —— 弹层要把默认焦点
+    // 放到某一枚钮上(dialog.slint 的 `forward-focus: cancel_button`)。没有这一行,
+    // Rectangle 根的组件在 Slint 眼里是"不可聚焦元素",编译直接报
+    // "Cannot forward focus to unfocusable element"(实测);焦点落点仍是内部 FocusScope,
+    // Tab 序与焦点环绘制路径一字未改(环由 fs.has-focus 驱动,见上面 focusring)。
+    forward-focus: fs;
     fs := FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Return || event.text == Key.Space) {

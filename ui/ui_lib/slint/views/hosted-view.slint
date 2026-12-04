@@ -36,6 +36,9 @@ export component HostedView inherits Rectangle {
     // (版本表某一行的版本号;全局动作传 ""),判据来自 spec 的 `ToolAction::scope`。
     callback open-url(url: string);
     callback run-action(id: string, version: string);
+    // 「结束外部实例」:钮的出场条件在 HostedState.terminate(能力位 + 外部实例在场),
+    // 这里只转发意图,不判定任何事
+    callback terminate-external();
 
     // 三态判定(见文件头判据)
     property <bool> no-data: HostedState.versions.length == 0
@@ -60,6 +63,8 @@ export component HostedView inherits Rectangle {
         progress_desc: HostedState.progress_desc;
         operation_message: HostedState.operation_message;
         operation_failed: HostedState.operation_failed;
+        // 回执条第三档(「它本来就已经退了」这类既非成功也非失败的话术)
+        operation_tone: HostedState.operation_tone;
         log_lines: HostedState.log_lines;
         // ── §2.2 追加字段转发(装配根已下发,这里不接就等于白扔)──
         status_tone: HostedState.status_tone;
@@ -79,6 +84,8 @@ export component HostedView inherits Rectangle {
         has_stdout_log: HostedState.has_stdout_log;
         actions: HostedState.actions;
         row-actions: HostedState.row-actions;
+        // 「结束外部实例」能力位(空串 = 这颗钮整件不实例化;判据见 state.slint 的注释)
+        terminate: HostedState.terminate;
         // ── 存储可观测性字段转发(TASKS-STORAGE §2 B;键名逐字照 hosted_overview)──
         install_dir: HostedState.install_dir;
         install_files: HostedState.install_files;
@@ -108,6 +115,7 @@ export component HostedView inherits Rectangle {
         retry(channel) => { root.refresh(); }
         open-url(url) => { root.open-url(url); }
         run-action(id, version) => { root.run-action(id, version); }
+        terminate-external() => { root.terminate-external(); }
     }
 
     // ── 整页三态遮罩(只在「没有任何可用操作」时出现)──

@@ -250,6 +250,39 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
             ],
             ..Default::default() // scope 默认 Module
         },
+        // ── 结束外部实例(强杀)──
+        // 出处:`docs/refactor/TASKS-TERMINATE.md` §0/§2,机主原话「有外部实例运行的时候,
+        // 支持强杀」+ 追问确认强度时答「改」(默认必问、可记住)。动作**引擎是平台级的**
+        // (`bg-process::terminate` 编排 + `bg-win32::terminate` 引擎:单目标、身份令牌、
+        // 永久拒杀名单、审计),本条声明的是"airsnip 允许百工在界面上挂这颗钮"。
+        // 与 `Guard::stop` 无干系:自有实例走「停止」,外部实例走这一颗,两条入口互斥
+        // (出场条件 = 总览报 `external` 且拿到 pid,判据在 `pump::apply_overview`)。
+        // 判据档 = SyncReceipt:动作用的是本进程的 `TerminateProcess`,回执
+        // `TerminateReport{stage,ended,forced,survivors,failures}` 是可回读事实,
+        // 不是"投递了就算成"—— 话术因此按 stage 分五档写(见 `host_view::terminate_receipt`)。
+        // **摆位不在 toolbar**:见 `bg-app::host_view::SLOT_TERMINATE`;也不带版本
+        // (scope 默认 Module —— 结束的是"正在跑的那个实例",与装的是哪个版本无关)。
+        ToolAction {
+            id: "terminate_external".into(),
+            label: "结束外部实例".into(),
+            proof_class: ProofClass::SyncReceipt,
+            title_for: vec![
+                (
+                    "external".into(),
+                    "结束你自己启动的 AirSnip 实例（先弹确认框核对身份，默认先优雅后退而强杀）".into(),
+                ),
+                (
+                    "running".into(),
+                    "这是百工自己启动的实例，请用「停止」；这颗钮只针对你自己开的外部实例".into(),
+                ),
+                (
+                    "stopped".into(),
+                    "现在没有外部实例在场，没有可结束的目标".into(),
+                ),
+            ],
+            // served 不写 = Wired:`bootstrap::hosted_action` 有 terminate_flow 这条 handler
+            ..Default::default()
+        },
         // 导入本机已有版本:hanxi `ImportLocal(srcDir)`(service.go:337-361;前端入口
         // airsnip.ts:107-113,prompt 原文「请输入 AirSnip 所在目录完整路径（含 airsnip.exe；
         // 可带一层解压目录）」+ 描述「只收纳 airsnip.exe 与随包文档。设置与快捷键在

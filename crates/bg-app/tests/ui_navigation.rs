@@ -23,6 +23,8 @@ struct Ui {
     models: pump::UiModels,
     commands: tokio::sync::mpsc::Receiver<Command>,
     subscriber: bg_rpc::Subscriber,
+    /// 设置落盘根(= 泵读「不再问」名单的那个目录;测试要能直接写它)
+    state_root: std::path::PathBuf,
 }
 
 impl Ui {
@@ -40,6 +42,7 @@ impl Ui {
             state_root: tmp.join("state"),
             guards: Arc::new(Mutex::new(Default::default())),
             hosted_inflight: Mutex::new(Default::default()),
+            kill_tokens: Mutex::new(Default::default()),
             radar_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let win = AppWindow::new().unwrap();
@@ -51,6 +54,7 @@ impl Ui {
             models,
             commands,
             subscriber: router.subscribe(),
+            state_root: tmp.join("state"),
         }
     }
 
@@ -226,6 +230,56 @@ impl Ui {
             h.get_repo_host().to_string(),
             h.get_repo_slug().to_string(),
         )
+    }
+
+    /// 模态确认的种类(0 = 没有弹层,1 = 卸载二段确认,2 = 强杀身份确认)。
+    fn confirm_kind(&self) -> i32 {
+        self.win.get_confirm_kind()
+    }
+    /// 「结束外部实例」那颗钮的能力位(空串 = 钮整件不实例化)。
+    fn terminate_cap(&self) -> String {
+        self.win.global::<HostedState>().get_terminate().to_string()
+    }
+    /// 身份确认框当前回显的内容(进程名, 完整路径, 启动时间, PID, 同名数, 子孙数)。
+    fn kill_view(&self) -> (String, String, String, String, i32, usize) {
+        let h = self.win.global::<HostedState>();
+        (
+            h.get_kill_name().to_string(),
+            h.get_kill_image_path().to_string(),
+            h.get_kill_started_at().to_string(),
+            h.get_kill_pid().to_string(),
+            h.get_kill_siblings(),
+            h.get_kill_descendants().row_count(),
+        )
+    }
+    /// 回执条(文案, 色档, 是否失败)。色档 -1 = 沿用红/绿两档映射。
+    fn receipt(&self) -> (String, i32, bool) {
+        let h = self.win.global::<HostedState>();
+        (
+            h.get_operation_message().to_string(),
+            h.get_operation_tone(),
+            h.get_operation_failed(),
+        )
+    }
+    /// 取一条 `Command::Module`(强杀走方言通道),并核对方法名。
+    fn take_module_cmd(&mut self, method: &str) -> serde_json::Value {
+        let cmd = self.take_platform();
+        match cmd {
+            Command::Module {
+                module,
+                method: m,
+                args,
+            } => {
+                assert_eq!(m, method, "动作 id 单源 = host_view::TERMINATE_ACTION");
+                assert_eq!(module, "airsnip");
+                args
+            }
+            other => panic!("期望 Command::Module,得 {other:?}"),
+        }
+    }
+    /// 把一条 probe 回执灌进泵(通道 = `module:<id>`,装配根的 `channel_of` 定)。
+    fn terminate_reply(&mut self, value: serde_json::Value) {
+        self.platform_reply("module:airsnip", value);
     }
 
     fn nav_update(&self, id: &str) -> bool {
@@ -419,7 +473,7 @@ fn main() {
 
     // ── 卸载确认:绑定模块与版本,取消零副作用,绝不落到 Quit ──
     ui.command("uninstall", "airsnip", "1.1.1");
-    assert!(ui.win.get_confirm_open());
+    assert_eq!(ui.confirm_kind(), 1, "卸载二段确认在场");
     assert!(ui.win.get_confirm_body().contains("1.1.1"));
     assert!(
         ui.commands.try_recv().is_err(),
@@ -432,7 +486,7 @@ fn main() {
         "modal blocks background navigation"
     );
     ui.command("confirm-cancel", "", "");
-    assert!(!ui.win.get_confirm_open());
+    assert_eq!(ui.confirm_kind(), 0);
     assert!(
         ui.commands.try_recv().is_err(),
         "cancel must not emit uninstall or quit"
@@ -876,6 +930,9 @@ fn main() {
     // ── 能力位闸门 + 仓库组(2026-12-04 两条需求):后端不下发 = 界面不可能渲染 ──
     capability_gate_scenarios();
 
+    // ── 外部实例强杀:钮的出场条件 → 身份框 → 两档确认 → 三色回执 → 「不再问」──
+    terminate_scenarios();
+
     println!(
         "ui_navigation: routing, theme persistence, search, clipboard feedback, \
          correlated actions, duplicate suppression, failures, confirmation, \
@@ -994,7 +1051,173 @@ fn capability_gate_scenarios() {
         let (url, host, slug) = ui2.repo_view();
         assert!(
             url.is_empty() && host.is_empty() && slug.is_empty(),
-            "repo_url 为空的模块,仓库组的三条键必须全空(UI 据此整组不渲染):{url:?} {host:?} {slug:?}"
+            "repo_url 为空的模块,仓库组的三个键必须全空(UI 据此整组不渲染):{url:?} {host:?} {slug:?}"
         );
     }
+}
+
+/// 外部实例强杀的界面回路(任务书 §2 全表 + §4-3 的三条 UI 判据)。
+/// **全程合成载荷**:确认框的数据来自 `host_view::terminate_probe(&合成 TargetInfo)`,
+/// 泵与装配根之间只走事件总线 —— 这一条不结束任何进程(副作用红线,档案 #32)。
+fn terminate_scenarios() {
+    use bg_app::host_view;
+    use bg_win32::terminate::{DenyReason, Presence, TargetInfo};
+
+    let cap = bg_app::host_view::capabilities(
+        bg_modules::airsnip::spec(),
+        &std::path::PathBuf::from("D:\\d"),
+    );
+    let fake = |deny: Option<DenyReason>| TargetInfo {
+        pid: 4321,
+        name: "airsnip_it.exe".into(),
+        image_path: Some("d:\\bg\\versions\\airsnip\\1.1.1\\airsnip_it.exe".into()),
+        started_at: Some(
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1700000000),
+        ),
+        parent_pid: Some(9999),
+        siblings_with_same_name: vec![4400],
+        descendants: Vec::new(),
+        presence: Presence::Alive,
+        top_windows: 1,
+        denied: deny,
+        identity_notes: Vec::new(),
+    };
+    let payload = |info: &TargetInfo| {
+        let mut v = host_view::terminate_probe(info);
+        v["ok"] = serde_json::json!(true);
+        v
+    };
+
+    // ── ① 出场条件:动作已声明(slot=terminate),但状态/ pid 缺一不可 ──
+    let mut ui = Ui::new(8);
+    ui.command("open", "airsnip", "");
+    let opened = ui.take(HostedCommand::Overview);
+    ui.reply(
+        &opened,
+        serde_json::json!({"status":"stopped","installed":["1.1.1"],"releases":[],"actions":cap["actions"],"pid":null}),
+    );
+    assert_eq!(ui.terminate_cap(), "", "非 external 场不许出这颗钮");
+    // 同一份 actions,换成 external + pid → 能力位就是那条动作的 id
+    ui.command("refresh", "airsnip", "");
+    let again = ui.take(HostedCommand::Overview);
+    ui.reply(
+        &again,
+        serde_json::json!({"status":"external","installed":["1.1.1"],"releases":[],"actions":cap["actions"],"pid":4321}),
+    );
+    assert_eq!(
+        ui.terminate_cap(),
+        host_view::TERMINATE_ACTION,
+        "外部实例在场才出钮"
+    );
+
+    // ── ② 点钮只发 probe:确认框之前一刻都不该动手 ──
+    ui.command("terminate", "airsnip", &ui.terminate_cap());
+    let args = ui.take_module_cmd(host_view::TERMINATE_ACTION);
+    assert_eq!(args["stage"], "probe");
+    assert!(args.get("pid").is_none(), "泵不发 pid:目标由装配根现算");
+
+    // ── ③ 命中拒杀名单:不弹框,红字带拒因原文 ──
+    ui.terminate_reply(payload(&fake(Some(DenyReason::CriticalSystem {
+        name: "lsass.exe".into(),
+        why: "安全子系统进程",
+    }))));
+    assert_eq!(
+        ui.confirm_kind(),
+        0,
+        "名单命中不给确认框(任务书 §2 最后一行)"
+    );
+    let (msg, tone, failed) = ui.receipt();
+    assert!(
+        failed && tone == 1 && msg.contains("安全子系统进程"),
+        "{msg}"
+    );
+    assert!(
+        ui.commands.try_recv().is_err(),
+        "拒杀那一趟不许有任何后续命令"
+    );
+
+    // ── ④ 默认档:身份框回显四件套,两个主按钮各走一档 ──
+    ui.command("terminate", "airsnip", &ui.terminate_cap());
+    ui.take_module_cmd(host_view::TERMINATE_ACTION);
+    ui.terminate_reply(payload(&fake(None)));
+    assert_eq!(ui.confirm_kind(), 2, "默认必问");
+    let (name, path, started, pid, siblings, desc) = ui.kill_view();
+    assert_eq!((name.as_str(), pid.as_str()), ("airsnip_it.exe", "4321"));
+    assert!(
+        path.contains("airsnip_it.exe") && started.contains("UTC"),
+        "{path} {started}"
+    );
+    assert_eq!((siblings, desc), (1, 0), "另有 1 个同名实例");
+    // 「立即强杀」是第二颗显式钮;勾了「不再问」要随命令送出去
+    ui.win.global::<HostedState>().set_kill_remember(true);
+    ui.command("kill-immediate", "", "");
+    assert_eq!(ui.confirm_kind(), 0, "确认即收框");
+    let args = ui.take_module_cmd(host_view::TERMINATE_ACTION);
+    assert_eq!(
+        (
+            args["stage"].as_str(),
+            args["mode"].as_str(),
+            args["remember"].as_bool()
+        ),
+        (Some("confirm"), Some("immediate"), Some(true))
+    );
+    assert!(
+        !ui.win.global::<HostedState>().get_kill_remember(),
+        "勾位随框清回默认"
+    );
+    let (name2, _, _, _, _, _) = ui.kill_view();
+    assert!(name2.is_empty(), "收框清身份字段,屏上不留陈旧身份");
+
+    // ── ⑤ 回执三色 + 「改过事实就重拉总览」(survivors 非空 = 不许是绿色) ──
+    ui.terminate_reply(serde_json::json!({
+        "ok": true, "stage": "terminate", "tone": 1,
+        "message": "pid 4321（airsnip_it.exe）仍在场：pid 9001（ping.exe）— 句柄仍存活",
+    }));
+    let (msg, tone, failed) = ui.receipt();
+    assert!(tone == 1 && failed && msg.contains("仍在场"), "{msg}");
+    assert!(
+        matches!(ui.take(HostedCommand::Overview), r if r.module == "airsnip"),
+        "结束后必须重拉总览,否则界面还挂着那个 pid"
+    );
+
+    // ── ⑥ 「不再问」:写过的模块直接执行,不弹框(存读往返 = settings 那条单测) ──
+    bg_app::settings::set_terminate_no_ask(&ui.state_root, Some("airsnip"), true).unwrap();
+    ui.command("terminate", "airsnip", &ui.terminate_cap());
+    ui.take_module_cmd(host_view::TERMINATE_ACTION);
+    ui.terminate_reply(payload(&fake(None)));
+    assert_eq!(ui.confirm_kind(), 0, "已勾过的模块不再弹框");
+    let args = ui.take_module_cmd(host_view::TERMINATE_ACTION);
+    assert_eq!(
+        (args["stage"].as_str(), args["mode"].as_str()),
+        (Some("confirm"), Some("graceful")),
+        "直接执行走默认档(先礼后兵),不是绕过宽限"
+    );
+    // 设置页那一组读得到名单(显示名来自目录条目),清空后整组缺席
+    ui.command("settings", "", "");
+    assert_eq!(
+        ui.win.global::<SettingsState>().get_terminate_no_ask(),
+        "AirSnip 截图"
+    );
+    ui.command("terminate-reset", "", "");
+    assert_eq!(ui.win.global::<SettingsState>().get_terminate_no_ask(), "");
+    assert!(
+        !bg_app::settings::terminate_no_ask(&ui.state_root, "airsnip"),
+        "「恢复询问」要真的落盘"
+    );
+    // 取消 = 令牌作废(装配根那一侧 remove):泵必须发这一条
+    let mut ui2 = Ui::new(8);
+    ui2.command("open", "airsnip", "");
+    let o2 = ui2.take(HostedCommand::Overview);
+    ui2.reply(
+        &o2,
+        serde_json::json!({"status":"external","installed":[],"releases":[],"actions":cap["actions"],"pid":4321}),
+    );
+    ui2.command("terminate", "airsnip", &ui2.terminate_cap());
+    ui2.take_module_cmd(host_view::TERMINATE_ACTION);
+    ui2.terminate_reply(payload(&fake(None)));
+    assert_eq!(ui2.confirm_kind(), 2);
+    ui2.command("kill-cancel", "", "");
+    assert_eq!(ui2.confirm_kind(), 0);
+    let args = ui2.take_module_cmd(host_view::TERMINATE_ACTION);
+    assert_eq!(args["stage"], "cancel", "取消必须销毁身份令牌");
 }
