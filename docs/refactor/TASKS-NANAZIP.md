@@ -105,3 +105,40 @@ hanxi 实现：一次性 PowerShell 5.1 子进程，System32 固定路径、`-En
 4. Spec 填值全部有出处；`tree_prefix`/`anchor`/`process.*` 留空且有注释说明「包渠道形态，无便携落位」。
 5. UI：nanazip 页显示 未安装/已缓存/已注册 三态分离，卸载与删缓存是两个按钮两种文案。
 6. **真机安装不在本轮验收内**，需机主另行点头。
+
+## 8. 接线清单（2026-12-04 实测；**只记账，未批准开工**）
+
+> 触发：机主问「NanaZip 这个模块完善需要多久？」，随后要求「这个记账，EarTrumpet、TranslucentTB 这俩也做，暂时记账」。
+> 本节把"还差什么"钉成可派工的六项，并给出前置三问。**模块侧与引擎侧都已写完**，缺的是接线与证据。
+
+### 8.1 现状（当场 grep，可复跑）
+
+| 事实 | 判据 |
+|---|---|
+| **装配根对包渠道零消费** | `grep -rn "InstalledProof\|PackageRegistration\|install_channel\|hosts_process\|remove_cache\|apppackage::" crates/bg-app/src` → 零命中。今天整条装配根只会走"解包到目录"那条路 |
+| **真部署链一次都没跑过** | `crates/bg-win32/tests/apppackage.rs` 12 条用例全是参数构造与拒错分类，**连一条 `#[ignore]` 门控的真装用例都没立**；§7 判据 6 当时就写明"真机安装不在本轮验收内" |
+| 方言超预算黄线 | `crates/bg-modules/src/nanazip/mod.rs` = **305 行** > 300，`cargo xtask gate` 明写「接线前必须收口」 |
+| 模块侧已完备 | spec 310 行（身份三元组/三态/候选闸/雷达/激活形状/卸载话术全有出处）+ 引擎侧 `packagecache`（lease→commit→plan_install→deploy→unregister）与 `apppackage`（query/install_with/uninstall/activate）均有测试 |
+
+### 8.2 六项拆包
+
+| # | 项 | 内容 | 人日 |
+|---|---|---|---|
+| 1 | 装配根六个接线点 | 即本文件 §spec.rs 头注列的 1–4 条 + 总览语义：Install/Uninstall 分叉包渠道链、`open_dir` 指缓存根、`set_active` 与 `create_shortcut` 缺席、Start/Stop 一律拒 + `Activate` 走 `apppackage::activate`、**雷达的已装版本改从包注册查询**（树里恒为空 ⇒ 雷达永哑）、总览不再假设落位目录与 active | 1.5–2 |
+| 2 | 类型化命令 | `HostedCommand` 加「删缓存」动词 + `typed_hosted_call` 折叠表 + 能力位下发（不塞 stringly `arg`，与 U2 同批收） | 0.3 |
+| 3 | 注册与收口 | 方言 305→≤300；`bg-modules/src/lib.rs` 注册行；`dispatch_offline` 骨架模块数断言 4→5 | 0.2 |
+| 4 | 离线闸 | 注入假 `Deployer` 验编排：装失败只报"已缓存"、**缓存≠已装**、卸载不动缓存、降级/架构/发布者拒错、AUMID 注入面校验 | 0.7–1 |
+| 5 | 真机 A-PACKAGE | 真装真卸 + 装后回查版本全等 + 删缓存 + 权限失败；含新立 `#[ignore]` 门控真装用例（红线 #32：写清为什么有副作用、怎么单跑、长期正解） | 0.5–1，**须机主在场** |
+| 6 | 上游取证复核 | 资产名 `NanaZip_<tag>.msixbundle`、GitHub 资产 digest 的 sha256、双层 bundle 离线核验、身份三元组现值 —— spec 写满也要实测（档案 #28：拿描述当实现事实，三条全被推翻） | 0.5 |
+
+**合计 3.5–5 人日**（主会话连续做 ≈ 1.5–2 个工作日，第 5 项另算等机主的等待）。
+
+### 8.3 前置三问（不答就不能开工）
+
+1. **机主机器上现在 NanaZip 是哪个渠道？** 判据要求"商店版 / 直装版 / 便携版共存分清，绝不卸商店版"（ACCEPTANCE A-PACKAGE 3）。若机器上只有商店版，需机主明确能否装一份直装版做测试或换环境。
+2. **许可与再分发红线**：NanaZip 非单一 MIT（MIT + 7-Zip/LGPL + unRAR + CC BY-ND 图标）→ 只能原样缓存上游 bundle，不得修改、不得重打包、**发布物里绝不能带它的包**（§2 末行 + hanxi `THIRD_PARTY_NOTICES.md:32-40`）。
+3. **"已装"的真相 = 包注册查询，不是目录存在**：hanxi 卸载后缓存仍保留（`nanazip/service.go:166,348`），"缓存目录在 = 已装"必然说谎 —— 反例已在册（MODULES.md:60,134「缓存态冒充安装态」）。
+
+### 8.4 打通后的红利（这也是先做它的理由）
+
+MSIX 这条路通一次，同形态后续每家降到 **0.5–1 人日**：EarTrumpet、TranslucentTB 包线都吃这条通路（见 DECISIONS.md §14 D36）。

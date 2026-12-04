@@ -48,6 +48,48 @@
 | OpenIDEA | `openidea/{mod,spec}.rs` | Spec 和模块入口已有 | Channels 下载未接线；启动前 settings.toml 方言仍未落地 |
 | 质量闸门 | `xtask/src/{main,gate}.rs` | gate / facts / fmt / clippy / test 命令存在 | `facts` 当前只校对旧规划数字；`contract`、`facts --check` 不属于现有命令 |
 
+## 2.5 地基加项证据（2026-12-04 实测；决策见 DECISIONS.md §12 D34）
+
+> 上面 §2 是 **2026-12-03 的规划交付快照**，其中若干行已被后续提交推翻，先订正再列加项（档案 #30 的病灶就是"闸跑在工作树上、结论却当仓库状态汇报"，本节的每条都是当场 grep 出来的，命令可复跑）。
+
+### 2.5.1 §2 过期行订正（今日实证）
+
+| §2 原行 | 原话 | 今日事实 |
+|---|---|---|
+| UI | 「根组件仍平铺页面态…设置页尚未成立」 | U1 已偿：`state.slint` 立 `enum Page` + `HostedState`/`SettingsState`，根属性 20 → 8；设置页真实存在（`views/settings-view.slint` + `Page::Settings`）。PLAN §2 已勾 |
+| 平台派发 | 「更新雷达只返回 queued；主题仅记录日志；OpenDataDir 未接线；Quit 回执不等于退出编排」 | 四条全变：雷达真扫描 + 落账回灌 + 亮/灭/失败保持三态；主题真落盘 `state/app.json` 且启动恢复；`OpenDataDir` 走 `shell::open_path` 真打开、失败如实报错；**`Command::Quit` 已接真退出**（`Event::Quit` → 泵收循环 → `shutdown::orchestrate`），另有 `baigong --quit` 跨进程干净退出（提交 `38d3178`、`02e728c`） |
+| 信使编解码 | 「两个函数仍为 `todo!("波0")`」 | 已改明确拒绝 + 用例 `unwired_messengers_refuse_instead_of_panicking`；确认零调用方 |
+| 模块注册 | 「注册 AirSnip、frpc、OpenIDEA 三项」 | 运行时 `modules=4`（+ flclash）；nanazip 目录已写但**未注册** |
+| AirSnip | 「方言 `shot/pin/settings` 仍回 `ok:false`」 | shot/settings 已接通并带复探判据（`WindowAppears`，D25 + 提交 `8a66381`/`eea639e`）；**pin 已从声明面撤下**（D28），能力留在方言台账 |
+
+### 2.5.2 地基加项（实测零命中，附复跑判据）
+
+| # | 缺项 | 实测证据（grep 零命中即缺） | 卡谁 | 量 |
+|---|---|---|---|---|
+| A1 | 安装器形态**消费通路**（MSI 提取 / NSIS 执行 / MSIX 部署 / 裸 EXE 复制） | `msiexec.rs`/`nsis.rs`/`apppackage.rs`/`packagecache.rs` 均在，但 `grep -rn "msiexec::\|nsis::\|apppackage::" crates/bg-app crates/bg-modules` 只命中 nanazip（未注册）；`tree.rs:241` 对 MSIX 仍是显式拒 | keyviz/piclite/recordly/nanazip/eartrumpet/translucenttb/rufus/mangodisk | 每种第一次 1.5–2.5 人日，之后同类每模块 0.5–1 |
+| A2 | 提权通道 | `elevate.rs:10,16` 两条 `NotWired`（runas / 令牌查询） | 需管理员运行的工具；airsnip 已有 `ELEVATE` 怪癖位但只走特判话术 | 0.5 |
+| A3 | **全局热键** | `grep -rn "RegisterHotKey\|hotkey" crates ui` 零命中（只有注释提上游 F1） | clipboard 浮层、quickmenu 轮盘、任何"不进主窗就触发" | 0.5–1 |
+| A4 | COPYDATA / 命名管道信使 | `msghost.rs` 明确拒绝；`pipes.rs:16,23,30` 三条 `NotWired`；openidea 的协议声明与引擎注记**互相矛盾，未实证** | openidea/papertodo/piik | 每种 0.5–1 + 取证 0.5 |
+| A5 | `Source::Channels` 多通道取列表 | `fetch.rs:189` 显式拒「暂无模块使用」 | openidea stable/nightly | 0.5 |
+| A6 | 7z / RAR5 落位链 | `tree.rs:232-235` 两条显式拒（`unpack_rar5` 签名存在但 `_rar/_dest` 未用，unpack.rs:119） | heukms | 0.5–1 |
+| A7 | 注册表读写 + 开机自启 | `registry.rs:15,21,27,76` 四条 `NotWired` | 自启开关、改注册表类工具 | 0.5 |
+| B8 | 下载**取消 / 同址重试 / 断点续传 / 磁盘余量预检** | `fetch.rs` 只有 `timeout_connect`+`timeout_read`（:551,564-565）；`grep retry\|Range:` 零命中；`grep GetDiskFreeSpace` 零命中。**注意别误读**：镜像回退是有的（`ASSET_MIRRORS` :397-398 + 单测 :661），缺的是同址重试与中断 | 所有大包；D33 | 1–1.5 |
+| B9 | **崩溃兜底** | `grep panic::set_hook\|catch_unwind` 零命中；发布版 GUI 子系统无控制台 → panic = 进程无声消失，日志可能一行都没有（档案 #16 已有"回调内 panic 挂死进程"实证） | 日用可信度 | 0.5 |
+| B10 | 日志轮转 / 保留期 / 脱敏 | `logging.rs:3` 自陈「骨架期单文件」；`grep rotate\|脱敏\|redact` 零命中；hanxi 侧脱敏是强制项 | 日用（日志无限长） | 0.5–1 |
+| B11 | 凭据存储口径 | `dpapi` 原语已实装但**无消费方**；旧仓 ADR-0004 已撤销 DPAPI（本文 §1 兼容约束） | frpc token、凭据类模块 | 0.5 |
+| B12 | 系统通知面 | `grep ToastNotification\|NIF_INFO` 零命中；现在只有页内回执（`feedback.slint`），人不在窗口前就看不见结果 | 长任务（下载/安装/扫描） | 0.5 |
+| C13 | 呈现层四件 | 见 DECISIONS D30/D31/D32 与本文下方 N8–N10/N4 记账 | 模块上到 8–10 个后不可用 | ~2 |
+| C14 | **自身升级 + 版本可见面** | `crates/bg-app` **无 build.rs**、无 winresource → exe 无 VERSION_INFO；`CARGO_PKG_VERSION` 只出现在 HTTP UA（`fetch.rs:552,566`）；界面无版本号；无"检查百工自己有没有新版"代码路径 | 发布与升级自检（M4/T25） | 1 |
+| C15 | 数据迁移向导 | `dataroot.rs` 只探测 `legacy` 并报告，搬家动作零实现（设计在 DATA_MIGRATION.md） | 从 hanxi 切换日用 | 1.5–2 |
+| C16 | 正式安装包链 | 便携 zip 已能出（`target/dist/baigong-0.0.1-win-x64-portable.zip` + sha256），NSIS 与升级校验未做 | 对外发布 | 1 |
+| C17 | MCP 无头服务 | 零实现（D7 默认后置） | AI 工作流 | 1.5–2 |
+
+### 2.5.3 结论口径
+
+- **只当 zip 工具台**：A/B 基本不用碰，加 B9 + B8（1.5 人日）即可放心日用。
+- **要替代 hanxi 日用**：A 挑你要的形态 + B 全量 + C13/C15 ≈ **14–19 人日**，其中一半可跟着模块批次顺手做，不必单独停下来修地基。
+- 建议顺序：**B9 → B8 → A1（挑 MSIX，NanaZip 代码已写完，接上就是白捡一个模块）→ A3 → 开模块批次 → B10/B11/B12 + C13 → C15/C16**。
+
 ## 3. 既有 spike 的证据级别
 
 | 验证项 | 仓内记录 | 可以复用的结论 | 不能据此签收的部分 |
@@ -85,3 +127,4 @@
 本轮交付是计划与决策材料。完成条件为：53 个源模块均有去向，已裁决事项被保留；每个执行任务有前置、文件边界、可观察验收；文档相对链接、任务/验收引用和模块清单进行机械核对。没有产品行为改动，因此不把运行 cargo 全套或重跑已有用户观测作为本轮签收条件。
 
 后续实施者必须重新记录自己执行过的命令、退出码、截图与跳过项；不得引用本计划文字代替执行证据。
+
