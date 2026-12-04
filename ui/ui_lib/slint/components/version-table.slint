@@ -49,7 +49,7 @@
 // 版本号直显原 tag 不剥 v —— hanxi ManagedVersionPanel.vue:268-270;
 // 大小/日期文案单源 releaseinfo.rs(hanxi format.ts:8-15 / :32-35 规则),UI 不再加工数值。
 import { Theme } from "../theme.slint";
-import { VersionRow } from "../state.slint";
+import { VersionRow, ActionItem } from "../state.slint";
 import { BaigongButton, BtnTone, BtnGlyph } from "button.slint";
 
 // ── 列宽与折叠阈值单源(表头与行共用,保证对齐) ──
@@ -63,6 +63,20 @@ global VCol {
     out property <length> note-w: 59px;          // 「· 仅 ARM 包」10px 实测 51 + 前缀点 8
     out property <length> btn-install: 56px;     // 行内「安装 / 卸载」最小宽(btn-min-w)
     out property <length> btn-link: Theme.btn_h_row; // 纯图标钮自动收成方形(宽=高=24)
+    // 行级动作钮(action-column 里那颗由 spec 声明的钮)宽度:
+    // 「设为使用版本」= 6 个 CJK × Theme.font_md 13px = 78 + Theme.btn_pad_x_row 8px × 2
+    // = 94,取 94px。宽度是**下限**,更长的 label 由钮内 Text 的 elide 收尾,
+    // 全量在 accessible-label;阈值链跟着 root.act-extra 走(见下面 tier 推导),不写魔法数。
+    out property <length> btn-row-act: 94px;
+    // 行级动作钮在该行**不出场**的判据:
+    //  - 未落位的行没有可作用的对象(版本目录都不在);
+    //  - 已经是使用版本的那行,再设一次是空操作 —— 上一版的毛病正是把空操作说成成功,
+    //    所以宁可不出钮,也不留一颗"点了什么也不会变"的假入口。
+    // 不出场走 0 尺寸包裹(同 hosted-console.slint 的 BandActions 手法;Slint 布局对
+    // visible:false 的子项仍计间距,档案 #25)。
+    public pure function row-act-off(r: VersionRow) -> bool {
+        return !r.installed || r.is_current;
+    }
     out property <length> bar-h: 3px;            // 行内进度轨(状态列底部,不占文字行)
 
     out property <length> w_version_min: 132px;  // 「v0.14.0-beta.1」实测 75 + 「当前」胶囊 37 + 距 4 = 116,留 16
@@ -168,17 +182,28 @@ export component VersionTable inherits Rectangle {
     in property <string> title: "版本";
     in property <[VersionRow]> rows;
     in property <bool> busy: false;
+    // spec 声明 `scope = Version` 的动作(pump 已从 capabilities.actions 按作用面分好流):
+    // 每行的那颗钮都带**该行自己的**版本号送出去 —— 这就是机主报的「设为使用版本不太好用」
+    // 的断链处(旧链路只有 id,没有版本)。UI 不做 id 名单判断,只按作用面渲染。
+    in property <[ActionItem]> row-actions;
     callback install(version: string);
     callback uninstall(version: string);
     callback open-release(url: string);
+    callback run-action(id: string, version: string);
 
     // ── 折叠档位:列序即优先级,宽度不足先收右列(阈值推导见文件头) ──
     // 每档只加一列组,「架构」单独成档 —— 它和「大小/发布」同属机主点名的五列,
     // 捆在「形态」那一档会让默认窗(表实宽 624 下限差 60px)显不出五列。
-    property <int> tier: root.width >= VCol.t_full ? 4
-        : root.width >= VCol.t_form ? 3
-        : root.width >= VCol.t_arch ? 2
-        : root.width >= VCol.t_size_date ? 1 : 0;
+    //
+    // `act-extra`:行级动作钮(spec `ToolAction.scope == Version` 分流到这里)占的额外宽度。
+    // 有它就把每一档的下限整体右移这么多 —— 阈值仍然是"列宽逐项累加"出来的,
+    // 不是另拍的数;没有行级动作的模块(frpc/openidea/flclash)恒 0px,几何与今天一致。
+    property <length> act-extra: root.row-actions.length > 0
+        ? VCol.btn-row-act + Theme.gap_xs : 0px;
+    property <int> tier: root.width >= VCol.t_full + root.act-extra ? 4
+        : root.width >= VCol.t_form + root.act-extra ? 3
+        : root.width >= VCol.t_arch + root.act-extra ? 2
+        : root.width >= VCol.t_size_date + root.act-extra ? 1 : 0;
     property <bool> c_size: tier >= 1;
     property <bool> c_date: tier >= 1;
     property <bool> c_arch: tier >= 2;
@@ -235,7 +260,7 @@ export component VersionTable inherits Rectangle {
                     if root.c_arch: TCell { width: VCol.w_arch; text: "架构"; head: true; mono: false; fg: Theme.text_2; font: Theme.font_xs; }
                     if root.c_form: TCell { width: VCol.w_form; text: "形态"; head: true; mono: false; fg: Theme.text_2; font: Theme.font_xs; }
                     if root.c_digest: TCell { width: VCol.w_digest; text: "可信度"; head: true; mono: false; fg: Theme.text_2; font: Theme.font_xs; }
-                    TCell { width: VCol.w_actions; text: ""; }
+                    TCell { width: VCol.w_actions + root.act-extra; text: ""; }
                 }
             }
 
@@ -425,7 +450,7 @@ export component VersionTable inherits Rectangle {
 
                     // ── 操作列:安装/卸载 + 逐版本 Release 链接(超越点 3) ──
                     Rectangle {
-                        width: VCol.w_actions;
+                        width: VCol.w_actions + root.act-extra;
                         horizontal-stretch: 0;
                         height: 100%;
                         al := HorizontalLayout {
@@ -446,6 +471,27 @@ export component VersionTable inherits Rectangle {
                                 clicked => {
                                     if (r.installed) { root.uninstall(r.version); }
                                     else { root.install(r.version); }
+                                }
+                            }
+                            // ── 行级动作钮(spec `scope = Version`:「设为使用版本」这类) ──
+                            // 版本号取**本行的 r.version**,不是任何"当前值":这正是旧链路
+                            // 丢掉的那一位(run-action 只送 id → 引擎回落到当前版本 → 点错行
+                            // 也说成功)。判据与拒绝话术单源见 `bg_artifact::spec::ActionScope`。
+                            for a in root.row-actions: actwrap := Rectangle {
+                                horizontal-stretch: 0;
+                                vertical-stretch: 0;
+                                width: VCol.row-act-off(r) ? 0px : ab.width + Theme.gap_xs;
+                                height: VCol.row-act-off(r) ? 0px : ab.height;
+                                ab := BaigongButton {
+                                    text: a.label;
+                                    tone: BtnTone.quiet;
+                                    height: Theme.btn_h_row;
+                                    btn-min-w: VCol.btn-row-act;
+                                    visible: !VCol.row-act-off(r);
+                                    enabled-state: !root.busy;
+                                    accessible-role: button;
+                                    accessible-label: a.label + "：" + r.tag;
+                                    clicked => { root.run-action(a.id, r.version); }
                                 }
                             }
                             // 逐版本 Release 链接:矢量图标钮(text 空 + glyph → 自动收成

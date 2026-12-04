@@ -31,8 +31,11 @@ export component HostedView inherits Rectangle {
     // 由 main.slint 折叠成 command("open-url" | "action")。pump.rs 目前对未识别
     // 命令走 tracing::warn 空转(pump.rs:395),所以这三颗钮现在点了没反应 ——
     // 但出口已经接通,装配根加一条 match 分支就亮(已同步 ReleaseDataWiring)。
+    // 逐版本 Release 页 / 仓库链接 / spec 自定义动作:UI 侧只发语义事件,
+    // 由 main.slint 折叠成 command("open-url" | "action")。第二个参数是**行上下文**
+    // (版本表某一行的版本号;全局动作传 ""),判据来自 spec 的 `ToolAction::scope`。
     callback open-url(url: string);
-    callback run-action(id: string);
+    callback run-action(id: string, version: string);
 
     // 三态判定(见文件头判据)
     property <bool> no-data: HostedState.versions.length == 0
@@ -69,6 +72,7 @@ export component HostedView inherits Rectangle {
         has_main_window: HostedState.has_main_window;
         has_stdout_log: HostedState.has_stdout_log;
         actions: HostedState.actions;
+        row-actions: HostedState.row-actions;
         // ── 存储可观测性字段转发(TASKS-STORAGE §2 B;键名逐字照 hosted_overview)──
         install_dir: HostedState.install_dir;
         install_files: HostedState.install_files;
@@ -97,7 +101,7 @@ export component HostedView inherits Rectangle {
         //   "retry" 若要分通道(local / remote)再加,当前 refresh 已覆盖。
         retry(channel) => { root.refresh(); }
         open-url(url) => { root.open-url(url); }
-        run-action(id) => { root.run-action(id); }
+        run-action(id, version) => { root.run-action(id, version); }
     }
 
     // ── 整页三态遮罩(只在「没有任何可用操作」时出现)──

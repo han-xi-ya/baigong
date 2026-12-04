@@ -79,6 +79,10 @@ export global HostedState {
     in property <bool> has_main_window: false;
     in property <bool> has_stdout_log: false;
     in property <[ActionItem]> actions;
+    // spec 声明 `scope = Version` 的动作(渲染在版本表**行内**,回调带该行版本号)。
+    // 分流判据单源 = `ToolAction::scope` → `capabilities.actions[].scope` → pump;
+    // 这里不放 id 名单(档案 #27:判据引用用符号名)。
+    in property <[ActionItem]> row-actions: [];
 
     // ── 存储可观测性(TASKS-STORAGE §2 B `hosted_overview` 下发键,名字逐字照契约,
     //    不许改名/造键;数值格式化单源 releaseinfo::human_size,UI 不再加工一次)──

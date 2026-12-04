@@ -150,7 +150,7 @@ component RailRow inherits Rectangle {
 
 export component NavRail inherits Rectangle {
     in property <[NavItem]> items;
-    // N1(UI-NAV P1):首页必须从任何页面可达 —— 固定「工作台」项 + 品牌可点
+    // N1(UI-NAV P1):首页必须从任何页面可达 —— 固定「工作台」项(品牌字已删,不再兼作手柄)
     in property <bool> home_selected: false;
     in-out property <int> selected: -1;
     callback home-picked();
@@ -167,16 +167,12 @@ export component NavRail inherits Rectangle {
         height: parent.height;
         padding: Theme.gap_sm;
         spacing: Theme.gap_xs / 2;   // 2px:行缝比行内间距小一档,列表才成「一组」
-        brand := Text {
-            text: "百工";
-            color: Theme.teal;
-            font-size: Theme.font_xl;
-            font-weight: 700;
-            vertical-stretch: 0;
-            // 品牌即"回首页"手柄(TouchArea 默认铺满父元素)
-            TouchArea { clicked => { root.home-picked(); } }
-        }
-        Rectangle { height: Theme.gap_sm; vertical-stretch: 0; }
+        // 品牌字(旧 brand := Text "百工" + 它下面 8px 垫块)已删:窗口标题栏已有「百工」,
+        // 左上角再写一遍是占地。删的是整块,不是只删文字留白 —— 实测(target/logo/{before,after}-RailLight.png
+        // 逐像素取「工作台」选中底色带):行带从 y 44..83 抬到 y 8..47,回收 36px
+        // (品牌 Text 实高 28px + 垫块 8px),底部「设置/捷径」块不动,多出的 36px 全进列表可用高度。
+        // 回首页手柄只剩下面那条固定「工作台」行(品牌字原本也调 home-picked(),删掉不丢功能);
+        // 屏读名称由各行 accessible-label 承担,窗口标题另有「百工」,不靠这块品牌字。
         RailRow {
             label: "工作台";
             active: root.home_selected;

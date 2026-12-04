@@ -252,6 +252,9 @@ export component HostedConsole inherits Rectangle {
     in property <bool> has_main_window: true;  // 未接线=显示唤窗钮(现状行为);spec 判定后由 Rust 置 false
     in property <bool> has_stdout_log: true;   // 未接线=日志区在场(现状行为);T-C 声明后空则隐藏
     in property <[ActionItem]> actions;
+    /// 版本行内要出的动作钮(spec `ToolAction.scope == Version`,由 pump 分流到此)。
+    /// 与 `actions` 同一份判据,UI 侧零 id 名单(档案 #27:判据引用用符号名)。
+    in property <[ActionItem]> row-actions;
 
     // ── 存储可观测性(TASKS-STORAGE §2 B;名字逐字照 hosted_overview 下发键,
     //    Rust 泵直写 HostedState,这里只转发。在场判据 = size_text != ""
@@ -280,7 +283,7 @@ export component HostedConsole inherits Rectangle {
     callback open-url(url: string);
     // 分通道重试:channel = "local"(本地账本)| "remote"(远端),互不拖累(§2.1)
     callback retry(channel: string);
-    callback run-action(id: string);
+    callback run-action(id: string, version: string);
 
     // 色档解析:tone 有效值 0..4,越界按中性;-1 回落旧映射(running 绿/external 蓝/absent 灰/其余琥珀)
     property <int> eff_tone: root.status_tone >= 0 && root.status_tone <= 4 ? root.status_tone
@@ -455,13 +458,16 @@ export component HostedConsole inherits Rectangle {
                 if root.tb-inline: SpecActions {
                     actions: root.actions;
                     busy: root.busy;
-                    run(id) => { root.run-action(id); }
+                    // 工具条 = 全局动作(判据 = spec 声明的 scope,分流在 pump),
+                    // 所以行上下文恒为 "":全局动作不该被塞一个无意义的空 version,
+                    // 这里传的是"没有行上下文",pump 因此不带 version 键。
+                    run(id) => { root.run-action(id, ""); }
                 }
             }
             if !root.tb-inline && root.actions.length > 0: SpecActions {
                 actions: root.actions;
                 busy: root.busy;
-                run(id) => { root.run-action(id); }
+                run(id) => { root.run-action(id, ""); }
             }
         }
 
@@ -496,7 +502,7 @@ export component HostedConsole inherits Rectangle {
                         enabled-state: !root.busy;
                         accessible-role: button;
                         accessible-label: "打开安装目录";
-                        clicked => { root.run-action("open_dir"); }
+                        clicked => { root.run-action("open_dir", ""); }
                     }
                     BaigongButton {
                         text: "复制";
@@ -537,7 +543,7 @@ export component HostedConsole inherits Rectangle {
                         enabled-state: !root.busy;
                         accessible-role: button;
                         accessible-label: "打开数据目录";
-                        clicked => { root.run-action("open_config_dir"); }
+                        clicked => { root.run-action("open_config_dir", ""); }
                     }
                     if root.data_size_text != "": SizeText {
                         // 数据组只报体积(任务书口径:路径+打开+体积+共享附注;
@@ -594,7 +600,7 @@ export component HostedConsole inherits Rectangle {
                     accessible-role: button;
                     accessible-label: root.shortcut_state == "stale"
                         ? "重新创建桌面快捷方式(指向当前使用版本)" : "创建桌面快捷方式";
-                    clicked => { root.run-action("create_shortcut"); }
+                    clicked => { root.run-action("create_shortcut", ""); }
                 }
                 // 仓库钮与旧版一样:repo_url 空整钮缺席;走 open-url 通道(pump 已接)
                 if root.show-repo: DividerLine {}
@@ -708,6 +714,8 @@ export component HostedConsole inherits Rectangle {
                     vertical-stretch: 0;
                     height: self.preferred-height;
                     title: "版本";
+                    row-actions: root.row-actions;
+                    run-action(id, version) => { root.run-action(id, version); }
                     rows: root.versions;
                     busy: root.busy;
                     install(v) => { root.install(v); }

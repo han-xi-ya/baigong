@@ -25,7 +25,10 @@ export { WheelWindow, ImeProbe } from "spike.slint";
 
 export component AppWindow inherits Window {
     title: "\u{767e}\u{5de5}"; // 百工
-    // 默认 1000×560,可缩到 640×440;更长的版本列表在页内滚动。
+    // 窗口图标(标题栏 ICON_SMALL + 任务栏 ICON_BIG,winit 两条都设,无需嵌 exe 资源)。
+    // 资产由 scripts/make-logo.py 纯几何生成,零字体依赖;16px 下混档像素为 0。
+    icon: @image-url("assets/logo.png");
+    // 默认 1080×560,可缩到 730×440;更长的版本列表在页内滚动。
     // 宽度不是拍出来的:版本表七列全显的物理下限 = 756px(推导见
     // components/version-table.slint 文件头,由列宽逐项累加),而
     // 表容器实宽 = 窗宽 − Theme.rail_w 200 − 分隔线 1 − 页内衬 gap_lg×2 32 = 窗宽 − 233
@@ -34,10 +37,19 @@ export component AppWindow inherits Window {
     // 旧默认 860 只给表 627:机主点名的五列(版本/状态/大小/发布/架构,下限 624)只剩
     // 3px 余量,形态/可信度两列(684/756)在默认尺寸永远显不出 —— 桌面工具上 7 列表
     // 在 860 里挤是物理事实,故抬默认宽,而不是把列硬塞进窄容器。
-    // min-width 仍 640:表 407 ≥ 保底档 395(列宽变更后由 380 上调),折叠按列优先级整列收起,不裁按钮。
-    preferred-width: 1000px;
+    // 保底档:无行级动作的模块仍是 640→表 407 ≥ 395;有行内钮的模块按下方 act-extra 右移。
+    //
+    // 2026-12-04 行级动作钮(ActionScope 修复)的几何后果,必须留痕:spec 声明
+    // `ToolAction.scope == Version` 的动作(airsnip 的「设为使用版本」)在版本行内出钮,
+    // 宽度 = `VCol.btn-row-act` 94 + gap_xs 4 = 98,`version-table.slint` 的 `root.act-extra`
+    // 把每一档折叠下限整体右移这个数(阈值仍是列宽累加,没有魔法数)。于是
+    //   全列(tier4)下限 = 731 + 98 = 829 → 窗宽 ≥ 829 + 233 = 1062
+    //   保底(tier0)下限 = 395 + 98 = 493 → 窗宽 ≥ 493 + 233 = 726
+    // 取 preferred 1080 / min 730。**没有行级动作的模块(frpc/openidea/flclash)act-extra = 0,
+    // 它们的每一档阈值与改动前逐字相同**(640 窗仍落 tier0),加宽只落在真有行内钮的页面。
+    preferred-width: 1080px;
     preferred-height: 560px;
-    min-width: 640px;
+    min-width: 730px;
     min-height: 440px;
     background: Theme.surface;
     default-font-family: Theme.ui_font;
@@ -72,7 +84,11 @@ export component AppWindow inherits Window {
     }
 
     // ── 命令面:UI 只发语义事件,bg-app 折叠为 Command enum ──
-    callback command(name: string, module: string, arg: string);
+    // `ctx` = **行上下文**(2026-12-04)。`action` 命令的 ctx 是版本表某一行的版本号
+    // (spec 声明 `scope = Version` 的动作必须带它);无行上下文的命令一律传 ""。
+    // 为什么不是把 version 拼进 arg:那会让 pump 反过来解析字符串猜语义,
+    // 而"这个动作要不要版本"的判据在 spec(`ToolAction::scope`),不在 UI 的编码格式里。
+    callback command(name: string, module: string, arg: string, ctx: string);
 
     NavRail {
         x: 0; y: 0;
@@ -81,13 +97,13 @@ export component AppWindow inherits Window {
         items: root.nav_items;
         home-selected: root.page == Page.home;
         selected <=> root.selected_nav;
-        home-picked() => { root.command("home", "", ""); }
+        home-picked() => { root.command("home", "", "", ""); }
         picked(i) => {
             if (i >= 0 && i < root.nav_items.length) {
-                root.command("open", root.nav_items[i].id, "");
+                root.command("open", root.nav_items[i].id, "", "");
             }
         }
-        open-settings() => { root.command("settings", "", ""); }
+        open-settings() => { root.command("settings", "", "", ""); }
     }
     Rectangle {
         x: Theme.rail_w; y: 0;
@@ -103,7 +119,7 @@ export component AppWindow inherits Window {
         key-pressed(event) => {
             if (root.confirm_open) {
                 if (event.text == "\u{1b}") {
-                    root.command("confirm-cancel", "", "");
+                    root.command("confirm-cancel", "", "", "");
                 }
                 return EventResult.accept;
             }
@@ -115,7 +131,7 @@ export component AppWindow inherits Window {
                 if (root.palette_open) {
                     root.palette_open = false;
                 } else {
-                    root.command("home", "", "");
+                    root.command("home", "", "", "");
                 }
                 return EventResult.accept;
             }
@@ -129,9 +145,9 @@ export component AppWindow inherits Window {
             height: parent.height;
             cards: root.cards;
             query <=> root.query;
-            open-module(id) => { root.command("open", id, ""); }
-            search(q) => { root.command("search", "", q); }
-            check-updates() => { root.command("check-updates", "", ""); }
+            open-module(id) => { root.command("open", id, "", ""); }
+            search(q) => { root.command("search", "", q, ""); }
+            check-updates() => { root.command("check-updates", "", "", ""); }
         }
         hosted := HostedView {
             visible: root.page == Page.hosted;
@@ -139,25 +155,29 @@ export component AppWindow inherits Window {
             width: parent.width;
             height: parent.height;
             module_name: root.current_module_name;
-            install(v) => { root.command("install", root.current_module, v); }
-            uninstall(v) => { root.command("uninstall", root.current_module, v); }
-            start() => { root.command("start", root.current_module, ""); }
-            stop() => { root.command("stop", root.current_module, ""); }
-            activate() => { root.command("activate", root.current_module, ""); }
-            refresh() => { root.command("refresh", root.current_module, ""); }
-            copy-line(l) => { root.command("copy", "", l); }
+            install(v) => { root.command("install", root.current_module, v, ""); }
+            uninstall(v) => { root.command("uninstall", root.current_module, v, ""); }
+            start() => { root.command("start", root.current_module, "", ""); }
+            stop() => { root.command("stop", root.current_module, "", ""); }
+            activate() => { root.command("activate", root.current_module, "", ""); }
+            refresh() => { root.command("refresh", root.current_module, "", ""); }
+            copy-line(l) => { root.command("copy", "", l, ""); }
             // 交 shell 打开链接 / 跑 spec 动作(装配根加 match 分支即生效)
-            open-url(u) => { root.command("open-url", root.current_module, u); }
-            run-action(id) => { root.command("action", root.current_module, id); }
+            open-url(u) => { root.command("open-url", root.current_module, u, ""); }
+            // 动作 + 行上下文:全局动作 version 传 ""(pump 因此**不带** version 键,
+            // 而不是塞一个空串假装指了版本);行级动作由版本表把该行版本号送进来。
+            run-action(id, version) => {
+                root.command("action", root.current_module, id, version);
+            }
         }
         settings := SettingsView {
             visible: root.page == Page.settings;
             x: 0; y: 0;
             width: parent.width;
             height: parent.height;
-            back() => { root.command("close-settings", "", ""); }
-            theme(mode) => { root.command("theme", "", mode); }
-            open-data-dir() => { root.command("open-data-dir", "", ""); }
+            back() => { root.command("close-settings", "", "", ""); }
+            theme(mode) => { root.command("theme", "", mode, ""); }
+            open-data-dir() => { root.command("open-data-dir", "", "", ""); }
         }
     }
 
@@ -173,7 +193,7 @@ export component AppWindow inherits Window {
             open: root.palette_open;
             hits: root.search_hits;
             query <=> root.query;
-            submit(id) => { root.command("open", id, ""); root.palette_open = false; }
+            submit(id) => { root.command("open", id, "", ""); root.palette_open = false; }
             closed() => { root.palette_open = false; }
         }
     }
@@ -185,7 +205,7 @@ export component AppWindow inherits Window {
         forward-focus: cdlg;
         key-pressed(event) => {
             if (event.text == "\u{1b}") {
-                root.command("confirm-cancel", "", "");
+                root.command("confirm-cancel", "", "", "");
                 return EventResult.accept;
             }
             return EventResult.reject;
@@ -205,8 +225,8 @@ export component AppWindow inherits Window {
             title: root.confirm_title;
             body: root.confirm_body;
             danger: true;
-            confirmed() => { root.command("confirm-ok", "", ""); }
-            cancelled() => { root.command("confirm-cancel", "", ""); }
+            confirmed() => { root.command("confirm-ok", "", "", ""); }
+            cancelled() => { root.command("confirm-cancel", "", "", ""); }
         }
     }
 }

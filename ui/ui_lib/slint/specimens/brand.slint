@@ -1,0 +1,103 @@
+// specimens/brand.slint —— 品牌件自检:导航栏顶部几何(机主 2026-12-04:标题栏已有「百工」,左上角品牌字删除并回收空间)
+// + logo 图标多尺寸/深浅底对照(16px 是标题栏实际尺寸)。
+//
+// 出图(仓库根执行;截图尺寸取窗口 min-*,档案 #25):
+//   slint-viewer.exe ui/ui_lib/slint/specimens/brand.slint --component RailLight --screenshot target/logo/rail-light.png
+//   slint-viewer.exe ui/ui_lib/slint/specimens/brand.slint --component RailDark  --screenshot target/logo/rail-dark.png
+//   slint-viewer.exe ui/ui_lib/slint/specimens/brand.slint --component IconLight --screenshot target/logo/icon-light.png
+//   slint-viewer.exe ui/ui_lib/slint/specimens/brand.slint --component IconDark  --screenshot target/logo/icon-dark.png
+// 图标本体由 scripts/make-logo.py 纯几何生成(零字体依赖),这里只验证 Slint 自己的缩放结果。
+import { Theme } from "../theme.slint";
+import { NavRail, NavItem } from "../components/navrail.slint";
+
+// ── 导航栏:440px 高 = AppWindow min-height,用来直接比对品牌字删除前后列表可用高度 ──
+component RailDemo inherits Rectangle {
+    in-out property <bool> dark;
+    dark <=> Theme.is-dark;
+
+    width: Theme.rail_w;
+    height: 440px;
+
+    rail := NavRail {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        home_selected: true;
+        items: [
+            { id: "airsnip", name: "AirSnip 截图", status: "stopped", has_update: false },
+            { id: "frpc", name: "frp 联调", status: "running", has_update: false },
+            { id: "openidea", name: "OpenIDEA", status: "external", has_update: true },
+        ];
+    }
+}
+
+export component RailLight inherits Window {
+    preferred-width: 200px;
+    preferred-height: 440px;
+    min-width: 200px;
+    min-height: 440px;
+    background: Theme.surface;
+    body := RailDemo { dark: false; x: 0; y: 0; width: parent.width; height: parent.height; }
+}
+
+export component RailDark inherits Window {
+    preferred-width: 200px;
+    preferred-height: 440px;
+    min-width: 200px;
+    min-height: 440px;
+    background: Theme.surface;
+    body := RailDemo { dark: true; x: 0; y: 0; width: parent.width; height: parent.height; }
+}
+
+// ── 图标对照:同一 @image-url 在 16/24/32/48/64/128 下的 Slint 缩放结果 ──
+// 显式坐标,不进嵌套布局(坑 #2;HorizontalLayout 无 vertical-alignment,已实测报错)
+// 底边对齐到同一基线,尺寸数字落在基线下方(绝对 y 与 sz 无关)
+component IconCell inherits Rectangle {
+    in property <length> sz;
+    in property <string> cap;
+
+    width: root.sz; height: root.sz;
+
+    img := Image { x: 0; y: 0; width: parent.width; height: parent.height;
+        source: @image-url("../assets/logo.png"); }
+    txt := Text {
+        x: -Theme.gap_md; y: parent.height + 6px; width: parent.width + Theme.gap_md * 2;
+        text: root.cap; color: Theme.text_3; font-size: Theme.font_micro;
+        horizontal-alignment: center;
+    }
+}
+
+component IconRow inherits Rectangle {
+    in-out property <bool> dark;
+    dark <=> Theme.is-dark;
+
+    width: 420px;
+    height: 200px;
+    background: Theme.chrome;
+
+    // 底边统一落在 y=156(组件根不许引用 parent,故 y 在实例作用域写)
+    c16 := IconCell { x: Theme.gap_md; y: 140px; sz: 16px; cap: "16"; }
+    c24 := IconCell { x: 40px; y: 132px; sz: 24px; cap: "24"; }
+    c32 := IconCell { x: 76px; y: 124px; sz: 32px; cap: "32"; }
+    c48 := IconCell { x: 120px; y: 108px; sz: 48px; cap: "48"; }
+    c64 := IconCell { x: 180px; y: 92px; sz: 64px; cap: "64"; }
+    c128 := IconCell { x: 256px; y: 28px; sz: 128px; cap: "128"; }
+}
+
+export component IconLight inherits Window {
+    preferred-width: 420px;
+    preferred-height: 200px;
+    min-width: 420px;
+    min-height: 200px;
+    background: Theme.surface;
+    body := IconRow { dark: false; x: 0; y: 0; width: parent.width; height: parent.height; }
+}
+
+export component IconDark inherits Window {
+    preferred-width: 420px;
+    preferred-height: 200px;
+    min-width: 420px;
+    min-height: 200px;
+    background: Theme.surface;
+    body := IconRow { dark: true; x: 0; y: 0; width: parent.width; height: parent.height; }
+}
