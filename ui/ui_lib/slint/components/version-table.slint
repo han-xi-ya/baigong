@@ -182,6 +182,12 @@ export component VersionTable inherits Rectangle {
     in property <string> title: "版本";
     in property <[VersionRow]> rows;
     in property <bool> busy: false;
+    /// 装卸链是否已接线(2026-12-04 D39 只读半步):包渠道形态(MSIX)的安装/卸载
+    /// 还没接线 → 行内那颗钮整件缺席,原位改说"装卸未接线"。
+    /// 为什么不灰着留一颗:灰钮仍能被点,点了只能拿拒语 —— 那是把未实现摆成可用
+    /// (档案 #32;同 `host_view::ActionSupport::Unwired` 不下发的理由)。
+    /// 为什么还要留一行字而不是整列消失:整列消失会让人以为表格坏了。
+    in property <bool> install-wired: true;
     // spec 声明 `scope = Version` 的动作(pump 已从 capabilities.actions 按作用面分好流):
     // 每行的那颗钮都带**该行自己的**版本号送出去 —— 这就是机主报的「设为使用版本不太好用」
     // 的断链处(旧链路只有 id,没有版本)。UI 不做 id 名单判断,只按作用面渲染。
@@ -458,7 +464,7 @@ export component VersionTable inherits Rectangle {
                             width: parent.width;
                             height: Theme.btn_h_row;
                             spacing: Theme.gap_xs;
-                            BaigongButton {
+                            if root.install-wired: BaigongButton {
                                 // 行内钮权重纪律(ControlSystem 2026-12-04):一屏一颗 primary 归页头「启动」,
                                 // 行内安装=quiet、卸载=danger(静置中性 hover 才红)。
                                 text: r.installed ? "卸载" : "安装";
@@ -472,6 +478,13 @@ export component VersionTable inherits Rectangle {
                                     if (r.installed) { root.uninstall(r.version); }
                                     else { root.install(r.version); }
                                 }
+                            }
+                            if !root.install-wired: Text {
+                                text: "装卸未接线";
+                                color: Theme.text_3;
+                                font-size: Theme.font_xs;
+                                vertical-alignment: center;
+                                horizontal-stretch: 0;
                             }
                             // ── 行级动作钮(spec `scope = Version`:「设为使用版本」这类) ──
                             // 版本号取**本行的 r.version**,不是任何"当前值":这正是旧链路

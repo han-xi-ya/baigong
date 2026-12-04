@@ -1,126 +1,34 @@
 //! nanazip —— 方言层:只写**包渠道形态特有**的语义(三态判定链、卸载/删缓存两动作、AUMID
-//! 激活与终结红线、stable 入列闸)。通用面零复刻:列表/下载 = [`bg_artifact::fetch`],可信缓存
-//! + 双层核验 = [`bg_artifact::packagecache`] + [`bg_artifact::msix`],部署通道 = `bg_win32::apppackage`。
+//! 激活与终结红线、stable 入列闸)。通用面零复刻:列表/下载 = [`bg_artifact::fetch`];
+//! 可信缓存与双层核验 = [`bg_artifact::packagecache`] + [`bg_artifact::msix`];
+//! 部署通道 = `bg_win32::apppackage`。
 //! **零副作用**:不发 PowerShell、不装/卸/激活、不写注册表、不建快捷方式、不弹窗;网络只在
 //! [`Module::update_check`] 走引擎 fetch。接线点清单、摘要硬闸与展示档的分层论证、各闸的 hanxi
 //! 出处全文见 `spec.rs`(方言 ≤300 行是 xtask dialect 闸,长文只写一处)。
+//! **三态判定链拆在 `status.rs`**(2026-12-04 收方言预算:拆的是文件不是判据,类型/话术/闸序
+//! 一字未改,`mod.rs` re-export 后装配根与测试的引用面不变)。
 //! **不覆写 `rpc`**:差异全是数据(Spec 直读)或纯函数(装配根直调),无 RPC 投影的行为面;
 //! `Spec::actions` 的 `packages.remove_cache` 由装配根在 `hosted_action` 截获并调 [`remove_cached`]。
 
 pub mod spec;
+pub mod status;
+
+pub use status::{Gap, PackageStatus, Registration, TriState};
 
 use std::path::Path;
 
 use async_trait::async_trait;
 use bg_artifact::fetch::Release;
-use bg_artifact::packagecache::{self, CachedPackage, InstallPlan, PackageCache};
+use bg_artifact::packagecache::{self, InstallPlan, PackageCache};
 use bg_artifact::spec::{PackageIdentity, Residue, Spec};
 use bg_artifact::versioncmp::Version;
 use bg_artifact::Result as ArtifactResult;
-use serde::{Deserialize, Serialize};
 
 use crate::trait_::{Module, ModuleKind, UpdateInfo};
 
 /// Spec 公开访问器(装配根/UI/测试单源,同 airsnip/flclash 形态)。
 pub fn spec() -> &'static Spec {
     &spec::SPEC
-}
-
-/// 包注册快照,由装配根从 `bg_win32::apppackage::query` 的 `Package` 映射(字段同名直读)。
-/// **查询失败必须回 Err,不许拿 `None` 冒充"未安装"**(把"不知道"说成"没装"即谎报)。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Registration {
-    pub name: String,
-    pub family: String,
-    pub publisher: String,
-    pub version: String,
-    pub package_full_name: String,
-}
-
-impl Registration {
-    /// 身份三元组全等 = 同一条命;**大小写敏感**(同 `bg_win32::apppackage::Package::
-    /// matches_identity` 的 `-ceq`)。framework/资源包排除留在查询侧;`version` 不是身份。
-    pub fn matches(&self, id: &PackageIdentity) -> bool {
-        self.name == id.package_name
-            && self.family == id.package_family
-            && self.publisher == id.publisher
-    }
-}
-
-/// 三态。**缓存与注册是两条独立命**,没有"缓存 + 未装 = 已装"的合并:hanxi 卸载后缓存仍在
-/// (`service.go:166,348`),拿目录当已装必然说谎(§5 反例、MODULES.md:60,134)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum TriState {
-    NotInstalled,
-    /// 有缓存、无注册:包已下载并核验通过,但**没装进系统**
-    CachedOnly,
-    Registered,
-}
-
-/// 目标版本与在册版本的关系(§4.6 降级双闸的输入)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum Gap {
-    /// 无注册:这是安装,不是升降级
-    NotRegistered,
-    /// 全等(`Msix::version_equal_gate` 的成功态)
-    Equal,
-    Upgrade,
-    /// 更低 ⇒ 显式 allow_downgrade + 部署前竞态复查询;Unknown = 版本串解析不了,不猜序
-    Downgrade,
-    Unknown,
-}
-
-/// 缓存轴 + 注册轴的合并视图 = 三态判定链的输入(两轴各来自引擎与装配根,方言不查系统)。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PackageStatus {
-    pub registered: Option<Registration>,
-    /// 引擎 `list_cached` 的产物(复验不过的条目不在这里:宁缺毋假)
-    pub cached: Vec<String>,
-}
-
-impl PackageStatus {
-    pub fn new(registered: Option<Registration>, cached: &[CachedPackage]) -> Self {
-        Self { registered, cached: cached.iter().map(|c| c.version.clone()).collect() }
-    }
-    /// 判定链:注册优先(唯一真相);缓存只在无注册时把"未安装"抬成"已缓存"。
-    pub fn state(&self) -> TriState {
-        match (&self.registered, self.cached.is_empty()) {
-            (Some(_), _) => TriState::Registered,
-            (None, false) => TriState::CachedOnly,
-            (None, true) => TriState::NotInstalled,
-        }
-    }
-    /// 三态文案单源(§7 判据 5):`CachedOnly` 明说"没装进系统"(台账反例的正面写法);
-    /// `Registered` 恒附"运行中不可知"——无 JobObject/探活,外部实例不可见也不分档(§5、:1403)。
-    pub fn phrase(&self) -> String {
-        let v = self.registered.as_ref().map(|r| r.version.as_str());
-        match self.state() {
-            TriState::NotInstalled => "未安装(本机无包注册)".to_string(),
-            TriState::CachedOnly => {
-                format!("已缓存未安装:已下载并核验 {} 个安装包,但尚未部署进系统", self.cached.len())
-            }
-            TriState::Registered => format!(
-                "已注册{};是否在运行不可知(不托管进程,外部实例不进状态表)",
-                v.map(|v| format!(" v{v}")).unwrap_or_default()
-            ),
-        }
-    }
-    /// 目标版本相对在册版本的升降级(数值分段比较,不用字典序:0.10 < 0.9 的陷阱)。
-    pub fn gap(&self, target: &str) -> Gap {
-        let Some(reg) = &self.registered else {
-            return Gap::NotRegistered;
-        };
-        let (got, want) = (Version::parse(&reg.version), Version::parse(target));
-        let (Some(got), Some(want)) = (got, want) else {
-            return Gap::Unknown;
-        };
-        match want.cmp(&got) {
-            std::cmp::Ordering::Greater => Gap::Upgrade,
-            std::cmp::Ordering::Equal => Gap::Equal,
-            std::cmp::Ordering::Less => Gap::Downgrade,
-        }
-    }
 }
 
 /// 可信缓存视图(`versions/nanazip/packages/`,hanxi manager.go:31)。零 IO:只派生路径与槽。
@@ -177,7 +85,10 @@ pub struct Candidate {
 pub fn hard_sha256(digest: Option<&str>) -> Option<String> {
     let raw = digest.map(str::trim).filter(|s| !s.is_empty())?;
     let hex = raw.strip_prefix("sha256:").unwrap_or(raw);
-    let ok = hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    let ok = hex.len() == 64
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
     ok.then(|| hex.to_string())
 }
 
@@ -187,7 +98,11 @@ pub fn stable_candidate(r: &Release) -> Result<Candidate, Rejection> {
         return Err(Rejection::Prerelease);
     }
     // tag 原文优先(hanxi 用 item.TagName 构资产名);站点来源无 tag 时回落归一化值
-    let tag = if r.tag.is_empty() { r.version.as_str() } else { r.tag.as_str() };
+    let tag = if r.tag.is_empty() {
+        r.version.as_str()
+    } else {
+        r.tag.as_str()
+    };
     if packagecache::check_version_shape(tag).is_err() {
         return Err(Rejection::TagShape);
     }
@@ -209,7 +124,9 @@ pub fn stable_candidate(r: &Release) -> Result<Candidate, Rejection> {
 
 /// 版本表入列集(只过滤不改序;降序由 `fetch::sort_releases` 负责)。
 pub fn gate_releases(list: &[Release]) -> Vec<Candidate> {
-    list.iter().filter_map(|r| stable_candidate(r).ok()).collect()
+    list.iter()
+        .filter_map(|r| stable_candidate(r).ok())
+        .collect()
 }
 
 /// **百工新增的雷达判定**(hanxi 没接 `UpdateChecker`,PLAN_REMAINING_WORK.md:60,178,184)。
@@ -243,7 +160,11 @@ pub struct Activation {
 /// 三元组拒空白与 `*?` `\r\n`;AppID 拒空白与 `!` `\` `/` `\r` `\n`)。**额外一闸(百工新增)**:
 /// FamilyName 含 `!` 会让 AUMID 分隔符不唯一(hanxi 因身份是包内常量没查它)。
 pub fn activation(id: &PackageIdentity) -> Result<Activation, String> {
-    let trio = [("包名", &id.package_name), ("包族名", &id.package_family), ("发布者", &id.publisher)];
+    let trio = [
+        ("包名", &id.package_name),
+        ("包族名", &id.package_family),
+        ("发布者", &id.publisher),
+    ];
     for (what, v) in trio {
         if v.trim().is_empty() {
             return Err(format!("{what}为空,无从激活"));
@@ -260,7 +181,11 @@ pub fn activation(id: &PackageIdentity) -> Result<Activation, String> {
         return Err("应用标识无效(拒 ! \\ / 换行:注入面)".to_string());
     }
     let aumid = format!("{}!{app}", id.package_family);
-    Ok(Activation { exe: "explorer.exe", arg: format!("shell:AppsFolder\\{aumid}"), aumid })
+    Ok(Activation {
+        exe: "explorer.exe",
+        arg: format!("shell:AppsFolder\\{aumid}"),
+        aumid,
+    })
 }
 
 /// **终结通道 = 无**(§5 红线):激活拉起的进程在 JobObject 与句柄体系外,百工既看不见也绝不
@@ -297,7 +222,9 @@ impl Module for Nanazip {
             installed: None,
             latest: top.version,
             is_pre: false,
-            notes: Some("入列闸:非 Draft ∧ 非 Prerelease ∧ 四段 tag ∧ 精确名 ∧ GitHub sha256 合规".into()),
+            notes: Some(
+                "入列闸:非 Draft ∧ 非 Prerelease ∧ 四段 tag ∧ 精确名 ∧ GitHub sha256 合规".into(),
+            ),
         }))
     }
 }

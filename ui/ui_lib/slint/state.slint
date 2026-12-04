@@ -82,6 +82,13 @@ export global HostedState {
     // hanxi 仅 Snipaste 方言视图有分通道重试)
     in property <string> installed_error: "";
     in property <string> remote_error: "";
+    // ── 包渠道形态(MSIX)四键,2026-12-04 D39 只读半步;后端下发键逐字照搬 ──
+    // 为什么放这里而不是让 UI 自己按模块 id 判:UI 一旦挂 id 名单就有第二份事实(档案 #2),
+    // 而"这个形态有没有进程可托管 / 装卸链接没接线"是装配根与 spec 的判据。
+    in property <bool> manages_process: true;
+    in property <bool> package_channel: false;
+    in property <string> package_phrase: "";
+    in property <bool> install_wired: true;
     in property <string> config_dir: "";
     in property <string> repo_url: "";
     // 仓库地址的显示分段(Slint 1.19 字符串无 substring/indexOf,中段省略只能由装配根切好

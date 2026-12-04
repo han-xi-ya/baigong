@@ -1629,11 +1629,12 @@ fn terminate_button_reaches_all_declaring_modules() {
             );
         }
     }
-    // 在册的四个托管模块(airsnip/openidea/frpc/flclash)都该走到"声明了"这一支;
-    // 数量变了说明模块表动了 —— 这条闸的覆盖面要跟着人核对,不许静默缩水。
+    // 在册的五个托管模块里,四个解包形态(airsnip/openidea/frpc/flclash)都该走到
+    // "声明了"这一支;第五个 nanazip 是包渠道形态(零托管进程、无外部实例分档),
+    // 落在 silent 那一支 —— 数量变了说明模块表动了,这条闸的覆盖面要跟着人核对,不许静默缩水。
     assert_eq!(
         declaring + silent,
-        4,
+        5,
         "在册托管模块数变了(现判出 {declaring} 个有钮 + {silent} 个无钮):按边表核对新模块的分档"
     );
     assert!(

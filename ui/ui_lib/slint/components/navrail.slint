@@ -44,6 +44,12 @@ global NavWords {
         if (it.status == "running") { return it.name + " 正在百工里运行。"; }
         if (it.status == "external") { return it.name + " 由外部启动着,百工能接管窗口。"; }
         if (it.status == "stopped") { return it.name + " 已安装,当前没在运行。"; }
+        // 包渠道形态(MSIX):没有可托管的进程,所以这一档既不是"没装"也不是"探活失败"。
+        // 为什么必须在词表里点名:落到 "absent" 那句「还没安装」会对一个已注册的系统包
+        // 说谎,而导航徽标与托管页共用这套词(判据单源 bg_app::pkgchan::STATUS_UNMANAGED)。
+        if (it.status == "unmanaged") {
+            return it.name + " 以系统包方式注册,百工不托管它的进程(要打开用页里的「激活」)。";
+        }
         if (it.status == "absent") { return it.name + " 还没安装,打开后可以装。"; }
         return it.name + " 状态未知,打开页面再取一次。";
     }

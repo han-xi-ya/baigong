@@ -39,7 +39,11 @@ fn dispatch_roundtrip_offline() {
         };
         assert_eq!(channel, "catalog");
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(v.as_array().unwrap().len(), 4, "骨架模块数");
+        assert_eq!(
+            v.as_array().unwrap().len(),
+            5,
+            "已注册模块数(含包渠道形态 nanazip)"
+        );
 
         // Search:别名"内网穿透"命中 frpc(拼音/中文面)
         bootstrap::dispatch(

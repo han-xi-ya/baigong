@@ -32,6 +32,7 @@ pub struct Core {
 
 pub mod bootstrap;
 pub mod host_view;
+pub mod pkgchan;
 pub mod pump;
 pub mod radar;
 pub mod settings;

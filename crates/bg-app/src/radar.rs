@@ -138,12 +138,26 @@ pub async fn check_one(core: &Arc<Core>, id: &str) -> Result<Option<Hit>, String
         return Ok(None);
     }
 
-    let tree = Tree::open(core.versions_root.clone(), spec);
-    let metas = tree.list().map_err(|e| format!("读落位账本: {e}"))?;
-    let installed = best_installed(
-        spec,
-        &metas.into_iter().map(|m| m.version).collect::<Vec<_>>(),
-    );
+    // 已装真相两档(判据与总览同源 = install_channel.proof(),不另立 id 名单):
+    //  · 解包形态:versions/ 账本;
+    //  · 包渠道形态:**包注册查询**。拿 Tree 判包渠道 = 树里恒为空 ⇒ 雷达永远哑
+    //    (TASKS-NANAZIP §8 接线点 4;nanazip 的 `update_check` 之所以只能回
+    //    `installed: None`,就是因为方言拿不到注册查询)。
+    // 查询失败按"不知道"处理并回 Err:本轮该模块记为判定失败(雷达口径 = 失败保持原状),
+    // **不许当成"未安装"去灭灯**(档案 #18/#32 同族:灭灯必须是"追平了"的事实)。
+    let installed: Option<String> = if crate::pkgchan::is_package_channel(spec) {
+        match crate::pkgchan::registered_version(spec, crate::pkgchan::system_probe()).await {
+            Ok(v) => v,
+            Err(e) => return Err(format!("包注册查询失败:{e}")),
+        }
+    } else {
+        let tree = Tree::open(core.versions_root.clone(), spec);
+        let metas = tree.list().map_err(|e| format!("读落位账本: {e}"))?;
+        best_installed(
+            spec,
+            &metas.into_iter().map(|m| m.version).collect::<Vec<_>>(),
+        )
+    };
 
     let releases = fetch::gate_releases(
         spec,
@@ -151,6 +165,17 @@ pub async fn check_one(core: &Arc<Core>, id: &str) -> Result<Option<Hit>, String
             .await
             .map_err(|e| format!("远端不可达: {e}"))?,
     );
+    // 包渠道再加一道形态闸:资产名不精确(`NanaZip_<tag>.msixbundle`)或缺合规 sha256 的
+    // release **不可追**,亮灯了也装不上(判据单源在方言 `nanazip::stable_candidate`,
+    // 这里只按它筛列表,不复刻闸序)。
+    let releases = if crate::pkgchan::is_package_channel(spec) {
+        releases
+            .into_iter()
+            .filter(|r| bg_modules::nanazip::stable_candidate(r).is_ok())
+            .collect()
+    } else {
+        releases
+    };
     // 下限闸在雷达列表同样生效:低于托管下限的版本不该点亮"可用更新"
     // (装了也起不来却说"有更新"= 谎报;出局位置照 hanxi piik
     // `version/remote.go:44-47,261-263`「宁拒不猜」,列表层一次收口)。

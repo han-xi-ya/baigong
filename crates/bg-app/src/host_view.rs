@@ -235,6 +235,16 @@ pub const BAND_SLOTS: &[(&str, &str)] = &[
     ("open_repo", SLOT_BAND_REPO),
 ];
 
+/// 该形态的**装卸链是否已接线**(2026-12-04,D39 只读半步)。
+///
+/// 为什么需要这一位而不是让 UI 按形态自己猜:包渠道(MSIX)的安装/卸载链还没接
+/// (TASKS-NANAZIP §8 的 1/2 项),此时摆出「安装」钮,点了只能拿一句拒语 ——
+/// 与既有纪律「明知未接线还标成可用就是谎报」同一条(`ActionSupport::Unwired`)。
+/// 接线完成后把本函数改成"按通道的实际实现档判定"即可,UI 与泵零改动。
+pub fn install_chain_wired(spec: &Spec) -> bool {
+    !crate::pkgchan::is_package_channel(spec)
+}
+
 /// 单条动作的能力位读数(**比较只写在这一处**):`Wired` = 有真 handler。
 fn is_wired(a: &bg_artifact::spec::ToolAction) -> bool {
     a.served == bg_artifact::spec::ActionSupport::Wired

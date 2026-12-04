@@ -226,10 +226,22 @@ async fn dispatch_hosted(
         return Reply::err(format!("module {module} is not hosted"));
     };
     let tree = Tree::open(core.versions_root.clone(), spec);
+    // 包渠道形态(MSIX)的本地轴不来自目录树 —— 已装真相是**包注册查询**(D39 只读半步)。
+    // 判据取 `install_channel.proof()`,不取 id 名单:名单与 spec 迟早漂成两个事实(档案 #2)。
+    let package = crate::pkgchan::is_package_channel(spec);
 
     match call {
         // 总览:已装(meta)+ 远端(尽力;断网只回已装)+ 实例状态(页一次拉齐)
-        HostedCommand::Overview => hosted_overview(core, &tree, spec).await,
+        HostedCommand::Overview if package => {
+            let facts = crate::pkgchan::local_facts(
+                spec,
+                core.versions_root.clone(),
+                crate::pkgchan::system_probe(),
+            )
+            .await;
+            hosted_overview(core, &tree, spec, Some(facts)).await
+        }
+        HostedCommand::Overview => hosted_overview(core, &tree, spec, None).await,
         HostedCommand::ListRemote => match fetch::releases(&spec.source).await {
             // 下限闸在列表层出局(hanxi piik `version/remote.go:44-47,261-263`「宁拒不猜」,
             // 出局点在 parseReleasesBody = 列表构造时,不在消费侧)。导入链/Start 链
@@ -245,6 +257,21 @@ async fn dispatch_hosted(
             }
             Err(e) => Reply::err(e),
         },
+        // 激活 = AUMID 打开(只读半步里**已接**的一档:先 query 确认在册再激活)
+        HostedCommand::Activate if package => {
+            crate::pkgchan::activate(spec, crate::pkgchan::system_probe()).await
+        }
+        // 安装 / 卸载 / 启动 / 停止:包渠道的装卸链**还没接线**(D39 只做了只读那半)。
+        // 在这里就拒,不落到 Tree/Guard 拿空 exe 目录做无意义动作;拒语点名"哪一半没接",
+        // 机主才知道是没做而不是坏了(档案 #32:不许把未实现当成功)。
+        HostedCommand::Install { .. }
+        | HostedCommand::Uninstall { .. }
+        | HostedCommand::Start
+        | HostedCommand::Stop
+            if package =>
+        {
+            crate::pkgchan::refuse(spec, hosted_call_name(call))
+        }
         HostedCommand::Install { version } => {
             hosted_install(core, request_id, &tree, spec, version.clone()).await
         }
@@ -252,6 +279,19 @@ async fn dispatch_hosted(
         HostedCommand::Start => with_guard(core, &tree, spec, GuardOp::Start).await,
         HostedCommand::Stop => with_guard(core, &tree, spec, GuardOp::Stop).await,
         HostedCommand::Activate => with_guard(core, &tree, spec, GuardOp::Activate).await,
+    }
+}
+
+/// 托管动词的**人话名字**,只用于拒语/日志(命令面本身是类型化的,这里不另立路由表)。
+fn hosted_call_name(call: &HostedCommand) -> &'static str {
+    match call {
+        HostedCommand::Overview => "总览",
+        HostedCommand::ListRemote => "远端版本列表",
+        HostedCommand::Install { .. } => "安装",
+        HostedCommand::Uninstall { .. } => "卸载",
+        HostedCommand::Start => "启动",
+        HostedCommand::Stop => "停止",
+        HostedCommand::Activate => "激活",
     }
 }
 
@@ -285,6 +325,12 @@ pub const MUTATING_ACTIONS: &[&str] = &[
     "set_active",
     "uninstall",
     "import_local",
+    // 包渠道的第四个动词(2026-12-04 nanazip 进编译):删缓存改的是磁盘事实,
+    // 回执落屏后必须重拉总览,否则界面继续挂着"缓存里还有那一份"的旧账。
+    // 它当前是 `ActionSupport::Unwired`(装卸链未接线,UI 不下发也执行不到),
+    // 但**名单是引擎面的**:先登记,接线那天不会漏(`storage_backend` 的 SyncReceipt 闸
+    // 就是钉这个方向的 —— 漏登记的表现是回执后界面停在旧值,不是报错)。
+    "packages.remove_cache",
     // 强杀改的是「场上有没有这个实例」这条事实:回执落屏后必须重拉总览,
     // 否则界面继续挂着刚被结束掉的那个 pid(任务书 §4-4 的验收点就是它)
     crate::host_view::TERMINATE_ACTION,
@@ -594,6 +640,13 @@ pub(crate) async fn instance_probe(
     spec: &'static bg_artifact::spec::Spec,
     exe_dir: Option<std::path::PathBuf>,
 ) -> (String, Option<u32>) {
+    // 包渠道形态(MSIX)**零托管进程**(`nanazip::KILL_CHANNEL = None`),没有可探的对象,
+    // 所以在这里就分叉给 `unmanaged`。绝不能落到下面那档 `exe_dir=None → absent`:
+    // 状态词表里 `absent` = 「还没安装」,对一个已注册的系统包就是说谎;而总览与常驻轮询
+    // 共用这一条判据(单源要求见本函数头注),漏一处就是"徽标每 5 秒自己说没装"。
+    if crate::pkgchan::is_package_channel(spec) {
+        return (crate::pkgchan::STATUS_UNMANAGED.to_string(), None);
+    }
     let Some(dir) = exe_dir else {
         return ("absent".to_string(), None);
     };
@@ -1174,45 +1227,105 @@ async fn win_command_flow(
     ))
 }
 
+/// 总览的**本地轴**采集结果:两种形态(解包 / 包渠道)共用同一个形状,
+/// 下游代码因此不需要再分叉一次(分叉只发生在 `dispatch_hosted` 那一处)。
+///
+/// 为什么是结构体而不是六元组:元组注解会被 clippy `type_complexity` 拒,
+/// 而更重要的是这六个位各有语义(`installed` 与 `current` 是两个概念 —— 前者是账本,
+/// 后者是"正在使用的那一个"),结构体字段名就是这层区分本身。
+struct LocalAxis {
+    installed: Vec<String>,
+    installed_error: Option<String>,
+    current: Option<String>,
+    status: String,
+    pid: Option<u32>,
+    exe_dir: Option<std::path::PathBuf>,
+}
+
 async fn hosted_overview(
     core: &Arc<Core>,
     tree: &Tree<'_>,
     spec: &'static bg_artifact::spec::Spec,
+    package: Option<crate::pkgchan::Facts>,
 ) -> Reply {
+    // ── 本地轴两档(分叉点唯一在 `dispatch_hosted`,判据 = install_channel.proof())──
+    //  · 解包形态:已装 = versions/ 账本 meta;当前版本 = active 指针(失效回落最新已装);
+    //    实例档 = [`instance_probe`] 现探。
+    //  · 包渠道形态(MSIX):已装 = **包注册查询**;当前版本 = 在册版本(没有 active 指针);
+    //    实例档 = `unmanaged`(零托管进程);缓存轴另有一列 —— 缓存与注册是**两条独立命**
+    //    (§9 三态;拿缓存当已装必然说谎)。
+    // 话术与缓存清单在 move 进本地轴之前先抄出来(下发 JSON 要用,不重读第二遍系统)。
+    let package_view: Option<(String, Vec<String>, Option<String>)> = package
+        .as_ref()
+        .map(|f| (f.phrase.clone(), f.cached.clone(), f.cached_error.clone()));
     // 通道分离(§1-6:hanxi 只有 Snipaste 方言视图有,百工通用化):本地账本读败
     // 不再整页失败,installed/installed_error 各走各的,远端与实例状态照常下发。
-    let (installed, installed_error): (Vec<bg_artifact::tree::Meta>, Option<String>) =
-        match tree.list() {
-            Ok(v) => (v, None),
-            Err(e) => {
-                tracing::warn!(%e, "本地账本读取失败(不拖累远端通道)");
-                (Vec::new(), Some(e.to_string()))
+    let axis = match package {
+        Some(f) => LocalAxis {
+            installed: f.installed.clone(),
+            // 两轴各自失败各自报:注册查询失败与缓存读失败不能互相顶掉
+            installed_error: f.installed_error.clone().or_else(|| {
+                f.cached_error
+                    .clone()
+                    .map(|e| format!("注册轴正常,缓存轴:{e}"))
+            }),
+            current: f.current.clone(),
+            status: f.status.to_string(),
+            pid: None,
+            exe_dir: None,
+        },
+        None => {
+            // 一次读、一次报:错误档与空账本是两种事实(空 = 没装过,不是读不出)
+            let (metas, installed_error): (Vec<bg_artifact::tree::Meta>, Option<String>) =
+                match tree.list() {
+                    Ok(v) => (v, None),
+                    Err(e) => {
+                        tracing::warn!(%e, "本地账本读取失败(不拖累远端通道)");
+                        (Vec::new(), Some(e.to_string()))
+                    }
+                };
+            // 当前**使用**版本:active 指针优先、失效回落最新已装(tree.rs::resolve_current,
+            // 判据照 hanxi airsnip service.go:600-616)。红点判据仍按"已装里最好的版本"算,
+            // 那是另一个概念(radar.rs:105「切 active 不重判是上游设计」),两处不许互相串。
+            let current = tree
+                .current_version()
+                .ok()
+                .flatten()
+                .or_else(|| metas.first().map(|m| m.version.clone()));
+            // 实例状态:有落位才探(零副作用)。判据链单源在 [`instance_probe`] —— 总览与
+            // 「结束外部实例」共用它(两处各写一遍 = 「界面看到的 pid」与「后端动的 pid」
+            // 能漂到两个人身上,档案 #2/#29 同族)。
+            // 落位根在总览里要用三次(探活目标 / install_dir 下发 / 安装目录体积),先绑出来
+            let mut exe_dir: Option<std::path::PathBuf> = None;
+            let (status, pid) = match tree.current_exe_dir() {
+                Ok(dir) => {
+                    exe_dir = dir.clone();
+                    instance_probe(core, spec, dir).await
+                }
+                // 连目录枚举都失败(账本通道之外的 IO 故障):同样不许谎报 absent。
+                Err(e) => {
+                    tracing::warn!(%e, "落位目录不可判读:按 unconfirmed 下发");
+                    ("unconfirmed".to_string(), None)
+                }
+            };
+            LocalAxis {
+                installed: metas.into_iter().map(|m| m.version).collect(),
+                installed_error,
+                current,
+                status,
+                pid,
+                exe_dir,
             }
-        };
-    // 当前**使用**版本:active 指针优先、失效回落最新已装(tree.rs::resolve_current,
-    // 判据照 hanxi airsnip service.go:600-616)。红点判据仍按"已装里最好的版本"算,
-    // 那是另一个概念(radar.rs:105「切 active 不重判是上游设计」),两处不许互相串。
-    let current_version = tree
-        .current_version()
-        .ok()
-        .flatten()
-        .or_else(|| installed.first().map(|m| m.version.clone()));
-    // 实例状态:有落位才探(零副作用)。判据链单源在 [`instance_probe`] —— 总览与
-    // 「结束外部实例」共用它(两处各写一遍 = 「界面看到的 pid」与「后端动的 pid」
-    // 能漂到两个人身上,档案 #2/#29 同族)。
-    // 落位根在总览里要用三次(探活目标 / install_dir 下发 / 安装目录体积),先绑出来
-    let mut exe_dir: Option<std::path::PathBuf> = None;
-    let (status, pid) = match tree.current_exe_dir() {
-        Ok(dir) => {
-            exe_dir = dir.clone();
-            instance_probe(core, spec, dir).await
-        }
-        // 连目录枚举都失败(账本通道之外的 IO 故障):同样不许谎报 absent。
-        Err(e) => {
-            tracing::warn!(%e, "落位目录不可判读:按 unconfirmed 下发");
-            ("unconfirmed".to_string(), None)
         }
     };
+    let LocalAxis {
+        installed,
+        installed_error,
+        current: current_version,
+        status,
+        pid,
+        exe_dir,
+    } = axis;
     let running = instance_present(&status);
     let (mut remote, remote_error, update): (
         Vec<serde_json::Value>,
@@ -1229,8 +1342,7 @@ async fn hosted_overview(
                 // 版本说成"可用更新"= 谎报;红点判据与表同源,一处收口不分叉)。
                 let list = fetch::gate_releases(spec, list);
                 // 红点判据随总览一起出:每次刷新都重算,装完不会残留(hanxi #149 同类坑)
-                let installed_raw: Vec<String> =
-                    installed.iter().map(|m| m.version.clone()).collect();
+                let installed_raw: Vec<String> = installed.clone();
                 let verdict = crate::radar::pick_update(
                     spec,
                     crate::radar::best_installed(spec, &installed_raw).as_deref(),
@@ -1264,12 +1376,12 @@ async fn hosted_overview(
     for local in &installed {
         if !remote
             .iter()
-            .any(|r| r["version"].as_str() == Some(local.version.as_str()))
+            .any(|r| r["version"].as_str() == Some(local.as_str()))
         {
             remote.push(crate::host_view::local_row(
                 spec,
-                &local.version,
-                current_version.as_deref() == Some(local.version.as_str()),
+                local,
+                current_version.as_deref() == Some(local.as_str()),
                 running,
             ));
         }
@@ -1305,7 +1417,18 @@ async fn hosted_overview(
     Reply::ok(&serde_json::json!({
         "module": spec.id,
         "releases": remote,
-        "installed": installed.iter().map(|i| &i.version).collect::<Vec<_>>(),
+        "installed": installed.iter().map(|i| i.as_str()).collect::<Vec<_>>(),
+        // ── 包渠道专属三键(解包形态整组 null/缺位,UI 按"空不渲染"隐去)──
+        // `manages_process` 是启停/唤窗钮的总闸:包渠道零托管进程 → 启停**整块拿掉**,
+        // 不是灰掉(灰掉=还能点,点了只能拿拒语,那是把未接线摆成可用)。
+        "manages_process": spec.install_channel.hosts_process(),
+        "package_channel": package_view.is_some(),
+        // 三态话术单源在方言(`nanazip::PackageStatus::phrase`),这里只搬运不改字
+        "package_phrase": package_view.as_ref().map(|p| p.0.as_str()).unwrap_or(""),
+        "package_cached": package_view.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
+        "package_cached_error": package_view.as_ref().and_then(|p| p.2.clone()),
+        // 装卸链接没接线 → 版本行那颗钮整件缺席(判据单源 host_view::install_chain_wired)
+        "install_wired": crate::host_view::install_chain_wired(spec),
         // 分通道错误(§2.1):本地/远端互不拖累
         "installed_error": installed_error,
         "remote_error": remote_error,

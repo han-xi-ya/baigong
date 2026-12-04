@@ -72,6 +72,11 @@ export component HostedView inherits Rectangle {
         uptime_text: HostedState.uptime_text;
         installed_error: HostedState.installed_error;
         remote_error: HostedState.remote_error;
+        // 包渠道形态四键(缺席判据全在后端,这里只转发)
+        manages_process: HostedState.manages_process;
+        package_channel: HostedState.package_channel;
+        package_phrase: HostedState.package_phrase;
+        install_wired: HostedState.install_wired;
         config_dir: HostedState.config_dir;
         repo_url: HostedState.repo_url;
         repo_host: HostedState.repo_host;

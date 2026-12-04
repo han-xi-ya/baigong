@@ -15,6 +15,7 @@ pub mod trait_;
 pub mod airsnip;
 pub mod flclash;
 pub mod frpc;
+pub mod nanazip;
 pub mod openidea;
 
 // 其余 52 模块目录随波次批次在此追加 MODULES.md 对应清单。

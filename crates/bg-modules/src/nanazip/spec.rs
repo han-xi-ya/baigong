@@ -45,9 +45,9 @@
 //! 本目录 `mod.rs`(`InstalledProof::PackageRegistration` 是本声明的执行侧契约)。
 
 use bg_artifact::spec::{
-    AssetRule, IdlePolicy, InstallChannel, InstalledProof, Layout, Msix, PackageIdentity,
-    ProcessRule, ProofClass, Quirks, QuitSignal, RadarPolicy, Residue, Source, SpawnFlags, Spec,
-    ToolAction, UpdateRule,
+    ActionScope, AssetRule, IdlePolicy, InstallChannel, InstalledProof, Layout, Msix,
+    PackageIdentity, ProcessRule, ProofClass, Quirks, QuitSignal, RadarPolicy, Residue, Source,
+    SpawnFlags, Spec, ToolAction, UpdateRule,
 };
 
 use crate::registry::CatalogEntry;
@@ -101,7 +101,8 @@ fn asset_pattern() -> String {
     format!("{ASSET_PREFIX}*{ASSET_SUFFIX}")
 }
 
-pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| Spec {
+pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| {
+    Spec {
     id: "nanazip",
     // 中文名取台账条目「nanazip / 系统压缩工具」(docs/refactor/MODULES.md:60)
     name_cn: "NanaZip 压缩",
@@ -211,13 +212,23 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // 执行体是引擎 `PackageCache::remove_cached`(经方言
     // [`crate::nanazip::remove_cached`] 转出),同步返回 bool ⇒ 判据取 SyncReceipt
     // (回执可回读就不许写"无法确认送达",见 `ProofClass::SyncReceipt` 文档)。
+    // **注**:本目录直到 2026-12-04「只读半步」才进编译(`lib.rs` 注册),此前少写字段
+    // 没人发现 —— 那条"未注册目录超预算"的黄线背后就是这个:没进编译的代码不是代码。
     actions: vec![ToolAction {
         id: "packages.remove_cache".into(),
         label: "删除安装包缓存".into(),
         proof_class: ProofClass::SyncReceipt,
+        // **Unwired(2026-12-04,D39 只读半步)**:执行体 `PackageCache::remove_cached`
+        // 在引擎里已就绪,但装配根那半条链(版本参数 + 与卸载的钮序)还没接。
+        // 标 Wired 就是"明知未接线还摆一颗只能拿拒语的钮"—— 与档案 #32 同一条纪律;
+        // 接线完成后改回 Wired 即回显,UI 侧零改动(`ActionSupport` 头注原话)。
+        served: bg_artifact::spec::ActionSupport::Unwired,
         // title_for 留空:实例状态词表(stopped/starting/running/external…)对零托管进程
         // 形态无一行适用,回落 ProofClass 话术即可,不编造分态文案
         title_for: vec![],
+        // **作用面 = Version**:删的是"某一个版本"的安装包缓存,不指名版本就等于
+        // 让装配根猜要删哪一份(回落当前值 = 假成功,档案 #32 同族)。
+        scope: ActionScope::Version,
     }],
     // **false**:无主窗裁决(§5;TROUBLESHOOTING.md:1413「MSIX 安装管理型无主窗」)。
     // 且 `InstallChannel::hosts_process=false` 是本位的前置条件(spec 字段注释明令)。
@@ -294,6 +305,7 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // (对照 hanxi 只有 piik/dbx/gonavi 三家实现 QuitAdvisory,nanazip 无 instance 面)。
     // 激活体外进程的"不要杀它"红线由 mod.rs 的 `KILL_CHANNEL`/`ACTIVATION` 承载,不占本位。
     quit_advisory: String::new(),
+}
 });
 
 pub(crate) const ENTRY: CatalogEntry = CatalogEntry {

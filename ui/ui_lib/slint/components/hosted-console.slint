@@ -238,6 +238,18 @@ export component HostedConsole inherits Rectangle {
     in property <string> uptime_text: "";
     in property <string> installed_error: "";
     in property <string> remote_error: "";
+    // ── 包渠道形态(MSIX)四键,2026-12-04 D39 只读半步 ──────────────────────────
+    // 为什么必须存在:这个形态**零托管进程**(`nanazip::KILL_CHANNEL = None`),
+    // 启停/唤窗/装卸在它身上没有对应的事实可执行。摆着灰钮 = 把未接线摆成"稍后可点"。
+    // 所以缺席一律 `if` 条件实例化(档案 #25:visible:false 仍占位)。
+    /// 有无可托管的进程:false → 启动/停止整块不实例化
+    in property <bool> manages_process: true;
+    /// 是否包渠道:true → 额外出「激活」(AUMID 等价点开始菜单磁贴)
+    in property <bool> package_channel: false;
+    /// 三态话术(单源在方言 `nanazip::PackageStatus::phrase`,UI 只显不编);空 = 不渲染
+    in property <string> package_phrase: "";
+    /// 装卸链是否已接线:false → 版本行的安装/卸载钮整颗缺席(点了只能拿拒语)
+    in property <bool> install_wired: true;
     in property <string> config_dir: "";
     in property <string> repo_url: "";
     /// 仓库地址的显示分段(装配根从同一个 repo_url 切出:前段 = scheme+host,
@@ -322,6 +334,11 @@ export component HostedConsole inherits Rectangle {
         : root.status == "starting" ? "启动中"
         : root.status == "quitting" ? "退出中"
         : root.status == "failed" ? "失败"
+        // 包渠道形态专用档:零托管进程,**没有可探的对象**。
+        // 为什么不能落到 "absent"(未安装):那对一个已注册的系统包就是说谎;
+        // 为什么不能落到 "unconfirmed"(状态未确认):那意思是"探活没探出来",
+        // 而这里根本没有可探的东西。判据与词表见 bg_app::pkgchan::STATUS_UNMANAGED。
+        : root.status == "unmanaged" ? "不托管进程"
         : root.status == "unconfirmed" ? "状态未确认" : root.status;
 
     // ── 存储字段条折叠链(任务书优先级:安装位置 > 数据目录 > 快捷方式 > 仓库;
@@ -475,7 +492,9 @@ export component HostedConsole inherits Rectangle {
                     enabled-state: !root.busy;
                     clicked => { root.refresh(); }
                 }
-                BaigongButton {
+                // 启停整块按「有没有可托管的进程」决定实例化(包渠道形态零托管:
+                // `nanazip::KILL_CHANNEL = None`),灰着留位 = 把未接线摆成"稍后可点"
+                if root.manages_process: BaigongButton {
                     // 一屏唯一 primary(ControlSystem 权重纪律 2026-12-04):页头主操作档 34px
                     text: "启动";
                     glyph: BtnGlyph.play;
@@ -493,12 +512,24 @@ export component HostedConsole inherits Rectangle {
                     enabled-state: (root.status == "running" || root.status == "external") && !root.busy;
                     clicked => { root.activate(); }
                 }
-                BaigongButton {
+                if root.manages_process: BaigongButton {
                     text: "停止";
                     glyph: BtnGlyph.stop;
                     tone: BtnTone.secondary;
                     enabled-state: root.status == "running" && !root.busy;
                     clicked => { root.stop(); }
+                }
+                // ── 包渠道形态的入口 = AUMID 激活(等价点开始菜单磁贴)──
+                // 为什么不是"唤窗":该形态无主窗(hanxi 裁决,TROUBLESHOOTING.md:1413),
+                // 上面那颗按 `has_main_window` 已经整件缺席。
+                // enabled 判据用**上一次总览的在册结果**(`installed_version`):
+                // 没注册就没有可激活的入口,装配根那侧也会拒(`pkgchan::activate` 先 query)。
+                if root.package_channel: BaigongButton {
+                    text: "激活";
+                    glyph: BtnGlyph.window;
+                    tone: BtnTone.secondary;
+                    enabled-state: root.installed_version != "" && !root.busy;
+                    clicked => { root.activate(); }
                 }
                 // ── 「结束外部实例」:出场判据只有一条 = 能力位在场(空串 = 不实例化)──
                 // 这颗钮不进 SpecActions 那个通用列表:它还要「总览报 external 且拿到 pid」
@@ -526,6 +557,19 @@ export component HostedConsole inherits Rectangle {
                 actions: root.actions;
                 busy: root.busy;
                 run(id) => { root.run-action(id, ""); }
+            }
+            // ── 包渠道三态说明行(只在有话可说时出现;话术单源在方言)──
+            // 为什么单独一行而不是塞进状态 chip:chip 只放档位词(「不托管进程」),
+            // 而这句要说清"缓存与注册是两条独立命"—— 短 chip 装不下,装下了就没人读。
+            if root.package_phrase != "": Text {
+                text: root.package_phrase;
+                color: Theme.text_2;
+                font-size: Theme.font_sm;
+                // 长句必须能折行:Slint 的 Text 换行属性是 `wrap: word-wrap`(dialog.slint
+                // 全仓同写法),且要 `min-width: 0px` 才允许被布局压窄
+                min-width: 0px;
+                wrap: word-wrap;
+                horizontal-stretch: 0;
             }
         }
 
@@ -834,6 +878,8 @@ export component HostedConsole inherits Rectangle {
                     run-action(id, version) => { root.run-action(id, version); }
                     rows: root.versions;
                     busy: root.busy;
+                    // 包渠道在只读半步里装卸链未接线 → 行内那颗钮整件缺席
+                    install-wired: root.install_wired;
                     install(v) => { root.install(v); }
                     uninstall(v) => { root.uninstall(v); }
                     open-release(u) => { root.open-url(u); }

@@ -141,18 +141,39 @@ fn a_module_without_the_prerequisites_must_not_declare_the_button() {
 }
 
 #[test]
-fn nanazip_is_not_compiled_so_it_got_no_declaration() {
-    // nanazip 是暂停的半成品:未进 `crates/bg-modules/src/lib.rs` 的 mod 列表 ⇒ 不参与编译。
-    // 给它加声明等于写一段永远不被执行的代码,故本轮**没动**它(机主已决定保留原状)。
+fn nanazip_is_registered_but_declares_no_terminate_button() {
+    // 2026-12-04:nanazip 随「只读半步」进编译(D39)。这条原先钉的是"它不在册",
+    // 现在改钉它**在册之后的分档判据** —— 判据表重走过一遍,结论是不该有这颗钮:
+    // ① 无 `EXTERNAL_INSTANCES` 怪癖(包渠道没有"用户自己开的那个同名进程"这一说);
+    // ② `process.exe` 为空(该形态没有落位目录,连目标坐标都给不出);
+    // ③ 零托管进程(`install_channel.hosts_process == false`)+ `KILL_CHANNEL = None`。
+    // 硬加一颗 = 永远点不到的死钮(本文件头注第 2 条的禁止形状)。
     let registry = Registry::from_inventory();
     assert!(
-        registry.get("nanazip").is_none(),
-        "nanazip 不该在册;若它被接回来,这条会红,提醒按判据表重走一遍(含 MSIX 那个独立问题)"
+        registry.get("nanazip").is_some(),
+        "nanazip 应已注册(只读半步);没注册的话上面那条计数闸就是假的"
     );
+    let s = spec("nanazip");
+    assert!(
+        !should_have_terminate_button(&s),
+        "包渠道形态不该有强杀钮(EXTERNAL_INSTANCES={:?}、exe={:?})",
+        s.quirks.contains(Quirks::EXTERNAL_INSTANCES),
+        s.process.exe
+    );
+    assert!(
+        s.actions.iter().all(|a| a.id != TERMINATE_ID),
+        "既然判据说不要,声明面就不许出现这条动作"
+    );
+    // 在册模块数 = 四个解包形态(都该有钮)+ 一个包渠道(不该有)
     assert_eq!(
         registry.len(),
-        ALL_COMPILED.len(),
+        ALL_COMPILED.len() + 1,
         "在册模块数变了:判据表与这条断言要一起更新"
+    );
+    assert_eq!(
+        s.install_channel.proof(),
+        bg_artifact::spec::InstalledProof::PackageRegistration,
+        "分档判据的源头就是这一位(装配根按它分叉)"
     );
 }
 

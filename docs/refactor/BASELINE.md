@@ -66,7 +66,7 @@
 
 | # | 缺项 | 实测证据（grep 零命中即缺） | 卡谁 | 量 |
 |---|---|---|---|---|
-| A1 | 安装器形态**消费通路**（MSI 提取 / NSIS 执行 / MSIX 部署 / 裸 EXE 复制） | `msiexec.rs`/`nsis.rs`/`apppackage.rs`/`packagecache.rs` 均在，但 `grep -rn "msiexec::\|nsis::\|apppackage::" crates/bg-app crates/bg-modules` 只命中 nanazip（未注册）；`tree.rs:241` 对 MSIX 仍是显式拒 | keyviz/piclite/recordly/nanazip/eartrumpet/translucenttb/rufus/mangodisk | 每种第一次 1.5–2.5 人日，之后同类每模块 0.5–1 |
+| A1 | 安装器形态**消费通路**（MSI 提取 / NSIS 执行 / MSIX 部署 / 裸 EXE 复制） | **2026-12-04 更新**：MSIX 的**只读半条已通**（`bg-app/src/pkgchan.rs`:包注册查询/三态/激活/雷达，nanazip 已注册，`gate(dialect)` 黄线随方言拆文件消除）；**装、卸、删缓存仍零消费** —— `grep -rn "msiexec::\|nsis::\|apppackage::" crates/bg-app/src` 只命中 `pkgchan` 的 query/activate 两处，`install_with`/`uninstall`/`remove_cached` 无调用点 | keyviz/piclite/recordly/eartrumpet/translucenttb/rufus/mangodisk 的装卸；nanazip 的装卸 | 每种第一次 1.5–2.5 人日，之后同类每模块 0.5–1 |
 | A2 | 提权通道 | `elevate.rs:10,16` 两条 `NotWired`（runas / 令牌查询） | 需管理员运行的工具；airsnip 已有 `ELEVATE` 怪癖位但只走特判话术 | 0.5 |
 | A3 | **全局热键** | `grep -rn "RegisterHotKey\|hotkey" crates ui` 零命中（只有注释提上游 F1） | clipboard 浮层、quickmenu 轮盘、任何"不进主窗就触发" | 0.5–1 |
 | A4 | COPYDATA / 命名管道信使 | `msghost.rs` 明确拒绝；`pipes.rs:16,23,30` 三条 `NotWired`；openidea 的协议声明与引擎注记**互相矛盾，未实证** | openidea/papertodo/piik | 每种 0.5–1 + 取证 0.5 |

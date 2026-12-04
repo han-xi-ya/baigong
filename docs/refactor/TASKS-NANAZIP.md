@@ -205,3 +205,25 @@ hanxi 自己的办法很老实话：**把当时实装观察到的商店 PFN 记�
 **仍未定**：7.0.1882.0 到底谁装的。现有三条负面证据（hanxi 缓存只有 6.5、winget 零痕迹、系统侧无渠道字段）只能排除，不能指认。**唯一能定案的仍是机主本人**：微软商店 → 库 → 看 NanaZip 是否显示「已安装/可更新」，或回忆是否手动双击过 bundle 安装。
 
 **对 D38 的影响：无。** 推荐 MSIX 形态的依据是"现在在册的就是 MSIX 包"（`Get-AppxPackage` 直接证实），与**谁装的它**无关。
+
+## 11. 只读半步已实施（2026-12-04，D39 → 已落地）
+
+**做了什么**（全部有闸，`cargo xtask check` exit=0）：
+
+| 落点 | 内容 |
+|---|---|
+| `bg-app/src/pkgchan.rs`（新） | 包注册查询 / 激活 / 三档拒绝的装配根面。查询面做成**可注入** `PackageProbe` —— 因为这条链最要紧的判据是「**查询失败 ≠ 未安装**」，真查询起 PowerShell 造不出故障，只有假探针能钉住（红线 #32） |
+| `dispatch_hosted` 分叉 | 判据 = `install_channel.proof() == PackageRegistration`（不写 id 名单）。总览走包渠道本地轴；`Install/Uninstall/Start/Stop` 一律拒并点名"哪一半没接"；`Activate` 先 query 确认在册再执行 |
+| `hosted_overview` 本地轴 | 抽成 `LocalAxis` 结构体：解包形态读账本 + active 指针 + 探活；包渠道读包注册 + 在册版本 + `unmanaged`。下游代码不分叉 |
+| `instance_probe` | 包渠道直接给 `unmanaged`。**不许落到 `absent`** —— 那档在状态词表里是"还没安装",而常驻轮询与总览共用这一条判据,漏一处就是徽标每 5 秒自己说没装 |
+| `radar::check_one` | 包渠道的"已装版本"取包注册查询（拿目录树判 = 永远哑），并加形态闸：资产名不精确或缺合规 sha256 的版本不许点亮 |
+| UI 四键 | `manages_process`/`package_channel`/`package_phrase`/`install_wired` 下发；启停整块**不实例化**（不是灰掉）；包渠道多一颗「激活」（未在册即禁用）；版本行安装钮原位改成「装卸未接线」；页头三态话术行（话术单源在方言） |
+| nanazip 注册 | `lib.rs` 注册 + 方言 305 → 214 行（三态判定链拆进 `status.rs`，**拆文件不拆判据**），`gate(dialect)` 黄线消除；`packages.remove_cache` 标 `Unwired`（未接线就不下发）并登记进 `MUTATING_ACTIONS` |
+
+**新增闸 21 条**：`bg-modules/tests/nanazip_spec.rs` 12 条（三态链/升降序数值比较/摘要硬闸/精确名闸逐轴/雷达四档/AUMID 注入面/声明面事实/两通道话术不同字）+ `bg-app/tests/pkgchan_readonly.rs` 8 条（在册取查询而非缓存目录、查询失败不许说没装、未注册才是未安装、激活先确认、未接线拒语、缺席判据与形态对应、探活与命令走真实路径、能力面档位）+ `pkgchan` 单测 1 条。三处旧计数闸按新事实更新（4→5），`terminate_action` 那条"nanazip 不在册"改为"在册但按判据不该有强杀钮"（三条理由写进断言）。
+
+**真机验收（只读，零侵入）**：`target/nanazip-ui.png` —— 页头 chip「不托管进程」+ 版本胶囊「7.0.1882.0」（**来自包注册查询**：百工缓存目录里只有 6.5.1800.0，正是 §9 那条"缓存≠已装"的活例）、三态话术行、只有「刷新/激活」两颗钮、版本行写「装卸未接线」、7.0.1882.0 行标「当前 + 已安装」。雷达一轮 `checked=5 hits=0 errors=0`。
+
+**未归因现象（如实登记，不装懂）**：18:31 那次截图里出现过一颗孤立的「唤窗」与一条「唤窗中...」回执；18:44 的干净复现里两者都没有。当时机主正在同一台机器上操作百工（文件日志 18:30:43 有一次退出编排、16:41–16:45 有装 frpc/flclash 与强杀外部 FlClash 的记录），且那个实例的窗口事后处于**最小化**态。最可疑的形状是 `hosted-console.slint:268` 把 `has_main_window` 的**组件出厂值定为 true**：绑定生效前的一帧可能按出厂值渲染出唤窗钮。**尚未证实**，下一步用 specimen 离线复现（`specimens/hosted.slint` 喂假数据）而不是继续猜。
+
+**仍欠（装卸半步，3–4.5 人日）**：§8.2 的 1/2/4/5 项 —— 安装链（lease→fetch→commit→plan_install→deploy + 装后回查版本全等）、卸载与删缓存两钮两文案、假 Deployer 编排闸、真机 A-PACKAGE（须机主在场，且**绝不动在册的 7.0.1882.0**）。

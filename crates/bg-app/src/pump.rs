@@ -284,6 +284,12 @@ struct HostedPage {
     terminate: slint::SharedString,
     has_main_window: bool,
     has_stdout_log: bool,
+    // ── 包渠道形态(MSIX)四键,2026-12-04 D39 只读半步;默认值逐字照 state.slint 的
+    //    HostedState 出厂值(解包形态就是这三键的默认档,不需要额外下发也能保持现状)──
+    manages_process: bool,
+    package_channel: bool,
+    package_phrase: slint::SharedString,
+    install_wired: bool,
     actions: Rc<VecModel<ui_lib::ActionItem>>,
     /// spec 声明 `scope = Version` 的动作(渲染在版本表**行内**,钮的回调带该行版本号)。
     /// 与 `actions` 的分流判据只有一处:下发的 `actions[].slot`
@@ -359,6 +365,12 @@ impl HostedPage {
             terminate_slot: "".into(),
             terminate: "".into(),
             has_main_window: false,
+            // 包渠道四键的出厂档 = **解包形态**的档(manages_process/install_wired 为真,
+            // 包渠道由总览下发覆盖):默认值取"今天的行为",漏下发也不会改变既有形态。
+            manages_process: true,
+            package_channel: false,
+            package_phrase: "".into(),
+            install_wired: true,
             has_stdout_log: false,
             actions: Rc::new(VecModel::default()),
             row_actions: Rc::new(VecModel::default()),
@@ -465,6 +477,11 @@ fn bind_page(win: &AppWindow, page: &HostedPage) {
     h.set_terminate(page.terminate.clone());
     h.set_has_main_window(page.has_main_window);
     h.set_has_stdout_log(page.has_stdout_log);
+    // 包渠道四键(缺席判据全在后端,泵只搬运;见 `pkgchan`)
+    h.set_manages_process(page.manages_process);
+    h.set_package_channel(page.package_channel);
+    h.set_package_phrase(page.package_phrase.clone());
+    h.set_install_wired(page.install_wired);
     h.set_actions(ModelRc::from(page.actions.clone()));
     h.set_row_actions(ModelRc::from(page.row_actions.clone()));
     // 存储可观测性 11 位(名字逐字照 state.slint;缺数据就是上面的默认值,不编)
@@ -2104,6 +2121,21 @@ fn apply_overview(
             .get("has_main_window")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        // ── 包渠道四键(缺键回落**解包形态**的默认档,不回落 false:
+        //    false 会让既有模块的启停钮凭空消失 = 把新形态的缺席判据洒到旧形态身上)──
+        p.manages_process = value
+            .get("manages_process")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        p.package_channel = value
+            .get("package_channel")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        p.package_phrase = text("package_phrase");
+        p.install_wired = value
+            .get("install_wired")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         p.has_stdout_log = value
             .get("has_stdout_log")
             .and_then(|v| v.as_bool())
