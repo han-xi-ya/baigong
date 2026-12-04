@@ -38,6 +38,18 @@ impl Drop for OnceTimer {
     }
 }
 
+/// 托管页的按模块分仓(N2):切页不丢数据,后台事件写进各页自己的仓,
+/// 只有当前页才回绑 HostedState;"失活 ≠ 停止托管" —— 进行中操作照常在后台推进。
+struct HostedPage {
+    versions: Rc<VecModel<ui_lib::VersionRow>>,
+    logs: Rc<VecModel<ui_lib::LogLine>>,
+    status: slint::SharedString,
+    installed: slint::SharedString,
+    busy: bool,
+    progress: f32,
+    progress_desc: slint::SharedString,
+    operation_message: slint::SharedString,
+    operation_failed: bool,
     // ── §2.2 HostedState 追加面(总览下发的实例/能力信息,页仓持久化供回绑)──
     status_tone: i32,
     pid_text: slint::SharedString,
@@ -60,6 +72,22 @@ impl Drop for OnceTimer {
     /// **hanxi 未实现,百工新增**:失败只有页级 toast(`ManagedVersionPanel`),
     /// 红点四档里"失败"没有落到行——机主点名要分通道与逐行状态(§1-6)。
     failed_version: Option<String>,
+    /// 是否已拉过 Overview:再进页面不自动重拉(hanxi onActivated 双刷去重教训)
+    seen: bool,
+}
+
+impl HostedPage {
+    fn new() -> Self {
+        Self {
+            versions: Rc::new(VecModel::default()),
+            logs: Rc::new(VecModel::default()),
+            status: "unknown".into(),
+            installed: "".into(),
+            busy: false,
+            progress: 0.0,
+            progress_desc: "".into(),
+            operation_message: "".into(),
+            operation_failed: false,
             status_tone: 0,
             pid_text: "".into(),
             uptime_text: "".into(),
@@ -73,30 +101,50 @@ impl Drop for OnceTimer {
             action_phrases: Vec::new(),
             pending_action: None,
             failed_version: None,
+            seen: false,
+        }
+    }
+}
+
 /// 泵直写的模型与 UI 线程请求账本;切页不取消后台任务。
 #[derive(Clone)]
 pub struct UiModels {
-    pub logs: Rc<VecModel<ui_lib::LogLine>>,
-    pub versions: Rc<VecModel<ui_lib::VersionRow>>,
+    pages: Rc<RefCell<HashMap<String, Rc<RefCell<HostedPage>>>>>,
     pub hits: Rc<VecModel<SearchHit>>,
     requests: Rc<RefCell<Requests>>,
     tx: tokio::sync::mpsc::Sender<Command>,
 }
 
-#[derive(Default)]
-struct Requests {
-    next_id: u64,
-    pending: HashMap<String, PendingRequest>,
-    confirmation: Option<(String, String)>,
+impl UiModels {
+    fn page(&self, module: &str) -> Rc<RefCell<HostedPage>> {
+        self.pages
+            .borrow_mut()
+            .entry(module.to_owned())
+            .or_insert_with(|| Rc::new(RefCell::new(HostedPage::new())))
+            .clone()
+    }
+
+    /// 回归/外部视角:指定模块页的版本仓(同一个 Rc,泵与断言共用一份)。
+    pub fn versions_of(&self, module: &str) -> Rc<VecModel<ui_lib::VersionRow>> {
+        self.page(module).borrow().versions.clone()
+    }
+    pub fn logs_of(&self, module: &str) -> Rc<VecModel<ui_lib::LogLine>> {
+        self.page(module).borrow().logs.clone()
+    }
 }
 
-struct PendingRequest {
-    id: u64,
-    call: HostedCommand,
-    completion: Option<String>,
-    progress: Option<(u64, u64, String)>,
-}
-
+/// 页面仓 → HostedState 的唯一回绑通道(可见状态只从这里出)。
+fn bind_page(win: &AppWindow, page: &HostedPage) {
+    let h = win.global::<HostedState>();
+    h.set_versions(ModelRc::from(page.versions.clone()));
+    h.set_log_lines(ModelRc::from(page.logs.clone()));
+    h.set_status(page.status.clone());
+    h.set_installed(page.installed.clone());
+    h.set_busy(page.busy);
+    h.set_progress(page.progress);
+    h.set_progress_desc(page.progress_desc.clone());
+    h.set_operation_message(page.operation_message.clone());
+    h.set_operation_failed(page.operation_failed);
     // §2.2 追加面(字段名逐字照契约)
     h.set_status_tone(page.status_tone);
     h.set_pid_text(page.pid_text.clone());
@@ -108,31 +156,8 @@ struct PendingRequest {
     h.set_has_main_window(page.has_main_window);
     h.set_has_stdout_log(page.has_stdout_log);
     h.set_actions(ModelRc::from(page.actions.clone()));
-#[derive(Default)]
-struct Requests {
-    next_id: u64,
-    pending: HashMap<String, PendingRequest>,
-    confirmation: Option<(String, String)>,
 }
 
-struct PendingRequest {
-    id: u64,
-    call: HostedCommand,
-    completion: Option<String>,
-    progress: Option<(u64, u64, String)>,
-}
-
-    // §2.2 追加面(字段名逐字照契约)
-    h.set_status_tone(page.status_tone);
-    h.set_pid_text(page.pid_text.clone());
-    h.set_uptime_text(page.uptime_text.clone());
-    h.set_installed_error(page.installed_error.clone());
-    h.set_remote_error(page.remote_error.clone());
-    h.set_config_dir(page.config_dir.clone());
-    h.set_repo_url(page.repo_url.clone());
-    h.set_has_main_window(page.has_main_window);
-    h.set_has_stdout_log(page.has_stdout_log);
-    h.set_actions(ModelRc::from(page.actions.clone()));
 #[derive(Default)]
 struct Requests {
     next_id: u64,
@@ -175,8 +200,7 @@ pub fn seed_catalog(win: &AppWindow, core: &Core) -> UiModels {
         .collect();
 
     let models = UiModels {
-        logs: Rc::new(VecModel::<ui_lib::LogLine>::default()),
-        versions: Rc::new(VecModel::<ui_lib::VersionRow>::default()),
+        pages: Rc::new(RefCell::new(HashMap::new())),
         hits: Rc::new(VecModel::<SearchHit>::default()),
         requests: Rc::new(RefCell::new(Requests::default())),
         tx: core.router.command_sender(),
@@ -185,8 +209,12 @@ pub fn seed_catalog(win: &AppWindow, core: &Core) -> UiModels {
     win.set_nav_items(ModelRc::from(Rc::new(VecModel::from(navs))));
     win.set_search_hits(ModelRc::from(models.hits.clone()));
     let hosted = win.global::<HostedState>();
-    hosted.set_versions(ModelRc::from(models.versions.clone()));
-    hosted.set_log_lines(ModelRc::from(models.logs.clone()));
+    hosted.set_versions(ModelRc::from(Rc::new(
+        VecModel::<ui_lib::VersionRow>::default(),
+    )));
+    hosted.set_log_lines(ModelRc::from(Rc::new(
+        VecModel::<ui_lib::LogLine>::default(),
+    )));
     models
 }
 
@@ -238,9 +266,16 @@ pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
             // ── 纯 UI 动作:剪贴板(不经后端,无命令可谎报) ──
             "copy" => {
                 let text = arg.to_string();
+                let module = win.get_current_module();
                 match bg_win32::clipboard::set_text(&text) {
-                    Ok(()) => message(&win, &models, "已复制到剪贴板", false),
-                    Err(e) => message(&win, &models, &format!("复制失败：{e}"), true),
+                    Ok(()) => message(&win, &models, module.as_str(), "已复制到剪贴板", false),
+                    Err(e) => message(
+                        &win,
+                        &models,
+                        module.as_str(),
+                        &format!("复制失败：{e}"),
+                        true,
+                    ),
                 }
                 return;
             }
@@ -315,7 +350,13 @@ pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
                 return;
             }
             "close-settings" => {
-                goto_module_or_home(&win);
+                goto_module_or_home(&win, &models);
+                return;
+            }
+            "home" => {
+                // N1:任何页面一步回工作台;模块上下文保留,重进不丢高亮依据
+                win.set_selected_nav(-1);
+                win.set_page(Page::Home);
                 return;
             }
             "open" => {
@@ -325,16 +366,22 @@ pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
                 else {
                     return;
                 };
-                if win.get_current_module() != module {
-                    models.versions.clear();
-                    models.logs.clear();
-                    reset_hosted_page(&win);
-                }
                 win.set_selected_nav(i as i32);
                 win.set_current_module(module.clone());
                 win.set_current_module_name(navs.row_data(i).map(|n| n.name).unwrap_or_default());
                 win.set_page(Page::Hosted);
-                if !show_pending(&win, &models, module.as_str()) {
+                // N2:回绑该页仓,不清空不重拉;在途操作恢复忙态,首进才拉 Overview
+                let page = models.page(&module);
+                bind_page(&win, &page.borrow());
+                if models
+                    .requests
+                    .borrow()
+                    .pending
+                    .contains_key(module.as_str())
+                {
+                    show_pending(&win, &models, module.as_str());
+                } else if !page.borrow().seen {
+                    page.borrow_mut().seen = true;
                     submit_hosted(
                         &win,
                         &models,
@@ -430,8 +477,8 @@ fn send_platform(win: &AppWindow, models: &UiModels, cmd: Command, label: &'stat
     }
 }
 
-/// 回设置页之前的落点:有模块上下文回托管页,否则回首页。
-fn goto_module_or_home(win: &AppWindow) {
+/// 回设置页之前的落点:有模块上下文回托管页(回绑仓,不重拉),否则回首页。
+fn goto_module_or_home(win: &AppWindow, models: &UiModels) {
     let module = win.get_current_module();
     let navs = win.get_nav_items();
     let found = (!module.as_str().is_empty())
@@ -441,6 +488,7 @@ fn goto_module_or_home(win: &AppWindow) {
         Some(i) => {
             win.set_selected_nav(i as i32);
             win.set_page(Page::Hosted);
+            bind_page(win, &models.page(module.as_str()).borrow());
         }
         None => {
             win.set_selected_nav(-1);
@@ -461,30 +509,26 @@ fn action_name(call: &HostedCommand) -> &'static str {
     }
 }
 
-fn reset_hosted_page(win: &AppWindow) {
-    let h = win.global::<HostedState>();
-    h.set_status("unknown".into());
-    h.set_installed("".into());
-    h.set_operation_message("".into());
-    h.set_operation_failed(false);
-    h.set_busy(false);
-    h.set_progress(0.0);
-    h.set_progress_desc("".into());
-}
-
-fn message(win: &AppWindow, models: &UiModels, text: &str, failed: bool) {
-    let h = win.global::<HostedState>();
-    h.set_operation_message(text.into());
-    h.set_operation_failed(failed);
-    if failed {
-        models.logs.push(ui_lib::LogLine {
-            line: text.into(),
-            level: 2,
-            ts: "".into(),
-        });
-        while models.logs.row_count() > 500 {
-            models.logs.remove(0);
+/// 操作反馈写进对应模块页仓;仅当前页上屏(N2:后台完成不打扰,回来仍看得见)。
+fn message(win: &AppWindow, models: &UiModels, module: &str, text: &str, failed: bool) {
+    let page = models.page(module);
+    {
+        let mut p = page.borrow_mut();
+        p.operation_message = text.into();
+        p.operation_failed = failed;
+        if failed {
+            p.logs.push(ui_lib::LogLine {
+                line: text.into(),
+                level: 2,
+                ts: "".into(),
+            });
+            while p.logs.row_count() > 500 {
+                p.logs.remove(0);
+            }
         }
+    }
+    if win.get_current_module().as_str() == module {
+        bind_page(win, &page.borrow());
     }
 }
 
@@ -495,32 +539,39 @@ fn settings_message(win: &AppWindow, text: &str, failed: bool) {
     s.set_message_failed(failed);
 }
 
+/// 把在途请求的忙态写进页仓;仅当前页回绑可见(N2)。
 fn show_pending(win: &AppWindow, models: &UiModels, module: &str) -> bool {
     let requests = models.requests.borrow();
     let Some(pending) = requests.pending.get(module) else {
         return false;
     };
-    let h = win.global::<HostedState>();
-    h.set_busy(true);
-    h.set_operation_failed(false);
-    h.set_operation_message(
-        match &pending.completion {
-            Some(done) => format!("{done}，正在刷新状态…"),
-            None => format!("{}中…", action_name(&pending.call)),
+    let page = models.page(module);
+    {
+        let mut p = page.borrow_mut();
+        p.busy = true;
+        p.operation_failed = false;
+        p.operation_message = match &pending.completion {
+            Some(done) => format!("{done}，正在刷新状态…").into(),
+            None => format!("{}中…", action_name(&pending.call)).into(),
+        };
+        match &pending.progress {
+            Some((done, total, desc)) => {
+                p.progress = if *total > 0 {
+                    *done as f32 / *total as f32
+                } else {
+                    0.0
+                };
+                p.progress_desc = desc.clone().into();
+            }
+            None => {
+                p.progress = 0.0;
+                p.progress_desc = action_name(&pending.call).into();
+            }
         }
-        .into(),
-    );
-    if let Some((done, total, desc)) = &pending.progress {
-        h.set_progress(if *total > 0 {
-            *done as f32 / *total as f32
-        } else {
-            0.0
-        });
-        h.set_progress_desc(desc.as_str().into());
-    } else {
-        h.set_progress(0.0);
-        h.set_progress_desc(action_name(&pending.call).into());
     }
+    drop(requests);
+    // 忙态文案与在途下载的行级状态(state=2,封顶 99%)一起上屏
+    paint_install_rows(win, models, module);
     true
 }
 
@@ -531,13 +582,10 @@ fn submit_hosted(
     call: HostedCommand,
     completion: Option<String>,
 ) {
-    let current = win.get_current_module() == module;
     let mut requests = models.requests.borrow_mut();
     if requests.pending.contains_key(module) {
         drop(requests);
-        if current {
-            show_pending(win, models, module);
-        }
+        show_pending(win, models, module);
         return;
     }
     requests.next_id = requests.next_id.checked_add(1).expect("请求编号溢出");
@@ -549,11 +597,15 @@ fn submit_hosted(
     };
     if let Err(e) = models.tx.try_send(cmd) {
         drop(requests);
-        if current {
-            win.global::<HostedState>().set_busy(false);
-            let prefix = completion.as_deref().unwrap_or(action_name(&call));
-            message(win, models, &format!("{prefix}：命令提交失败，{e}"), true);
-        }
+        models.page(module).borrow_mut().busy = false;
+        let prefix = completion.as_deref().unwrap_or(action_name(&call));
+        message(
+            win,
+            models,
+            module,
+            &format!("{prefix}：命令提交失败，{e}"),
+            true,
+        );
         return;
     }
     requests.pending.insert(
@@ -566,9 +618,7 @@ fn submit_hosted(
         },
     );
     drop(requests);
-    if current {
-        show_pending(win, models, module);
-    }
+    show_pending(win, models, module);
 }
 
 /// 16ms 泵:flush 批 → 总线 → 订阅端取干写 UI(S5 的 UI 侧)。
@@ -580,28 +630,6 @@ pub fn pump_once(weak: &Weak<AppWindow>, router: &Router, sub: &mut Subscriber, 
     }
     if dropped > 0 {
         tracing::debug!(dropped, "backpressure 折叠(LogStream 计数注记在波0接线)");
-    }
-}
-
-/// 红点与卡片"最新版"落位(导航条目 + 首页卡片同一判据,不分两套)。
-/// `to` 为空 = 灭灯(已追平/未装/远端故障都不该亮)。
-fn set_update_flag(win: &AppWindow, module: &str, to: &str, pre: bool) {
-    let navs = win.get_nav_items();
-    for i in 0..navs.row_count() {
-        if let Some(mut item) = navs.row_data(i).filter(|n| n.id == module) {
-            item.has_update = !to.is_empty();
-            navs.set_row_data(i, item);
-            break;
-        }
-    }
-    let cards = win.get_cards();
-    for i in 0..cards.row_count() {
-        if let Some(mut item) = cards.row_data(i).filter(|c| c.id == module) {
-            item.latest = to.into();
-            item.pre = pre;
-            cards.set_row_data(i, item);
-            break;
-        }
     }
 }
 
@@ -649,42 +677,57 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                     .remove(&module)
                     .expect("matching pending request")
             };
-            let current = win.get_current_module() == module;
             if let Some(error) = reply.0.get("error") {
-                if current {
-                    win.global::<HostedState>().set_busy(false);
-                    let error = error.as_str().unwrap_or("操作失败");
-                    let prefix = pending.completion.as_deref().unwrap_or(action_name(&call));
-                    message(win, models, &format!("{prefix}：{error}"), true);
+                {
+                    let page_ref = models.page(&module);
+                    let mut page = page_ref.borrow_mut();
+                    page.busy = false;
+                    // 安装失败:该版本行标红(§2.2 state=3;红行驻留到重试成功或追平,
+                    // hanxi 失败只有 toast(ManagedVersionPanel),行级红点为百工新增 §1-6)
+                    if let HostedCommand::Install { version: Some(v) } = &call {
+                        page.failed_version = Some(v.clone());
+                    }
                 }
+                let error = error.as_str().unwrap_or("操作失败");
+                let prefix = pending.completion.as_deref().unwrap_or(action_name(&call));
+                message(win, models, &module, &format!("{prefix}：{error}"), true);
                 paint_install_rows(win, models, &module);
                 return;
             }
             if call == HostedCommand::Overview {
-                if current {
-                    win.global::<HostedState>().set_busy(false);
-                    if let Err(error) = apply_overview(win, models, &reply.0) {
-                        message(win, models, error, true);
-                        return;
-                    }
-                    let done = pending.completion.as_deref().unwrap_or("刷新成功");
-                    if let Some(error) = reply.0.get("remote_error").and_then(|v| v.as_str()) {
-                        message(
-                            win,
-                            models,
-                            &format!("{done}；远端版本获取失败：{error}"),
-                            true,
-                        );
-                    } else {
-                        message(win, models, done, false);
-                    }
+                models.page(&module).borrow_mut().busy = false;
+                if let Err(error) = apply_overview(win, models, &module, &reply.0) {
+                    message(win, models, &module, error, true);
+                    return;
+                }
+                let done = pending.completion.as_deref().unwrap_or("刷新成功");
+                // 分通道错误(§2.1):本地/远端各自报,互不遮蔽、互不拖累
+                let local = reply
+                    .0
+                    .get("installed_error")
+                    .and_then(|v| v.as_str())
+                    .map(|e| format!("；本地账本读取失败：{e}"));
+                let remote = reply
+                    .0
+                    .get("remote_error")
+                    .and_then(|v| v.as_str())
+                    .map(|e| format!("；远端版本获取失败：{e}"));
+                let notes = format!(
+                    "{}{}",
+                    local.unwrap_or_default(),
+                    remote.unwrap_or_default()
+                );
+                if notes.is_empty() {
+                    message(win, models, &module, done, false);
+                } else {
+                    message(win, models, &module, &format!("{done}{notes}"), true);
                 }
             } else {
-                // 动作结果不能写版本模型；明确发新请求获取动作后的事实。
                 // 安装成功 = 该模块红行清账(旧失败不许挂在新事实上)
                 if matches!(call, HostedCommand::Install { .. }) {
                     models.page(&module).borrow_mut().failed_version = None;
                 }
+                // 动作结果不能写版本模型；明确发新请求获取动作后的事实(后台照发,N2)。
                 submit_hosted(
                     win,
                     models,
@@ -824,16 +867,17 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
             level,
             line,
         } => {
-            if win.get_current_module() != module {
-                return;
-            }
-            models.logs.push(ui_lib::LogLine {
+            // N2:后台日志进该模块页仓(模型是同一个 Rc,当前页实时可见,
+            // 非当前页回来仍看得见);不再"非当前页即丢"。
+            let page = models.page(&module);
+            let p = page.borrow_mut();
+            p.logs.push(ui_lib::LogLine {
                 line: format!("[{module}] {line}").into(),
                 level: level as i32,
                 ts: "".into(),
             });
-            while models.logs.row_count() > 500 {
-                models.logs.remove(0);
+            while p.logs.row_count() > 500 {
+                p.logs.remove(0);
             }
         }
         Event::Progress {
@@ -853,9 +897,8 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
             }
             pending.progress = Some((done, total, desc));
             drop(requests);
-            if win.get_current_module() == module {
-                show_pending(win, models, &module);
-            }
+            // N2:进度写页仓,当前页才回绑可见
+            show_pending(win, models, &module);
         }
         Event::Notice { level, text } => {
             tracing::info!(level, %text, "notice");
@@ -896,11 +939,13 @@ fn fill_search_hits(win: &AppWindow, models: &UiModels, json: &str) {
     }
 }
 
+/// 总览写进"该模块"的页仓(N2):当前页回绑可见,后台页只存仓。
 /// §2.1 全部字段在此落到 §2.2 的 UI 面:文本格式化一律走 `bg_artifact::releaseinfo`
 /// (§2.3 锁定,禁自写格式规则);缺数据 → 对应 `—`/空串,由 T-A 按"空不渲染"处理。
 fn apply_overview(
     win: &AppWindow,
     models: &UiModels,
+    module: &str,
     value: &serde_json::Value,
 ) -> Result<(), &'static str> {
     let rows = value
@@ -916,11 +961,7 @@ fn apply_overview(
         .and_then(|v| v.as_str())
         .ok_or("总览缺少实例状态")?;
     let text = |key: &str| -> slint::SharedString {
-        value
-            .get(key)
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .into()
+        value.get(key).and_then(|v| v.as_str()).unwrap_or("").into()
     };
     let versions: Vec<ui_lib::VersionRow> = rows
         .iter()
@@ -996,11 +1037,7 @@ fn apply_overview(
                     r.get("digest_kind").and_then(|v| v.as_str()),
                 ))
                 .into(),
-                note: r
-                    .get("note")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .into(),
+                note: r.get("note").and_then(|v| v.as_str()).unwrap_or("").into(),
                 release_url: r
                     .get("release_url")
                     .and_then(|v| v.as_str())
@@ -1009,16 +1046,10 @@ fn apply_overview(
             }
         })
         .collect();
-    models.versions.clear();
-    models.versions.extend(versions);
-    let version = installed
-        .first()
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let h = win.global::<HostedState>();
-    h.set_installed(version.into());
-    h.set_status(status.into());
-    let module = win.get_current_module();
+    let version = installed.first().and_then(|v| v.as_str()).unwrap_or("");
+    let page = models.page(module);
+    {
+        let mut p = page.borrow_mut();
         // 红行清账判据:失败版本已在账本里(重试成功/旁路导入)= 事实追平,灭红。
         if p.failed_version
             .as_deref()
@@ -1026,6 +1057,10 @@ fn apply_overview(
         {
             p.failed_version = None;
         }
+        p.versions.clear();
+        p.versions.extend(versions);
+        p.installed = version.into();
+        p.status = status.into();
         p.status_tone = status_tone(status);
         p.pid_text = match pid_of(value) {
             Some(pid) => format!("PID {pid}").into(),
@@ -1084,6 +1119,8 @@ fn apply_overview(
         p.actions.clear();
         p.actions.extend(actions);
         p.action_phrases = action_phrases;
+    }
+    // 目录侧状态(导航行/卡片)与可见页无关,按模块更新
     let navs = win.get_nav_items();
     for i in 0..navs.row_count() {
         if let Some(mut item) = navs.row_data(i).filter(|n| n.id == module) {
@@ -1106,9 +1143,9 @@ fn apply_overview(
         Some(u) if u.is_object() => {
             let to = u.get("to").and_then(|v| v.as_str()).unwrap_or("");
             let pre = u.get("pre").and_then(|v| v.as_bool()).unwrap_or(false);
-            set_update_flag(win, module.as_str(), to, pre);
+            set_update_flag(win, module, to, pre);
         }
-        _ => set_update_flag(win, module.as_str(), "", false),
+        _ => set_update_flag(win, module, "", false),
     }
     // 行级 state(下载中/失败)在重建后统一上色,顺带回绑当前页
     paint_install_rows(win, models, module);
@@ -1211,102 +1248,9 @@ fn paint_install_rows(win: &AppWindow, models: &UiModels, module: &str) {
             }
         }
     }
-}
-
-/// `digest_kind` 线上键(§2.1 `official|weak|none`)→ releaseinfo 档位;缺键/异形
-/// 按 None 档呈现"无摘要"(§0:没数据不许假装有)。
-fn digest_grade_of(kind: Option<&str>) -> bg_artifact::releaseinfo::DigestGrade {
-    use bg_artifact::releaseinfo::DigestGrade;
-    match kind {
-        Some("official") => DigestGrade::Official,
-        Some("weak") => DigestGrade::Weak,
-        _ => DigestGrade::None,
+    if win.get_current_module().as_str() == module {
+        bind_page(win, &page.borrow());
     }
-}
-
-/// 状态徽标档位(§2.2 status_tone:0 中性/1 绿/2 蓝/3 红/4 琥珀)。
-/// 版本行四档圆点(hanxi `ManagedVersionDot.vue:28-33`)归 T-A 行渲染;
-/// **实例徽标分档 hanxi 未实现,百工新增**——external/unconfirmed 给琥珀
-/// (进程在场但处置权不在百工,禁绿色误导),starting/quitting 蓝=过渡态,
-/// failed 红,其余(stopped/absent)中性。
-fn status_tone(status: &str) -> i32 {
-    match status {
-        "running" => 1,
-        "starting" | "quitting" => 2,
-        "failed" => 3,
-        "external" | "unconfirmed" => 4,
-        _ => 0,
-    }
-}
-
-/// uptime 文案。**hanxi 未实现,百工新增**(§2.1 uptime_secs 为百工新增字段,
-/// 无既有词形可抄):分钟/小时粗粒度;后端当前无数据源恒 null(host_view 注),
-/// 本函数留作数据落地后的唯一呈现口。
-fn human_uptime(secs: u64) -> String {
-    if secs < 60 {
-        format!("{secs} 秒")
-    } else if secs < 3600 {
-        format!("{} 分", secs / 60)
-        format!("{} 小时 {} 分", secs / 3600, (secs % 3600) / 60)
-    }
-}
-
-/// 版本行 state 2/3 上色 + 当前页回绑(幂等;数据模型是同一个 Rc,行内改即所见)。
-/// 下载中:state=2,进度封顶 99%(照 hanxi `managedProgress.ts:24-29` 锁定规则);
-/// 失败:state=3,红行驻留到该版本重试成功或追平(§1-6 百工新增,hanxi 失败只进 toast)。
-fn paint_install_rows(win: &AppWindow, models: &UiModels, module: &str) {
-    let (installing, pct) = {
-        let requests = models.requests.borrow();
-        match requests.pending.get(module) {
-            Some(p) => match &p.call {
-                HostedCommand::Install { version } => (
-                    version.clone(),
-                    p.progress
-                        .as_ref()
-                        .map_or(0, |(done, total, _)| {
-                            if *total > 0 {
-                                (99.0f32).min(*done as f32 * 100.0 / *total as f32) as i32
-                            } else {
-                                0
-                            }
-                        }),
-                ),
-                _ => (None, 0),
-            },
-            None => (None, 0),
-        }
-    };
-    let page = models.page(module);
-    {
-        let p = page.borrow();
-        for i in 0..p.versions.row_count() {
-            let Some(mut row) = p.versions.row_data(i) else {
-                continue;
-            };
-            let downloading = installing.as_deref() == Some(row.version.as_str());
-            let failed = !downloading
-                && !row.installed
-                && p.failed_version.as_deref() == Some(row.version.as_str());
-            let (state, text) = if downloading {
-                (2, "下载中")
-            } else if failed {
-                (3, "失败")
-            } else if row.installed {
-                (1, "已安装")
-            } else {
-                (0, "可安装")
-            };
-            let progress = if downloading { pct } else { -1 };
-            if row.state != state
-                || row.progress != progress
-                || row.state_text.as_str() != text
-            {
-                row.state = state;
-                row.state_text = text.into();
-                row.progress = progress;
-                p.versions.set_row_data(i, row);
-            }
-        }
 }
 
 /// 调试冒烟与实际点击共用命令入口，等订阅和事件循环就绪后才投递。

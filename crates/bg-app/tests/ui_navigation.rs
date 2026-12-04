@@ -127,8 +127,10 @@ impl Ui {
     }
 
     fn assert_version(&self, version: &str) {
-        assert_eq!(self.models.versions.row_count(), 1);
-        assert_eq!(self.models.versions.row_data(0).unwrap().version, version);
+        // N2 后版本表住在各模块页仓;可见性经 HostedState 绑定断言
+        let v = self.win.global::<HostedState>().get_versions();
+        assert_eq!(v.row_count(), 1);
+        assert_eq!(v.row_data(0).unwrap().version, version);
         assert_eq!(self.installed(), version);
     }
 
@@ -216,6 +218,31 @@ fn main() {
         "returning lands on the module we came from"
     );
     assert_eq!(ui.win.get_selected_nav(), 0);
+
+    // ── N1(单向门修复):进模块后必须一步回工作台,且回再进不丢数据 ──
+    ui.command("home", "", "");
+    assert_eq!(
+        ui.page(),
+        Page::Home,
+        "home must be reachable from a module page"
+    );
+    assert_eq!(
+        ui.win.get_selected_nav(),
+        -1,
+        "no module row stays highlighted on home"
+    );
+    assert!(
+        ui.commands.try_recv().is_err(),
+        "home routing is UI-side, not a backend command"
+    );
+    ui.command("open", "airsnip", "");
+    assert_eq!(ui.page(), Page::Hosted);
+    assert_eq!(ui.win.get_selected_nav(), 0);
+    assert!(
+        ui.commands.try_recv().is_err(),
+        "N2: re-entry must not refetch the overview"
+    );
+    ui.assert_version("1.1.1");
 
     // ── 主题:乐观应用 + 异步落盘 ──
     ui.command("theme", "", "dark");
@@ -423,6 +450,39 @@ fn main() {
     ui.assert_version("1.1.1");
     assert!(!ui.busy());
 
+    // ── N2:后台日志进页仓,不污染当前页,回来仍看得见 ──
+    ui.command("open", "frpc", "");
+    assert!(
+        ui.commands.try_recv().is_err(),
+        "N2: re-entry to frpc must not refetch"
+    );
+    let frpc_logs = ui.models.logs_of("frpc").row_count();
+    let air_logs = ui.models.logs_of("airsnip").row_count();
+    ui.core.router.emit(Event::LogLine {
+        module: "airsnip".into(),
+        level: 2,
+        line: "background error".into(),
+    });
+    ui.pump();
+    assert_eq!(
+        ui.models.logs_of("frpc").row_count(),
+        frpc_logs,
+        "background module log must not leak into the frpc page"
+    );
+    assert_eq!(ui.models.logs_of("airsnip").row_count(), air_logs + 1);
+    ui.command("open", "airsnip", "");
+    let bound = ui.win.global::<HostedState>().get_log_lines();
+    assert_eq!(
+        bound.row_count(),
+        air_logs + 1,
+        "returning shows accumulated logs"
+    );
+    assert!(bound
+        .row_data(bound.row_count() - 1)
+        .unwrap()
+        .line
+        .contains("background error"));
+
     // ── 坏回执:保留版本表并报错 ──
     ui.command("refresh", "airsnip", "");
     let malformed = ui.take(HostedCommand::Overview);
@@ -450,7 +510,14 @@ fn main() {
     assert_eq!(ui.installed(), "");
     assert_eq!(ui.status(), "absent");
     assert!(ui.message().starts_with("卸载成功"));
-    assert!(!ui.models.versions.row_data(0).unwrap().installed);
+    assert!(
+        !ui.win
+            .global::<HostedState>()
+            .get_versions()
+            .row_data(0)
+            .unwrap()
+            .installed
+    );
     assert!(!ui.busy());
 
     // ── 更新雷达:红点随总览亮/灭,手动查更走真命令并有反馈 ──
@@ -558,6 +625,7 @@ fn main() {
 
     println!(
         "ui_navigation: routing, theme persistence, search, clipboard feedback, \
-         correlated actions, duplicate suppression, failures, confirmation and page isolation OK"
+         correlated actions, duplicate suppression, failures, confirmation, \
+         home reachability and per-module state survival OK"
     );
 }

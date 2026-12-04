@@ -110,6 +110,10 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
             title_for: vec![
                 ("starting".into(), "启动中，请稍候…".into()),
                 (
+                    "running".into(),
+                    "冻结屏幕并框选（等价上游热键 F1 / 托盘「截图」）".into(),
+                ),
+                (
                     "stopped".into(),
                     "启动 AirSnip 并立即截图（上游要求管理员权限，未提权时会给出提权指引）".into(),
                 ),
@@ -128,6 +132,10 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
             title_for: vec![
                 ("starting".into(), "启动中，请稍候…".into()),
                 (
+                    "running".into(),
+                    "把剪贴板内容钉在屏幕上（等价上游热键 F3 / 托盘「从剪贴板贴图」）".into(),
+                ),
+                (
                     "stopped".into(),
                     "启动 AirSnip 并把剪贴板内容贴到屏幕（剪贴板无位图时上游不会创建贴图）".into(),
                 ),
@@ -143,6 +151,10 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
             proof_class: ProofClass::WindowAppears,
             title_for: vec![
                 ("starting".into(), "启动中…".into()),
+                (
+                    "running".into(),
+                    "打开 AirSnip 设置面板（改键、主题、开机自启等都在其中）".into(),
+                ),
                 (
                     "stopped".into(),
                     "启动 AirSnip 并打开设置面板（上游无主窗口，设置面板就是它的界面入口）".into(),
