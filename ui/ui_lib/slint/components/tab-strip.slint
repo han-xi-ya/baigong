@@ -1,0 +1,316 @@
+// TabStrip —— 模块内页签(胶囊条,N5 / UI-NAV §四·N5、§五 D17)。
+//
+// 形制 = hanxi MainTabNav.vue 的对应物:固定标签集、只有 key+label 的胶囊,**无关闭钮、
+// 不能增删**(N5 判据「对齐 hanxi 语义」)。准入按 D17:只允许「同模块内的并列功能组」
+// (frpc 项目/实例/日志这一类),禁止把别的能力吸附进别人页签(hanxi portscan 塞 SSH
+// 面板最终被迫搬出是实证反例,UI-NAV §一)。
+//
+// 账本纪律(主会话 2026-12-06 定形):
+//   · `current` 是唯一选中账(in-out:按一下就生效,没有「高亮/生效」两张状态);
+//   · `Tab.selected` 是消费方模型自带的同位标记,呈现上并入 current,两处必须同账
+//     (档案 #2);
+//   · `callback selected(index)` 送出的下标恒等于当帧 `current`(验收闸直接断言);
+//   · 越界 current(≥count / <0):渲染不假选(shown=-1),按识别键先自愈到合法下标
+//     再发号,不谎报。
+//
+// 键盘契约(焦点域写法同 navrail RailRow / fluent button.slint:112-125;四条,不多发明):
+//   · ←/→ 环移(Math.mod 首尾相接)并立刻 selected;
+//   · Home/End → 0 / n-1,同样立刻生效;
+//   · Enter/Space → selected(current);
+//   · 其余键与带 Ctrl/Alt/Meta 的组合一律 reject 不吃(Esc 回工作台、Ctrl+K 面板这些
+//     祖先焦点域的快捷键照常收到 —— D32 红线同族)。
+//   · Tab 停得上:整条一个焦点域(单停靠点),焦点环画在选中那颗上,环位与账本重合。
+//
+// 溢出:横向 Flickable(自带滚轮,不画滚动条)。**选中那颗自动滚入视野**:触发点在
+// 胶囊自持的 `changed is-sel` —— 翻位那一拍就地读 self.x/self.width(布局趟写的真值),
+// 不跨元素取数、没有两张账的先后题。外部(消费方)写 current 时 slint 的绑定链通知会
+// 推迟到下一事件趟,该处理器即在推迟趟里跑;生产路径每帧必有事件趟,自洽无感。
+// (slint 1.19 实测三坑,别再踩:元素体里不能给他元素声明绑定 `root.x: ...`(Parse error);
+// `changed` 不认 `root.x`/`self.x` 路径式;两跳绑定链 changed 在无渲染趟时不通知。)
+//
+// 颜色全档 Theme(token 单源 theme.slint),零写死色值、零混合模式(软件渲染器口径);
+// 焦点环 2px teal α.8 浅 / α.65 深,与 RailRow/BaigongButton 同一形制。
+//
+// 语法坑备案(1.19 实测):一元负号接 kebab 成员必须加括号(`-(A.b-c)`,否则切词成减法);
+// 无 `%` 运算符(取模走 Math.mod);`let` 不可重赋值;`changed` 只认自有属性裸名
+// (`changed root.x` / `changed self.x` 均解析不过);元素体内不许给他元素声明属性绑定
+// (`root.foo: ...` 报 Parse error);HorizontalLayout 无 cross 轴对齐位。
+//
+// 没有消费者 = 预期状态(首个消费者 frpc 未获准,N6 随批;不许为「有消费者」去改托管页)。
+import { Theme } from "../theme.slint";
+
+// 标签集的一行:文案 + 消费方侧的选中标记(见文件头账本纪律)。
+export struct Tab {
+    text: string,
+    selected: bool,
+}
+
+// 尺度全部由 Theme 阶梯派生,不写设计数;2px 是全站焦点环既制定制(button.slint)。
+global TabMetrics {
+    out property <length> pill-h: Theme.control_h_sm;          // 胶囊本体 24
+    out property <length> pill-pad: Theme.gap_md;              // 文字左右内衬 12
+    out property <length> gap: Theme.gap_xs;                   // 胶囊间距 / 露出边距 4
+    out property <length> ring-w: 2px;                         // 焦点环描边(全站同档)
+    out property <length> flick-h: pill-h + 2 * ring-w;        // 视口 = 胶囊 + 环出血上下各一档
+    out property <length> bar-v-pad: Theme.gap_xs / 2;         // 条内上下呼吸 2
+    out property <length> bar-h: flick-h + 2 * bar-v-pad;      // 整条 32
+    out property <length> label-max: Theme.font_md * 14;       // 超长标签封顶(超之省略,全量在 a11y)
+}
+
+// 焦点环配色:与 RailRow/BaigongButton 同一档(hanxi tokens.css --focus-ring)。
+global TabFocus {
+    out property <color> ring: Theme.teal.with-alpha(Theme.is-dark ? 0.65 : 0.8);
+}
+
+// 溢出自动露出的算术单源:给定当前 content-x(≤0)、选中胶囊的内容坐标与宽、
+// 视口/内容宽与露出边距,返回「让该胶囊完整可见」的最小位移 content-x
+// (已在位 → 原地不动;两端夹到可滚范围)。组件消费它,测试端不另写第二份判据。
+global TabReveal {
+    public pure function content-x(cx: length, x: length, w: length,
+                                   vw: length, cw: length, m: length) -> length {
+        let want = x + cx < m ? m - x
+                 : x + w + cx > vw - m ? vw - m - x - w
+                 : cx;
+        return Math.max(Math.min(0px, vw - cw), Math.min(0px, want));
+    }
+}
+
+export component TabStrip inherits Rectangle {
+    /// 标签集(消费方传入;组件内不出现任何模块名/标签名 —— 单源纪律)
+    in property <[Tab]> tabs;
+    /// 选中下标:唯一账本,按一下就生效
+    in-out property <int> current: 0;
+    /// 选中并送出下标(恒等于当帧 current)
+    callback selected(index: int);
+    /// 关掉 = 退出 Tab 序且不吃键(宿主页禁用语义)。翻下时已持焦点要主动撤:
+    /// 引擎的 FocusScope.enabled 只管 Tab 序,实测**不自动脱焦**。
+    in property <bool> focusable: true;
+
+    // ── 透传闸(渲染只读这些;验收闸直接调 —— 几何/颜色不留 Rust 侧第二份账) ──
+    // 「有效聚焦」:focusable 翻下对外即假(clear-focus 尽力撤,撤不动也不谎报)。
+    out property <bool> focused: focusable && fs.has-focus;
+    property <int> shown: current >= 0 && current < tabs.length ? current : -1;
+    out property <int> shown-index: shown;
+    out property <length> natural-height: root.preferred-height;
+    out property <length> view-width: flick.width;
+    // 读回绑 hlay 实宽而非 flick.content-width:Flickable 的 computed content-width 在
+    // 模型整换后实测不重算(粘旧值);hlay.width = max(视口, 内容首选宽)才是真内容账。
+    out property <length> content-width: hlay.width;
+    // 选中胶囊几何(内容坐标;由在场胶囊上传,见 pill 处)与视口系读回
+    property <length> sel-cx;
+    property <length> sel-w;
+    out property <length> sel-content-x: sel-cx;
+    out property <length> scroll-x: flick.content-x;
+    out property <length> sel-view-x: shown >= 0 ? sel-cx + flick.content-x : -1px;
+    out property <length> sel-width: shown >= 0 ? sel-w : 0px;
+
+    // 颜色档(呈现与读回同一处绑定,无第二份)
+    out property <color> bar-bg: Theme.soft;
+    out property <color> bar-edge: Theme.border;
+    out property <color> sel-bg: Theme.teal;
+    out property <color> sel-fg: Theme.on-accent;
+    out property <color> chip-fg: Theme.text-1;
+    out property <color> hover-bg: Theme.hover;
+    out property <color> ring-color: TabFocus.ring;
+
+    // 空集 = 整条塌陷(不占版面、不画空胶囊影子)
+    preferred-height: tabs.length > 0 ? TabMetrics.bar-h : 0px;
+    min-width: 0px;
+
+    bar := Rectangle {
+        x: 0px; y: 0px;
+        width: parent.width; height: parent.height;
+        visible: root.tabs.length > 0;
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: root.bar-edge;
+        background: root.bar-bg;
+        // ARIA 同构:一组 tab,选中态进无障碍树(屏读不丢账)
+        accessible-role: tab-list;
+        accessible-orientation: Orientation.horizontal;
+        accessible-item-count: root.tabs.length;
+    }
+
+    // Flickable 挂在根而不是 bar 里面:根级 `changed current` 要引用它
+    // (元素 id 只在自己声明域的子孙内可见,嵌在 bar 里根处理器够不着)。
+    flick := Flickable {
+        x: 0px;
+        y: TabMetrics.bar-v-pad;
+        width: parent.width;
+        height: TabMetrics.flick-h;
+
+        // 1.19 的 HorizontalLayout 没有 cross 轴对齐位(实测报 Unknown property),
+        // 垂直居中改用几何:内容带高 = 胶囊高,环出血位由 y 偏移让出。
+        hlay := HorizontalLayout {
+            x: 0px; y: TabMetrics.ring-w;
+            width: Math.max(flick.width, self.preferred-width);
+            height: TabMetrics.pill-h;
+            spacing: TabMetrics.gap;
+            // 左右内衬 = 露出边距:焦点环出血 2px 永远不被视口裁掉
+            padding-left: TabMetrics.gap;
+            padding-right: TabMetrics.gap;
+
+            for t[idx] in root.tabs: pill := Rectangle {
+                horizontal-stretch: 0;
+                height: TabMetrics.pill-h;
+                width: Math.min(lab.preferred-width, TabMetrics.label-max)
+                    + 2 * TabMetrics.pill-pad;
+                border-radius: Theme.radius_pill;
+                // 选中档 = Tab.selected(消费方标记)∪ current(本件账本)—— 同账时一个形状
+                background: (t.selected || idx == root.shown) ? root.sel-bg
+                    : pta.has-hover ? root.hover-bg : transparent;
+                animate background { duration: 100ms; }
+                accessible-role: tab;
+                accessible-label: t.text;
+                accessible-item-index: idx;
+                accessible-item-selectable: true;
+                accessible-item-selected: idx == root.shown || t.selected;
+                accessible-action-default => { root.pick(idx); }
+
+                pta := TouchArea {
+                    clicked => {
+                        fs.focus();
+                        root.pick(idx);
+                    }
+                }
+                lab := Text {
+                    x: TabMetrics.pill-pad; y: 0px;
+                    width: parent.width - 2 * TabMetrics.pill-pad;
+                    height: parent.height;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    text: t.text;
+                    color: (t.selected || idx == root.shown) ? root.sel-fg : root.chip-fg;
+                    font-size: Theme.font-sm;
+                    overflow: elide;   // 超长封顶省略,不硬裁文字
+                }
+                // 焦点环画在选中那颗上(环位=账本位;写法同 RailRow:outline 2px + offset)
+                if idx == root.shown || t.selected: ring := Rectangle {
+                    visible: fs.has-focus && root.focusable && idx == root.shown;
+                    // 一元负号必须加括号:`-TabMetrics.ring-w` 会被切词成减法
+                    x: -(TabMetrics.ring-w);
+                    y: -(TabMetrics.ring-w);
+                    width: parent.width + 2 * TabMetrics.ring-w;
+                    height: parent.height + 2 * TabMetrics.ring-w;
+                    border-width: TabMetrics.ring-w;
+                    border-color: root.ring-color;
+                    border-radius: Theme.radius_pill;
+                }
+                // 几何快照上传 + 自动露出:本胶囊成为选中位时翻位触发(布局值变更再兜一层)。
+                // 只挂这一处:current 的外部写入经两跳绑定的通知会推迟到下一个事件趟,
+                // 而本处理器恰是在那个推迟趟里跑 —— self.x/self.width 此刻就是真值;
+                // 若再在根级 `changed current` 里重算,会拿旧快照抢跑一次错卷(实测)。
+                property <bool> is-sel: idx == root.shown;
+                changed is-sel => {
+                    if (self.is-sel) {
+                        root.sel-cx = self.x;
+                        root.sel-w = self.width;
+                        let want = TabReveal.content-x(flick.content-x, self.x, self.width,
+                                                       flick.width, hlay.width,
+                                                       TabMetrics.gap);
+                        flick.scroll-to({ x: -want, y: 0px }, ScrollBehavior.instant);
+                    }
+                }
+                changed x => { if (self.is-sel) { root.sel-cx = self.x; } }
+                changed width => { if (self.is-sel) { root.sel-w = self.width; } }
+            }
+        }
+    }
+
+    // 一次「生效」:动账本 → 送 callback,同帧同值(「选中下标与 callback 同账」的实现点)
+    function pick(i: int) {
+        root.current = i;
+        root.selected(i);
+    }
+    changed focusable => {
+        if (!root.focusable) { fs.clear-focus(); }
+    }
+    function clamp-cur() -> int {
+        let n = root.tabs.length;
+        return root.current >= 0 && root.current < n ? root.current : 0;
+    }
+
+    // 零尺寸焦点域(同 RailRow:不吃点击,只管键盘)。focusable=false → 退出 Tab 序。
+    forward-focus: fs;
+    fs := FocusScope {
+        x: 0px; y: 0px;
+        width: 0px; height: 0px;
+        enabled: root.focusable;
+        key-pressed(event) => {
+            if (!root.focusable) { return EventResult.reject; }
+            let n = root.tabs.length;
+            if (n == 0) { return EventResult.reject; }
+            // 带修饰键的组合一律让行(祖先快捷键优先)
+            if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
+                return EventResult.reject;
+            }
+            let c = clamp-cur();
+            // Slint 1.19 没有 `%` 运算符,取模走 Math.mod(编译器原话)
+            if (event.text == Key.LeftArrow) {
+                pick(Math.mod(c - 1 + n, n));
+                return EventResult.accept;
+            }
+            if (event.text == Key.RightArrow) {
+                pick(Math.mod(c + 1, n));
+                return EventResult.accept;
+            }
+            if (event.text == Key.Home) {
+                pick(0);
+                return EventResult.accept;
+            }
+            if (event.text == Key.End) {
+                pick(n - 1);
+                return EventResult.accept;
+            }
+            if (event.text == Key.Return || event.text == Key.Space) {
+                pick(c);
+                return EventResult.accept;
+            }
+            return EventResult.reject;   // 其余键(含 Esc/Tab/字母)不吃,交回焦点链
+        }
+    }
+}
+
+// ── 测试壳件 ──
+// slint 的 Rust 侧只为「导出且根是 Window」的件生成可实例化类型(实测 warning:
+// "Exported component ... doesn't inherit Window. No code will be generated")。
+// 本壳件把 TabStrip 铺满窗口并逐面透传(绑定同值 = 不另起一份账),供验收闸直接
+// 构造、注键、注鼠标、走布局趟 —— 与 spike 件(WheelWindow)同口径的「判据用」件,
+// 产品路径无人实例化它,渲染面永远走 TabStrip 本体。main.slint 只导 Probe 不导裸
+// TabStrip,就是为了让那条 warning 永绝(闸门跑 clippy -D warnings)。
+export component TabStripProbe inherits Window {
+    preferred-width: 640px;
+    preferred-height: 48px;
+    background: Theme.surface;
+
+    in property <[Tab]> tabs;
+    in-out property <int> current: 0;
+    in property <bool> focusable: true;
+    callback selected(index: int);
+
+    out property <bool> focused: s.focused;
+    out property <int> shown-index: s.shown-index;
+    out property <length> natural-height: s.natural-height;
+    out property <length> view-width: s.view-width;
+    out property <length> content-width: s.content-width;
+    out property <length> sel-view-x: s.sel-view-x;
+    out property <length> sel-content-x: s.sel-content-x;
+    out property <length> scroll-x: s.scroll-x;
+    out property <length> sel-width: s.sel-width;
+    out property <color> bar-bg: s.bar-bg;
+    out property <color> bar-edge: s.bar-edge;
+    out property <color> sel-bg: s.sel-bg;
+    out property <color> sel-fg: s.sel-fg;
+    out property <color> chip-fg: s.chip-fg;
+    out property <color> hover-bg: s.hover-bg;
+    out property <color> ring-color: s.ring-color;
+
+    s := TabStrip {
+        x: 0px; y: 0px;
+        width: parent.width; height: parent.height;
+        tabs: root.tabs;
+        current <=> root.current;
+        focusable: root.focusable;
+        selected(i) => { root.selected(i); }
+    }
+}

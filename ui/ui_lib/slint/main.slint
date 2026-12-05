@@ -32,6 +32,11 @@ export { NavPhotos } from "components/app-icons.slint";
 // 在册,并验「侧栏与卡片走同一份查找规则」(path 表单源在 button.slint,这里只为 Rust 侧
 // 可调用 —— 与 NavWords/NavPhotos 同口径)。
 export { GroupGlyphs, IconLookup } from "components/button.slint";
+// TabStrip 验收闸件:N5 回归要直接构造组件跑键盘/溢出/主题两档断言(tests/tab_strip.rs)。
+// 只导 Probe(Window 根壳件,Rust 侧只为它生成类型;裸 TabStrip 导了会触发
+// "doesn't inherit Window" warning = 闸门红,见 tab-strip.slint 尾部注);Tab 是它的入件形状。
+// 产品路径暂不挂页签(首个消费者 frpc 未获准 —— UI-NAV §四 N6),export 只生成类型、不渲染。
+export { TabStripProbe, Tab } from "components/tab-strip.slint";
 // S1/S2 spike 件(判据用;产品件波 1 另立)
 export { WheelWindow, ImeProbe } from "spike.slint";
 
@@ -284,6 +289,7 @@ export component AppWindow inherits Window {
             back() => { root.command("close-settings", "", "", ""); }
             theme(mode) => { root.command("theme", "", mode, ""); }
             open-data-dir() => { root.command("open-data-dir", "", "", ""); }
+            migration-preflight() => { root.command("migration-preflight", "", "", ""); }
             reset-terminate() => { root.command("terminate-reset", "", "", ""); }
             check-self-update() => { root.command("check-self-update", "", "", ""); }
             set-notify(on) => { root.command("notify-toggle", "", on, ""); }
