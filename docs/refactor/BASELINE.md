@@ -78,7 +78,7 @@
 | B10 | 日志轮转 / 保留期 / 脱敏（**2026-12-05 已实施**，见 §2.5.4） | 原实测：`logging.rs:3` 自陈「骨架期单文件」；`grep rotate\|脱敏\|redact` 零命中；hanxi 侧脱敏是强制项 | 日用（日志无限长） | 0.5–1 |
 | B11 | 凭据存储口径（**2026-12-05 定案：明文便携，不引入机器绑定**，见 DECISIONS D48③） | 原实测：`dpapi` 原语已实装但**无消费方**；旧仓 ADR-0004 已撤销 DPAPI。现口径写进 `dpapi.rs` 头注（历史件，不是待接能力） | frpc token、凭据类模块 | 0（已裁，无需实现） |
 | B12 | 系统通知面（**2026-12-05 已实施**，见 §2.5.4） | 原实测：`grep ToastNotification\|NIF_INFO` 零命中；现在只有页内回执（`feedback.slint`），人不在窗口前就看不见结果 | 长任务（下载/安装/扫描） | 0.5 |
-| C13 | 呈现层四件 | 见 DECISIONS D30/D31/D32 与本文下方 N8–N10/N4 记账 | 模块上到 8–10 个后不可用 | ~2 |
+| C13 | 呈现层四件（**2026-12-05 已实施，本行 2026-12-06 销账**） | 原记账：DECISIONS D30/D31/D32 与 N8–N10/N4。现落地实测：`registry.rs` 有 `GROUP_META`（两层导航 N8）与 `description`（悬停说明 N10）、`main.slint`/`state.slint` 有 `NavTip`、`settings.rs` 有 `recent_modules`（最近使用 N4）、`assets/apps/` 入库 4 张真 PNG（真图标 N9） | 模块上到 8–10 个后不可用 | **0**；剩两条尾巴另计：N10 气泡真机目测、N4 数字键 1–9 注入自动化（合 ~0.2） |
 | C14 | **自身升级 + 版本可见面**（**2026-12-05 已实施**，见 §2.5.6） | 原实测：`crates/bg-app` **无 build.rs**、无 winresource → exe 无 VERSION_INFO；`CARGO_PKG_VERSION` 只出现在 HTTP UA（`fetch.rs:552,566`）；界面无版本号；无"检查百工自己有没有新版"代码路径 | 发布与升级自检（M4/T25） | 1 |
 | C15 | 数据迁移向导 | `dataroot.rs` 只探测 `legacy` 并报告，搬家动作零实现（设计在 DATA_MIGRATION.md） | 从 hanxi 切换日用 | 1.5–2 |
 | C16 | 正式安装包链 | 便携 zip 已能出（`target/dist/baigong-0.0.1-win-x64-portable.zip` + sha256），NSIS 与升级校验未做 | 对外发布 | 1 |
