@@ -426,6 +426,12 @@ pub struct UiModels {
     /// 为什么挂在泵而不挂 `Core`:`Core` 是跨线程的装配根(它不该知道"屏上写着什么"),
     /// 而这份账的语义**就是**屏幕现状 —— 写侧只有落屏点(总览落地 / 轮询广播)。
     pub status_ledger: StatusLedger,
+    /// N9 尾 `rt:` 刷新要用的两份装配根输入(版本根 + 目录)。
+    /// 为什么挂泵而不挂 `Core` 传参:刷新发生在**装/卸成功那一刻的事件处理里**
+    /// (`apply_event` 手里只有 models),让 `Core` 穿过整条泵链会把"装配根不该知道
+    /// 屏幕细节"这条立场破掉。这两样是刷新所需的最小输入,多一样都不给。
+    pub versions_root: std::path::PathBuf,
+    pub registry: Arc<bg_modules::Registry>,
     /// N10 悬停浮层的**单发计时器句柄**(450ms)。为什么挂在泵:浮层的"到点才亮"这件事
     /// 必须能被下一次 hover-off / 切页 / 点击**撤销** —— 句柄不攥在谁手里,迟到的点亮
     /// 就会挂在一个已经离开的行上(与 N3「失活页四斩」同族坑)。
@@ -558,6 +564,12 @@ pub fn seed_catalog(win: &AppWindow, core: &Core) -> UiModels {
             // N9:图标名由装配根解析(轨口径单源 `bg_modules::registry::icon_track`)。
             // 解析不出来就是 generic 盒,**空白格不存在于这套口径**。
             icon: host_view::nav_icon(e.id).into(),
+            // N9 尾 `rt:` 运行期像素档(与侧栏同源同优先级:运行期 > 入库轨 > 矢量)。
+            // 曾经卡片只走单级查找,和侧栏分叉过一次(档案 #39)—— 两处的数据面也同源。
+            runtime_icon: crate::runtimeicons::cache()
+                .image_for(e.id)
+                .unwrap_or_default(),
+            has_runtime_icon: crate::runtimeicons::cache().has(e.id),
         })
         .collect();
 
@@ -569,6 +581,8 @@ pub fn seed_catalog(win: &AppWindow, core: &Core) -> UiModels {
         state_root: core.state_root.clone(),
         status_ledger: Arc::new(Mutex::new(HashMap::new())),
         hover_timer: Rc::new(RefCell::new(None)),
+        versions_root: core.versions_root.clone(),
+        registry: core.registry.clone(),
     };
     // N8 两层导航:组表/组序/组内排序/折叠态全在装配根算好(host_view::build_nav_groups),
     // UI 纯渲染 —— 与"呈现事实不在 UI 侧另算"的 §1 纪律同条。折叠记忆从 app.json 读,
@@ -1816,6 +1830,35 @@ fn apply_instance_status(
 
 /// 红点与卡片"最新版"落位(导航行 + 首页卡片同一判据,不分两套)。
 /// `to` 为空 = 灭灯(已追平/未装/远端故障都不该亮)。
+/// N9 尾:重算一个模块的运行期图标并把**两处**显示面刷齐(侧栏行 + 首页卡片)。
+///
+/// 为什么两处一起:同一个模块的图标在侧栏与首页各画一次,历史上分叉过
+/// (查找规则写两遍,档案 #39)。数据面同源之后,刷新面也必须一次刷两处,
+/// 否则"装完看首页还是盒子、侧栏已经是真图标"又是一次两张脸。
+fn refresh_runtime_icon(win: &AppWindow, models: &UiModels, module: &str) {
+    crate::runtimeicons::refresh_with(&models.versions_root, &models.registry, module);
+    let image = crate::runtimeicons::cache().image_for(module);
+    host_view::nav_paint_runtime(win, module, image.clone());
+    paint_card_runtime(win, module, image);
+}
+
+/// 首页卡片行的运行期图标格(只改这两格,状态/红点/说明一律不碰)。
+fn paint_card_runtime(win: &AppWindow, module: &str, image: Option<slint::Image>) {
+    let has = image.is_some();
+    let cards = win.get_cards();
+    for i in 0..cards.row_count() {
+        if let Some(mut item) = cards.row_data(i).filter(|c| c.id == module) {
+            if item.has_runtime_icon == has {
+                return; // 值面相同就不重设(每次 set_row_data 都会让该行重绘)
+            }
+            item.has_runtime_icon = has;
+            item.runtime_icon = image.unwrap_or_default();
+            cards.set_row_data(i, item);
+            return;
+        }
+    }
+}
+
 fn set_update_flag(win: &AppWindow, module: &str, to: &str, pre: bool) {
     host_view::nav_paint(win, module, None, Some(!to.is_empty()));
     let cards = win.get_cards();
@@ -1952,6 +1995,15 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                 // 安装成功 = 该模块红行清账(旧失败不许挂在新事实上)
                 if matches!(call, HostedCommand::Install { .. }) {
                     models.page(&module).borrow_mut().failed_version = None;
+                }
+                // N9 尾:装/卸改了磁盘上的可执行体,**运行期图标档必须跟着重算**。
+                // 后面那发静默重拉只改状态字段,不碰图标格 —— 不在这里刷,侧栏就会
+                // 一直挂着卸载前的厂商图标(或反过来,装好了还画通用盒)。
+                if matches!(
+                    call,
+                    HostedCommand::Install { .. } | HostedCommand::Uninstall { .. }
+                ) {
+                    refresh_runtime_icon(win, models, module.as_str());
                 }
                 // B12:装卸成功的这一刻就是终态事实(后面的静默重拉只是读新状态,
                 // 不重复出通知)。

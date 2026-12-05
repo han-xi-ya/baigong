@@ -84,6 +84,10 @@ fn main() -> Result<()> {
 
     // 7. UI:主窗 + 事件泵
     let win = AppWindow::new()?;
+    // N9 尾 `rt:`:先把运行期图标缓存刷出来,再建侧栏/卡片模型 —— 顺序反了就会出现
+    // 「启动后第一帧是盒子、点一下才变真图标」那种半新半旧的屏(缓存是进程级全局,
+    // 行构造时直接读它,所以不需要额外重绘一遍侧栏)。今天多半零个 rt: 模块装机,成本≈0。
+    bg_app::runtimeicons::refresh_all(&core.versions_root, &core.registry);
     let pump_models = pump::seed_catalog(&win, &core);
     pump::wire_commands(&win, &core, &pump_models);
     // 常驻**实例状态**轮询(5s):外部把被托管程序退了,界面必须自己发现。

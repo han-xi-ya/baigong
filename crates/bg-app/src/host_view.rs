@@ -2251,6 +2251,66 @@ fn nav_item(e: &CatalogEntry) -> UiNavItem {
         icon: nav_icon(e.id).into(),
         // D32 单源直送(裁剪口径成文在 bg-modules registry 字段 doc,泵与 UI 都不再截)
         description: e.description.into(),
+        // N9 尾 `rt:` 运行期像素档:读进程级缓存(启动时在 seed_catalog **之前**刷过,
+        // 所以这里读到的是终态;之后装/卸由泵调 refresh + nav_paint_runtime 改行)。
+        // 缓存里没有 = false = 走入库轨/矢量档,不空白。
+        runtime_icon: crate::runtimeicons::cache()
+            .image_for(e.id)
+            .unwrap_or_default(),
+        has_runtime_icon: crate::runtimeicons::cache().has(e.id),
+    }
+}
+
+/// N9 尾:把运行期图标像素落到侧栏那一格(与 [`nav_paint`] 同一行定位法)。
+///
+/// 只改 `runtime_icon` / `has_runtime_icon` 两格,**不碰**状态、红点、说明 ——
+/// 一份改动一个字段面,免得改图标顺手把状态档写歪(档案 #2 同族)。
+/// 返回"侧栏里有没有这一行":搜索穿透/隐藏条目可能不在模型里,调用侧据此决定要不要只刷卡片。
+pub fn nav_paint_runtime(win: &AppWindow, module: &str, image: Option<slint::Image>) {
+    let has = image.is_some();
+    let blank = slint::Image::default();
+    let mut touched_group = false;
+    for (_g, rows_rc) in nav_rows(win) {
+        let Some(rows) = vec_model(&rows_rc) else {
+            continue;
+        };
+        let Some(i) =
+            (0..rows.row_count()).find(|&i| rows.row_data(i).is_some_and(|it| it.id == module))
+        else {
+            continue;
+        };
+        let Some(mut it) = rows.row_data(i) else {
+            return;
+        };
+        if it.has_runtime_icon == has
+            && (has || it.runtime_icon == blank.clone()/* 两边都是空像 = 没变化 */)
+        {
+            // 值面相同就不 set_row_data:每次重设都会让该行重绘一遍
+            continue;
+        }
+        it.has_runtime_icon = has;
+        it.runtime_icon = image.clone().unwrap_or_default();
+        rows.set_row_data(i, it);
+        touched_group = true;
+    }
+    // 「常用与最近」是另一份模型(同一模块可能同时在两处),同一判据再走一遍
+    let recents = win.get_recent_items();
+    if let Some(i) =
+        (0..recents.row_count()).find(|&i| recents.row_data(i).is_some_and(|it| it.id == module))
+    {
+        if let Some(mut it) = recents.row_data(i) {
+            if it.has_runtime_icon != has {
+                it.has_runtime_icon = has;
+                it.runtime_icon = image.clone().unwrap_or_default();
+                recents.set_row_data(i, it);
+            }
+        }
+    }
+    if !touched_group {
+        tracing::debug!(
+            module,
+            "rt: 侧栏没有该模块的行(隐藏条目或目录变了),只刷卡片"
+        );
     }
 }
 
@@ -2605,6 +2665,10 @@ mod nav_presentation_tests {
             has_update: false,
             icon: ICON_GENERIC.into(),
             description: "".into(),
+            // N9 尾 `rt:` 运行期像素档:测试里的行一律不走像素档(缓存空 = 矢量回落),
+            // 字段必须显式给,免得以后有人拿默认值当"已经测过图标链"。
+            runtime_icon: Default::default(),
+            has_runtime_icon: false,
         }
     }
 

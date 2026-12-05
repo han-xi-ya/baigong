@@ -24,6 +24,10 @@ fn item(status: &str, up: bool, desc: &str) -> NavItem {
         has_update: up,
         icon: "box".into(),
         description: desc.into(),
+        // N9 尾 `rt:` 两格:本闸只验入库轨与矢量档,运行期像素一律关着
+        // (缓存里有像素时 NavPhotos/Path 两档会被让位,那是另一条判据,见 bg-app 侧)
+        runtime_icon: Default::default(),
+        has_runtime_icon: false,
     }
 }
 
@@ -122,6 +126,8 @@ fn c13_nav_presentation_gates() {
                 has_update: false,
                 icon: "box".into(),
                 description: "说明".into(),
+                runtime_icon: Default::default(),
+                has_runtime_icon: false,
             })
             .collect::<Vec<_>>();
         win.set_recent_items(ModelRc::from(Rc::new(VecModel::from(many))));

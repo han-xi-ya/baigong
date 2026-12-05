@@ -37,6 +37,8 @@ pub mod installctl;
 pub mod pkgchan;
 pub mod pump;
 pub mod radar;
+/// N9 尾 `rt:` 运行期提取轨的装配根侧缓存（像素只存内存，一个字节都不落盘）。
+pub mod runtimeicons;
 /// C14:自身版本可见面 + 有无新版自检(exe 的 VERSION_INFO 由本 crate build.rs 注入)
 pub mod selfupdate;
 pub mod settings;

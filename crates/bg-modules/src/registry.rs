@@ -84,9 +84,13 @@ pub struct GroupMeta {
     pub title: &'static str,
     /// 一句话范畴(hanxi GROUP_META.desc;hover 组头时可选消费)
     pub desc: &'static str,
-    /// hanxi 矢量图柄名(i: 轨裸名;「名 → path」表已收编六枚于
-    /// navrail.slint::GroupGlyphs —— N8 尾巴)。屏上暂仍回 generic box:装配根
-    /// 解析层的放行名单 `host_view::ICON_ATLAS` 尚未登记这六个名,补名即出图。
+    /// hanxi 矢量图柄名(i: 轨裸名;「名 → path」表已收编六枚,现住在
+    /// `button.slint::GroupGlyphs` —— 2026-12-06 从 navrail 搬过去,因为查找规则
+    /// 只该有一份而消费方有两个:侧栏 RailRow 与首页 module-card,合看
+    /// `button.slint::IconLookup`)。装配根放行名单 `host_view::ICON_ATLAS`
+    /// **已登记这六个名**(globe/cpu/layout/check-square/film/code),所以组头出真图;
+    /// 逐名判据在 `host_view::icon_tracks_resolve_and_never_blank` 与
+    /// `ui_navigation::group_glyph_scenarios`。
     pub icon: &'static str,
     pub order: u8,
 }

@@ -140,6 +140,9 @@ fn plant_nav(ui: &Ui, ids: &[&str]) {
             has_update: false,
             icon: "".into(),
             description: "N4 数字键闸的假条目".into(),
+            // N9 尾两格:键闸只测路由,像素档一律关着(侧栏种的假条目本来就没装机)
+            runtime_icon: Default::default(),
+            has_runtime_icon: false,
         })
         .collect();
     let group = NavGroup {

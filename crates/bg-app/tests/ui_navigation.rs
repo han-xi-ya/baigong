@@ -1153,6 +1153,9 @@ fn main() {
     // ── C15 只读预检的界面链（按钮 → 命令 → 回执一行话）──
     migration_preflight_scenarios();
 
+    // ── N9 尾：运行期图标刷新只改该改的两格 ──
+    runtime_icon_paint_scenarios();
+
     println!(
         "ui_navigation: routing, theme persistence, search, clipboard feedback, \
          correlated actions, duplicate suppression, failures, confirmation, \
@@ -1875,5 +1878,97 @@ fn migration_preflight_scenarios() {
     assert!(
         ui.commands.try_recv().is_err(),
         "预检链全程一条命令都不该多投"
+    );
+}
+
+/// N9 尾 `rt:` 刷新面的判据：**只改图标那两格，别的一律不许动**。
+///
+/// 为什么单独钉这条：运行期像素档的优先级最高（有它就不画入库轨、不画矢量），
+/// 而它写的是同一行模型 —— 手滑把状态/红点/说明一起覆盖，屏上就是"图标对了、
+/// 状态假了"这种最难发现的错账（档案 #2 同族）。这里逐字段对撞前后值。
+fn runtime_icon_paint_scenarios() {
+    use slint::{Model, ModelRc, SharedPixelBuffer};
+
+    let mut ui = Ui::new(16);
+    ui.command("open", "airsnip", "");
+    let overview = ui.take(HostedCommand::Overview);
+    ui.overview(&overview, "1.1.1", "stopped");
+
+    /// 侧栏里找到某模块那一行（组内行模型是嵌套的，逐组找）
+    fn row_of(win: &AppWindow, module: &str) -> Option<ui_lib::NavItem> {
+        let groups = win.get_nav_groups();
+        for gi in 0..groups.row_count() {
+            let Some(g) = groups.row_data(gi) else {
+                continue;
+            };
+            let items: ModelRc<ui_lib::NavItem> = g.items;
+            for i in 0..items.row_count() {
+                let it = items.row_data(i)?;
+                if it.id == module {
+                    return Some(it);
+                }
+            }
+        }
+        None
+    }
+
+    let before = row_of(&ui.win, "airsnip").expect("开过页后侧栏必须有 airsnip 行");
+    assert!(!before.has_runtime_icon, "出厂态不该有运行期像素");
+    assert_eq!(
+        before.icon,
+        bg_app::host_view::nav_icon("airsnip"),
+        "矢量/入库轨名不许被刷新改动"
+    );
+
+    // 造一份 2×2 的像素（不走真 PE：本条判据只管"刷新面写哪几格"，
+    // 真提取由 bg-win32 的 iconfile 那 21 条与 runtimeicons 的 6 条钉）
+    // 按字节面填（`slint::Rgba8Pixel` 是 `rgb::RGBA8<u8>` 的类型别名，值命名空间里
+    // 没有构造函数，bg-app 也不为此新增 `rgb` 依赖 —— 同一口径见 runtimeicons.rs）
+    let mut buf = SharedPixelBuffer::<slint::Rgba8Pixel>::new(2, 2);
+    for c in buf.make_mut_bytes().as_chunks_mut::<4>().0 {
+        c[0] = 10;
+        c[1] = 20;
+        c[2] = 30;
+        c[3] = 255;
+    }
+    let img = slint::Image::from_rgba8(buf.clone());
+
+    // ① 上像素：只有两格变，状态/红点/说明/图标名一字未动
+    bg_app::host_view::nav_paint_runtime(&ui.win, "airsnip", Some(img.clone()));
+    let after = row_of(&ui.win, "airsnip").unwrap();
+    assert!(after.has_runtime_icon, "刷进像素必须让该行改走运行期档");
+    assert_eq!(
+        after.runtime_icon, img,
+        "像素必须原样落到那一格（不重采样、不缩放）"
+    );
+    for (k, a, b) in [
+        ("status", after.status.clone(), before.status.clone()),
+        ("icon", after.icon.clone(), before.icon.clone()),
+        (
+            "description",
+            after.description.clone(),
+            before.description.clone(),
+        ),
+    ] {
+        assert_eq!(a, b, "刷新图标不许动 {k} 格");
+    }
+    assert_eq!(after.has_update, before.has_update, "刷新图标不许动红点");
+
+    // ② 撤像素（卸载/提取失败那一档）：回到矢量档，且**不空白**
+    bg_app::host_view::nav_paint_runtime(&ui.win, "airsnip", None);
+    let back = row_of(&ui.win, "airsnip").unwrap();
+    assert!(!back.has_runtime_icon, "撤掉像素必须回落矢量档");
+    assert_eq!(
+        back.icon, before.icon,
+        "回落时图标名必须还在（缺图空白是 D31 红线）"
+    );
+
+    // ③ 陌生 id：什么都不改（宁可什么都不发生，也不许拿"没找到"当"改成功"）
+    let other = row_of(&ui.win, "frpc").expect("frpc 行必须在");
+    bg_app::host_view::nav_paint_runtime(&ui.win, "ghost-module", Some(img.clone()));
+    assert_eq!(
+        row_of(&ui.win, "frpc").unwrap().has_runtime_icon,
+        other.has_runtime_icon,
+        "给不存在的模块刷像素不许波及别的行"
     );
 }

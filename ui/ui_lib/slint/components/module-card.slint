@@ -38,6 +38,10 @@ export struct ModuleCard {
     // §10.4-6 一处数据两处消费;此前这里直显 category 裸键 "network" 是半吊子呈现,
     // 换成说明后才答得出「这模块是干嘛的」)。空 = 回落 category,不留空行。
     description: string,
+    // N9 尾 `rt:` 运行期像素档(与 NavItem 同一口径、同一优先级:运行期 > 入库轨 > 矢量)。
+    // 卡片与侧栏必须同源 —— 2026-12-06 实测过分叉(组头尖括号、卡片通用盒),档案 #39 同族。
+    runtime-icon: image,
+    has-runtime-icon: bool,
 }
 
 // 更新标记:琥珀点 + 话,点与词同一基线(点 = Theme.gap_sm = 8px,与导航栏同一尺寸)
@@ -114,8 +118,16 @@ export component ModuleCardRow inherits Rectangle {
                 min-width: Theme.btn_icon_size;
                 max-width: Theme.btn_icon_size;
                 horizontal-stretch: 0;
+                // N9 尾 `rt:` 运行期像素档(优先级最高,与 navrail::RailRow.rticon 同形制)
+                rticon := Image {
+                    x: 0; y: (parent.height - Theme.btn_icon_size) / 2;
+                    width: Theme.btn_icon_size;
+                    height: Theme.btn_icon_size;
+                    source: root.card.runtime-icon;
+                    visible: root.card.has-runtime-icon;
+                }
                 iconpath := Path {
-                    visible: !NavPhotos.has(root.card.icon);   // 未命中入库轨才挂矢量(同 navrail 口径)
+                    visible: !NavPhotos.has(root.card.icon) && !root.card.has-runtime-icon;   // 未命中入库轨才挂矢量(同 navrail 口径)
                     x: 0; y: (parent.height - Theme.btn_icon_size) / 2;
                     width: Theme.btn_icon_size;
                     height: Theme.btn_icon_size;
@@ -133,7 +145,7 @@ export component ModuleCardRow inherits Rectangle {
                     width: Theme.btn_icon_size;
                     height: Theme.btn_icon_size;
                     source: NavPhotos.photo(root.card.icon);
-                    visible: NavPhotos.has(root.card.icon);
+                    visible: NavPhotos.has(root.card.icon) && !root.card.has-runtime-icon;
                 }
             }
             texts := VerticalLayout {

@@ -45,6 +45,12 @@ export struct NavItem {
     // N10/D32 原文:一句话功能说明,单源 = bg_modules::CatalogEntry.description
     // (裁剪口径成文在 registry,UI 只直显不再截;空 = 走合成兜底句,见 hover_text)。
     description: string,
+    // N9 尾 `rt:` 运行期像素档:红线三家(openidea/rammap/recordly)的厂商图标**永不入库、
+    // 不随发布物分发**(D31/D42 许可口径),只能在运行时从装机的那个 exe 现取。
+    // 取到才有这两样;取不到就走入库轨/矢量档 —— 优先级:运行期 > 入库轨 > 矢量。
+    // 像素只存内存(缓存见 bg_app::runtimeicons),一个字节都不落盘。
+    runtime-icon: image,
+    has-runtime-icon: bool,
 }
 
 // N8 组头(D30' 四段中的「分组」段):键/中文题/图柄/开合/组内行,全部后端下发。
@@ -143,6 +149,9 @@ component RailRow inherits Rectangle {
     in property <string> tip: "";
     // N9 图柄名(空 = box 回落;来源口径见 NavItem.icon)
     in property <string> icon: "";
+    // N9 尾 `rt:` 运行期像素档(优先级最高;默认 false = 走入库轨/矢量,不空白)
+    in property <image> runtime-icon;
+    in property <bool> has-runtime-icon: false;
     in property <length> indent: 0px;        // 组内行右移一档(层级感,不是新度量)
     // 组头档:折叠箭头 + 计数(计数 = items.length,模型派生,非第二份账)
     in property <bool> expander: false;
@@ -202,6 +211,15 @@ component RailRow inherits Rectangle {
             iconcell := Rectangle {
                 width: Theme.btn_icon_size;   // 16px 图柄槽(N9 前这格是 12px 纯点槽)
                 horizontal-stretch: 0;
+                // N9 尾 `rt:` 运行期像素档:红线三家从装机 exe 现取的厂商图标。
+                // 优先级最高 —— 有它就不画入库轨像素、也不画矢量(三者同槽,不叠影)。
+                rticon := Image {
+                    x: 0; y: (parent.height - Theme.btn_icon_size) / 2;
+                    width: Theme.btn_icon_size;
+                    height: Theme.btn_icon_size;
+                    source: root.runtime-icon;
+                    visible: root.has-runtime-icon;
+                }
                 // 入库轨像素档(N9):photo 命中 `app:<id>` → 位图;空像不占位。
                 // 像素编译期内嵌(app-icons.slint),这里只做名 → 已嵌资源的选取。
                 appicon := Image {
@@ -209,10 +227,10 @@ component RailRow inherits Rectangle {
                     width: Theme.btn_icon_size;
                     height: Theme.btn_icon_size;
                     source: NavPhotos.photo(root.icon);
-                    visible: NavPhotos.has(root.icon);
+                    visible: NavPhotos.has(root.icon) && !root.has-runtime-icon;
                 }
                 iconpath := Path {
-                    visible: !NavPhotos.has(root.icon);   // 未命中入库轨 → 矢量图柄(名表见 Glyphs)
+                    visible: !NavPhotos.has(root.icon) && !root.has-runtime-icon;   // 未命中入库轨 → 矢量图柄(名表见 Glyphs)
                     x: 0; y: (parent.height - Theme.btn_icon_size) / 2;
                     width: Theme.btn_icon_size;
                     height: Theme.btn_icon_size;
@@ -393,6 +411,8 @@ export component NavRail inherits Rectangle {
             for it in root.recents: RailRow {
                 label: it.name;
                 icon: it.icon;
+                runtime-icon: it.runtime-icon;
+                has-runtime-icon: it.has-runtime-icon;
                 active: it.id == root.selected-module;
                 show-dot: it.has_update || it.status == "running" || it.status == "external";
                 dot-color: it.has_update ? Theme.warn
@@ -431,6 +451,8 @@ export component NavRail inherits Rectangle {
                         indent: Theme.gap_md;
                         label: it.name;
                         icon: it.icon;
+                        runtime-icon: it.runtime-icon;
+                        has-runtime-icon: it.has-runtime-icon;
                         active: it.id == root.selected-module;
                         show-dot: it.has_update || it.status == "running" || it.status == "external";
                         dot-color: it.has_update ? Theme.warn
