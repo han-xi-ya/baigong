@@ -34,6 +34,26 @@
 
 代码审查发现的静态风险标“静态证据”；旧 spike 标“历史执行证据”；只有本次观察标“本次实测”。不混写。
 
+### 2.5 取证钩子（2026-12-05 新增；**只在调试构建存在**，决策见 DECISIONS D44）
+
+"必须人手点一下才有"的界面档，一律用这四个环境变量取证，别再手搓一次性脚本：
+
+| 变量 | 语义 | 红线 |
+|---|---|---|
+| `BG_SMOKE_COMMAND="名[:arg]|@毫秒 名[:arg]"` | 按时序把 UI 命令投进**产品同一条** `invoke_command` 链（`wire_commands` 的 `on_command`） | 只投递命令，不绕过任何判据；不是"直接改属性"的捷径 |
+| `BG_SMOKE_SHOT=<路径>` + `BG_SMOKE_SHOT_MS=<延时>` | 到点抓主窗成 PNG（默认 `PrintWindow` = 窗口内容面） | 句柄**只取自己 pid 的窗**（`windows_for_pid`）；按标题找会在两实例并存时拍到别人的窗 |
+| `BG_SMOKE_SHOT_MODE=screen` | 改抓**屏幕合成面**（`capture_rect_rgba`） | 弹层/浮层是独立原生窗，`PrintWindow` 拍不到 —— 取证 `PopupWindow` 必须走这一档（档案 #36） |
+| `BG_SMOKE_HOVER="x,y@延时"` + `BG_SMOKE_HOVER_KEEP_MS` | 把真光标移到主窗客户区某点触发 hover 沿，到点自动还回原位 | 只用于"真鼠标才有"的沿；移走前记下原位置，取证不许把机主鼠标停在别人按钮上 |
+| `BG_DEBUG_INSTANCE_SUFFIX=<尾巴>` | 给单实例互斥体名加尾巴，让冒烟实例与机主日用实例并存 | 发布构建无此代码；启动会 WARN 一条；两实例共写同一棵 `versions/` 的后果由操作者承担 |
+| `BG_AUTOSTART_VALUE_NAME=<值名>` | 自启写盘用探针值名而非产品名 | 冒烟绝不改机主真实 `HKCU\...\Run` 的自启项 |
+
+**配套规矩（都是踩过之后写下来的）**：
+
+1. **隔离数据根**：取证一律 `APPDATA=<临时目录>` 起进程，跑完连目录一起删；验收记录里写清用的是临时根，不拿机主日用数据当样本。
+2. **`--ignored` 只按测试名点跑，不许整批扫**：`#[ignore = "需人工在场"]` 的语义是"人不点头就别跑"（事故见 TROUBLESHOOTING #32 追加条）。
+3. **弹层/浮层类判据必须落在可见面**：截图或 `is-open`，属性位翻转不算证据（#36）。
+4. **`win.show()` 之类布局前置调用不许吞错**：窗没真起来时读到的布局值是 0/旧值，那条闸就"绿得没有意义"（#37）。
+
 ## 3. 现有可用命令与边界
 
 下列命令已按 Cargo/xtask 定义核对，**本规划轮未执行**。实施者选择命中的窄检查；集成人最后一次全套。普通 `cargo test --workspace` 不是纯离线无界面测试：存在原生 UI harness 和条件执行的本机 AirSnip 测试，运行前核实上下文。
@@ -253,3 +273,29 @@
 | 生命周期增长 | 同模块切页/窗口开关/启停50轮，观察句柄、线程、WS/Private Bytes趋势 | 不线性无界增长；缓存回收策略写明，不能仅凭一次峰值宣称泄漏 |
 
 内存采样结束后再做下一场景，避免并行下载/编译干扰；数值记录原始样本和聚合方式。没有可用性能工具时先记录可取得的指标，其余 NOT-RUN，不编造响应时间。
+
+## 11. A-NIGHT：2026-12-05 夜间批次验收记录
+
+> 统一前置：`APPDATA=<一次性临时目录>` + `BG_DEBUG_INSTANCE_SUFFIX=<尾巴>` 起**隔离调试实例**（DECISIONS D44 的取证钩子），机主日用实例（pid 6984，旧构建）全程未被结束、未被写入；`BG_AUTOSTART_VALUE_NAME=BaigongProbe` 让自启写盘落在探针值名上。
+> 全量闸门：`cargo xtask check` → **EXIT=0，569 passed / 0 failed / 23 ignored**；`gate` 四闸 OK（facts 含 8 个数字单源）；release `baigong.exe` = **12,521,984 B = 11.94 MiB**（D18 预算 ≤15 MiB）。
+
+| 用例 | 前置 | 操作 | 预期/实际 | 证据 | 结论 | 清理 |
+|---|---|---|---|---|---|---|
+| A-NIGHT/01 下载中途取消 | 隔离实例，fresh 数据根，airsnip 未装 | `BG_SMOKE_COMMAND="open:airsnip\|@1200 install:1.1.1"`，`BG_SMOKE_SHOT_MS=2600`（即开跑后约 1.4s）抓帧 | 预期：版本行显「下载中 + 百分比」且操作列那颗钮变「取消」。**实际相符**（v1.1.1 行「下载中 0%」+ 蓝点 + 进度条 + 钮面「取消」） | `target/d33-downloading.png` | PASS | 临时根随进程退出删除 |
+| A-NIGHT/02 取消的档位与零残留 | 同上 | `…\|@5200 cancel-install`，7s 抓帧；随后查盘 | 预期：回执是**取消档**、不标红、界面回到可操作、磁盘零残留。**实际**：绿条「已请求取消…」→ 终态「安装：已取消安装 1.1.1」，行回到「可安装」无红行；`versions/airsnip` 整件不存在、`.downloads` 空、退出编排报「journal 干净」 | `target/d33-cancelled.png`、`d33-cancelled-final.png`；`install_cancel_net --ignored` 断言同三件 | PASS | 同上 |
+| A-NIGHT/03 取消响应时延（**已知短板**） | 同上，链路停在 0%（无字节到达） | 02:25:08 置取消位，观察终态 | 预期「随时可取消」；实际**位已置但直到读空闲超时档才落定**（26s 后仍未终态，超时上限 120s）。引擎闸只覆盖"块边界"，链路不吐字节时够不着 | 本轮实测记录 + `fetch.rs` 的 `DOWNLOAD_READ_IDLE_SECS=120` | **PASS（功能）/ 待裁决（时延）** | 无残留 |
+| A-NIGHT/04 开机自启开关 | 探针值名 `BaigongProbe` | `settings → autostart-toggle:on` → `reg query HKCU\...\Run` → `:off` → 再查 | 预期：开 = 条目存在且指向当前 exe；关 = 条目消失。实际相符（`BaigongProbe REG_SZ …\target\debug\baigong.exe`；关后 grep 零命中）；设置页同行显示**回读到的指向** | `target/a7-autostart-on.png`、`a7-autostart-off.png`、`reg query` 输出 | PASS | 探针值名已删；机主真实 Run 项未被触碰 |
+| A-NIGHT/05 通知开关真的接在投递口上 | 隔离实例 | 关开关后走终态路径 | 预期：关了就不投递（不是"投了但看不见"）。实际由 `notify_allowed` 判定，闸 `notify_switch_gates_the_balloon_path` 红过再修（开关落盘对但没读 = 装饰品） | 闸名单 + `dispatch_offline::notify_terminal_roundtrip_is_persisted_and_reported` | PASS（**气泡是否真弹出 = NOT-RUN**，需人眼） | 无 |
+| A-NIGHT/06 自身版本可见面 | release 构建 | 右键属性 + PowerShell 读 `VersionInfo`；设置页读版本行 | 预期：`FileVersion/ProductVersion=0.0.1`、`ProductName=Baigong`、`OriginalFilename=baigong.exe`；设置页显示同源版本且 `exe_stamp=embedded`（不显示 skipped 后缀）。实际相符 | PowerShell 输出 + `target/smoke-settings.png`；闸 `generated_res_carries_the_same_version` 解 `.res` 字节 | PASS | 无 |
+| A-NIGHT/07 自检新版不可达档 | 隔离实例，`SELF_REPO` 为推定值 | `settings → check-self-update`，45s 抓帧 | 预期：不可达必须说"查不到"，**不得**说"已是最新"。实际：红字「远端不可达,无法判断（下载失败: …all mirrors failed…timed out reading response）」，`has_update` 为 `null` | `target/c14-selfupdate-final.png`；闸 `unreachable_and_empty_are_distinct_and_never_claim_latest` | PASS（同时证明 `SELF_REPO` 推定值不对 → 待裁决） | 无 |
+| A-NIGHT/08 搜索面板史上第一次真开/真关 | 隔离实例 | Ctrl+K 开面板 → 面板外点一下 | 预期：面板真出现在屏上、点外面真关。实际相符（根因 = `PopupWindow` 不吃 `visible`，见 #36；`is-open` 单向同步补回点外关闭） | `target/c13-palette-open.png`、`c13-palette-closed.png` | PASS | 无 |
+| A-NIGHT/09 悬停浮层 | 隔离实例，真光标 `SetCursorPos` 到 FlClash 行 | hover → 泵 450ms → 气泡 | 预期：气泡显示该模块**一句话说明**（来自 `CatalogEntry.description`，不是合成句）。实际相符：「FlClash 代理 · 收纳 Clash 系代理客户端 FlClash」，行右缘定位 | `target/n10-hover-bubble.png`；闸 `description_single_source_sampled_against_hanxi` | PASS | 光标已还回原位；临时根已删 |
+| A-NIGHT/10 两层导航与视口高度（含一条"复核后追加发现→已修"的往返） | 隔离实例，fresh 折叠记忆 | `open:frpc\|@1200 open:flclash\|@2400 home` | 预期：无记忆全折叠；open 后**只**展开所在组；视口不再被垫块对半分。**实际：这三条都成立**（网络与传输展开、其余保持折叠、视口 ≈340px）。**但主会话逐像素复核该帧后另发现一条呈现缺陷**（已修，见结论）：分组区内容**从底栏文字底下穿过去**——「开发者工具 1 ▸」那一行正压在「Ctrl+K 搜索 / Esc 回工作台」两行提示上（747px 窗高、2 条 recents、六组全在的场景）。也就是 ScrollView 的裁剪矩形延伸到了底栏之下，而不是在底栏上沿收口 | `target/n4-recents-fixed.png`（缺陷本体在这帧里）、`target/n4-recents-fixed2.png`（修后同场景：底栏「Ctrl+K 搜索 / Esc 回工作台 / 设置」三行文字干净无叠字，分组内容在底栏上沿收口，末组「开发者工具」改为滚动可达）、`target/c13-palette-open.png`（576px 窗高下同样只到第五组） | **PASS**：缩水与穿底两条都修掉。闸从"单眼下界"升级成**四边夹逼**（`vh = vb − vy` 自洽 + `vh > 260` 防缩水 + `vb` 抵达底栏块首 ±3px + `vb ≤ 底栏文字上沿`），灵敏度已验（把垫块加回去当场红 177.5px） | 无 |
+| A-NIGHT/11 最近使用 MRU 与共存 | 隔离实例 | 连开 airsnip→frpc 后读 `app.json` | 预期：队首=最近、≤6、与主题/折叠/通知四键互不抹。实际相符（`recent_modules:["frpc","airsnip"]` + `nav_open_groups` + `notify_terminal` 同档） | 闸 `recent_is_mru_capped_and_deduped`、`recent_survives_other_writers`；`app.json` 原文 | PASS（数字键 1–9 的**键事件注入** = NOT-RUN） | 临时根已删 |
+| A-NIGHT/12 托管进程输出脱敏 | 无 UI | 与 `main.rs` 同装法灌一行假密钥 | 预期：事件里无明文、保留键名与 `***`；未装钩子时原样透传（证明规则来自装配而非硬编） | 闸 `module_log_lines_are_redacted_by_the_shared_rule` / `unmasked_flow_passes_lines_through_unchanged` | PASS | 无 |
+| A-NIGHT/13 提权参数块对表系统解析器 | 无 UI | 自拼参数块交回 `CommandLineToArgvW` 逐格还原 | 预期：往返一致；两侧规则分歧的输入必须拒。实际相符（该闸当场抓出两回：`say "hi" there` 变三 token、`my dir\` 翻倍被原样还成两枚） | 闸 `quoting_round_trips_through_the_windows_parser`、`command_line_rules_are_explicit` | PASS（真 UAC 弹窗档 = **NOT-RUN，需人工在场**） | 无 |
+| A-NIGHT/14 命名管道客户端自环 | 一次性私有管道名（不碰任何上游实例） | 测试内自建服务端 → `send_line("Quit")` | 预期：服务端收到的字符串**等于** `Quit`；无服务端时如实失败并落 NoServer/Timeout/Busy 之一 | 闸 `send_line_delivers_to_a_real_pipe_server`（`--ignored` 按名点跑）、`send_line_fails_honestly_when_no_server`、`sid_and_quicklook_pipe_name_are_real` | PASS | 管道随进程关闭 |
+| A-NIGHT/16 日志档名按机主日历（tz 注入端到端） | 需要 **release 构建真跑一次** | 期望：本地凌晨 03:0x 跑出的档名是 `app-2026-12-05.log` 而不是 `-12-04` | 三块拼图各自绿：① `local_offset_matches_the_os_local_clock`（与 OS 两把钟逐分钟一致，本机 UTC+8 → 480）② release 专属闸 `init_wires_dated_file_and_redaction` ③ `main.rs` 在 `logging::init` **之前**注入偏置（两行，静态核对）。**没拼起来的那一块**：调试构建根本不写文件档（文件汇只在 `not(debug_assertions)` 分支），而 release 实例与机主日用实例共用同一个全局互斥体 `{app_id}.main` —— 跑它会唤到机主的窗，本轮按红线不碰。现场核对：机主日用实例是 **B10 之前的旧构建**，它仍写单文件 `%APPDATA%\baigongdata\logs\baigong.log`（不是日期档）—— 也就是说"旧档名 + 无保留上限"这一条在机主机器上今天还是事实，本批的日期档只在新一轮构建里生效 | 上述闸名 + 旧档实测 | **NOT-RUN**（差一次 release 实拍）。机主让位后一条命令即可收口：`APPDATA=<临时目录> target\\release\\baigong.exe` 跑 5 秒，看 `logs/` 里的档名 | 无 |
+| A-NIGHT/15 注册表往返零残留 | HKCU 自建探针键 `Software\BaigongProbe\<pid>` | 写→读回→删→重复删幂等→`RegDeleteTreeW` 连根拔 | 预期：读回一字不差（含结束 NUL 口径）、重复删幂等、探针键彻底消失。实际相符，且用 `reg query` 外部复核 | 闸 `registry_round_trip_leaves_nothing_behind`（按名点跑）+ `reg query` 输出 | PASS | 探针键已删（首版曾留残键，被"零残留写成断言"抓出） |
+
+**这批的三条"结论降级"记录**（不写就等于是掩盖）：① 阶段 4 台账里"Ctrl+K/Esc 已验"自本日起降级为**当时未验**（只验了属性，屏上没有面板）；② N9 图标在子任务交付时一度按假归属做成"全部 generic"，已按 D31/D42 纠正后才有 A-NIGHT/09 那一帧；③ 本轮**没有任何**"气泡真弹出/真被看见"的证据（离线与 API 返回码都证不了呈现），A-NIGHT/05 的目测档保持 NOT-RUN，等机主在场一次。

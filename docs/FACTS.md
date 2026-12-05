@@ -5,3 +5,10 @@
 | key | 值 | 说明 |
 |---|---|---|
 | registry-planned | 55 | 沿用的旧规划锚点（bg-modules::REGISTRY_PLANNED），已知过期；不是源仓实际数、批准范围或完成数 |
+| log-keep-files | 14 | 宿主日志保留档数上限（`bg_kernel::logging::KEEP_FILES`）；超了删最旧，按 (日期,分片) 排序，不看 mtime |
+| log-max-file-bytes | 33554432 | 单个日志档上限（`MAX_FILE_BYTES` = 32 MiB）；满则同日切分片 |
+| log-max-parts | 7 | 同日分片号上限（`MAX_PARTS`，即 `.1`…`.7`）；耗尽后**丢行并计数**，磁盘不会无限长 |
+| log-max-line-bytes | 65536 | 单行落盘上限（`MAX_LINE_BYTES` = 64 KiB）；**先脱敏后截断**，截断留可见标记 |
+| recent-max | 6 | 最近使用条数上限（`bg_app::settings::RECENT_MAX`）；对 hanxi `navGrouping.ts:76-98` 的 `recentRoutes` 同值 |
+| nav-groups | 6 | 侧栏固定组数（`bg_modules::registry::GROUP_META`）；逐字对 hanxi `navigation.ts:15-21`，另有「其它」伪组不占这六格 |
+| icon-stored | 4 | 图标入库轨的模块数（`bg_app::host_view::ICON_STORED`：frpc/airsnip/flclash/nanazip）；红线四家（openidea/rammap/recordly/heukms）永不进这张表 |

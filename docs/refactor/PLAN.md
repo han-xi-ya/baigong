@@ -26,7 +26,7 @@
 - [x] 同一模块多次请求也按时序处理，旧总览不能覆盖较新结果；切页后仍保持已有的数据隔离。
 - [x] 接好卸载确认：确认才卸载对应模块与版本，取消无副作用；确认按钮不能误发退出命令。
 - [x] 补回归场景：动作回执不清空版本表、重复点击、失败恢复、同模块乱序、切页迟到回执、卸载取消。
-- [ ] **下载/解包段的强制取消**（D33，归属 T02；只记账未开工）。注意别把上面几条读成这条已完成：现有「取消」= 卸载确认框取消 + 强杀确认「取消 = 身份票作废」，**下载一旦开跑停不下来**（只有超时档，UI 也没有取消钮）。现状边界见 [BASELINE.md](BASELINE.md) §2「下载」「安装事务」，落地六条与不可取消段见 DECISIONS.md §11。
+- [x] **下载/解包段的强制取消**（D33，归属 T02；**2026-12-05 已实施**，落点/闸/真机项见 [BASELINE.md](BASELINE.md) §2.5.4）。引擎侧：`Cancel` 位 + 下载块级检查点（每个失败出口删 `.part`，短读不算成功）+ 解包条目级检查点与 `Rollback`（连 `create_dir_all` 顺带建的中间目录一起撤，调用方原有文件不碰）+ `journal.abort` 即时销账；装配根侧：`installctl::Ticket` 按模块登记（Drop 摘牌）、`Command::CancelInstall`、版本行 `state==2` 那颗钮**同位替换成「取消」**且无视 `busy`、`request_id` 唯一临时名；话术三档分开（已取消 = 中性档、不标红行；空间不足带"还差多少"；其余才是失败）。**订正两条原记账口径**：① 命令面走平台级 `Command::CancelInstall { module }` 而不是原书的 `HostedCommand::Cancel { request_id }` —— 取消不产生托管状态变化，硬套 Hosted 通道要为一条控制命令再造 request 关联；键选模块是因为 `Core::hosted_inflight` 已保证同模块同时只有一单。② **断点续传未做**（`Range` 仍零命中）：它与"取消即删半件"正面冲突，需远端支持探测 + 半文件指纹账 + 段摘要三件配套，单列另批。**仍待真机**：按下载中途点取消、旧版本目录不动、`journal.json` 当场消失。
 
 **验收**：刷新 → 安装 → 启动 → 停止 → 卸载各自得到正确回执，页面状态与真实状态一致；失败和取消路径可观察、可继续操作。
 
@@ -38,9 +38,10 @@
 - [ ] 偿还 U2：结构化参数使用明确的 callback/命令载荷，消费端有类型约束；简单动词复用现有通道即可。（触发点是 frpc 配置编辑，未到，不提前拆）
 - [x] 接好设置页入口，主题支持浅色、深色、跟随系统；保存后立即生效，重启后恢复。（侧栏「设置」→ `Page::Settings`；乐观应用 + `state/app.json` 落盘；启动 `restore_theme`；落盘失败只报错不回滚，对齐 hanxi 语义）
 - [x] 接好打开数据目录等现有平台入口；逐项处理已有占位命令，未实现的能力不得返回成功或显示为可用。（`bg_win32::shell::open_path` 真打开目录，失败如实报错；日志行「复制」接 `bg_win32::clipboard::set_text` 并回显结果；`CheckAllUpdates` 已接真雷达（阶段 3）；**`Command::Quit` 已接真退出** —— 派发侧发 `Event::Quit`，泵在 UI 线程 `quit_event_loop`，随后 `shutdown::orchestrate` 杀干净；`force=false` 先逐个 `Guard::stop` 优雅停，`force=true` 直接收循环；**单实例第二实例已接唤窗** —— `bg_win32::tray::wake()` 向在场实例的托盘专属消息窗投 `WAKE_MESSAGE`，泵折成 `TrayEvent::Wake`（显示+置前，不是左键的显隐切换），找不到那个窗就如实报"无法唤窗"。**仍待清**：frpc 方言空壳（波 1，待模块批准））
-- [x] 接通现有搜索结果回填、打开模块、快捷键与焦点往返，保证首页/搜索/侧栏进入同一模块走同一条路。（三个入口统一发 `command("open", id)`；搜索回执回填 `search_hits` 并打开面板；Ctrl+K/Esc 保持）
+- [x] 接通现有搜索结果回填、打开模块、快捷键与焦点往返，保证首页/搜索/侧栏进入同一模块走同一条路。（三个入口统一发 `command("open", id)`；搜索回执回填 `search_hits` 并打开面板；Ctrl+K/Esc 保持）**2026-12-05 记账更正（D47）**：这条此前只验过根属性 `palette_open` 翻转，**从未验过屏上有面板** —— Slint 1.19 的 `PopupWindow` 不吃 `visible` 绑定，面板实际从未真开过。现改「镜像位 + `changed → show()/close()`」，`no-auto-close` 后"点面板外关闭"用 `is-open` 同步补回；验收判据一律改为可见面（截图或 `is-open`），属性位不算证据。
+- [x] **N4 最近使用 + 数字键直达**（2026-12-05 落地，D30 的顺手项）：`recent_modules`（MRU ≤6，`RECENT_MAX` 对 hanxi `navGrouping.ts:76-98` 同值）落 `state/app.json`，泵 open 臂记一次（落盘失败只 WARN，不影响进页）；面板在场时 1–9 直达第 N 条结果（Slint 1.19 string 无 `to-number`，实测后改逐位对照表；结果不足该位一律 reject）。闸：`recent_is_mru_capped_and_deduped`（含"等值不写盘"用 mtime 钉）、`recent_survives_other_writers`（与主题/折叠/通知三键互不抹）。真机：临时 APPDATA 连开 airsnip→frpc，`app.json` 落 `["frpc","airsnip"]`。**未验**：数字键的键事件注入（本轮没有 UI 侧注入件）；侧栏「常用与最近」分区还没做（数据口 `settings::recent_modules` 已就位，属 navrail 侧呈现）。
 - [ ] 在原生窗口验证首页、模块页、设置页和弹层；覆盖最小窗口、长列表与深浅主题。（已验：设置页深浅两档 + 保存反馈、托管页长列表滚动与点行按钮命中、首页→设置→返回路由；**未验**：640×440 最小窗口下的设置页与弹层，随阶段 4 一并补）
-- [ ] **呈现层三连（均只记账、未批准开工）**：N8 两层导航 = 方案 A 折叠式两层，默认记住上次展开的组、组内已装/在跑置顶（D30）；N9 模块真图标 = 取材 hanxi `appicons`（29 张 PNG / 136K），两条许可红线必须继承（三家厂商图标永不入库只走运行期内存提取；缺图回落 generic 不伪造）（D31）；N10 悬停文字说明 = Slint 1.19 `Tooltip.text` 只吃字面量（已实测作废）→ 自绘 `NavTip` + `PopupWindow`，文案新增 `CatalogEntry.description` 取材 hanxi `ModuleInfo.Description`（D32）。三者都落在 `NavItem`/`RailRow` 同一处契约，同期做只动一次。取证见 [UI-NAV.md](UI-NAV.md) §八/§九/§十。
+- [x] **呈现层三连（C13 = N8+N9+N10，2026-12-05 已落地）**：N8 两层折叠导航（方案 A；`nav_open_groups` 落 `state/app.json`，无记忆全折叠；组内 running>external>stopped>unmanaged>absent 排序；**open 一个模块自动展开它所在组且只展开那一组** —— 高亮不许藏在折叠组里）；N9 图标三轨口径（入库轨只放 `frpc/airsnip/flclash/nanazip` 四张真 PNG、编译期内嵌 7,775 B；红线四家 openidea/rammap/recordly/heukms **永不入库**，缺图一律 generic 盒、**不存在空白格**；`rt:` 提取轨只留形状不实现）；N10 悬停说明（`CatalogEntry.description` 单源 + 逐条 hanxi `catalog.go` 行号取证 + 自绘 `NavTip`/`PopupWindow` + 泵 450ms 单发定时器可撤销；Slint 1.19 `Tooltip.text` 只吃字面量这条已实测作废）。**订正一条假归属**：实施中出现过「D40'：29 张 PNG 一张都不拷（机主自供素材）」的说法 —— 归档零命中、机主从没说过，按 D31 原案执行（见 DECISIONS D42）。取证见 [UI-NAV.md](UI-NAV.md) §八/§九/§十 与 [BASELINE.md](BASELINE.md) §2.5.7；真机图 `target/c13-rail-{collapsed,tip,tip-dark}.png`。**仍欠一张**：悬停气泡本体的真机帧（PopupWindow 是独立原生窗，slint-viewer 拍不到；泵侧定时器 + `BG_SMOKE_SHOT` 已具备，缺一帧实拍）。
 
 **验收**：页面入口一致、设置能保存恢复、现有按钮都有真实行为或明确的不可用状态；U1/U2 不再阻碍下一页接入。
 
@@ -56,7 +57,7 @@
 - [x] 让查更结果更新导航/模块状态；单模块失败可报告，退出时停止调度任务。
 - [x] **包渠道形态（MSIX）只读半步**（D39，2026-12-04 已落地）：装配根按 `install_channel.proof()` 分叉，"已装"取**包注册查询**而不是目录树；新增实例档 `unmanaged`（不托管进程，禁止落到 `absent` 那档谎报"没安装"）；雷达按包注册判亮灭并加形态闸；UI 启停整块不实例化、改出「激活」（先确认在册）、版本行安装钮原位改「装卸未接线」、页头出三态话术（话术单源在方言）。nanazip 注册进编译（方言 305→214，`gate(dialect)` 黄线消除），`remove_cache` 标 Unwired 不下发。新增 21 条闸；真机 `target/nanazip-ui.png` 见 TASKS-NANAZIP §11。**装卸半步未做**（3–4.5 人日，真机段须机主在场）。
 - [ ] 对当前可用能力补必要的行为验证；MSIX、MSI、NSIS、特殊解包等扩展在对应模块获准接入时再实现，不作为所有模块共用的前置门槛。（本轮只补了已实现能力的验证；特殊形态仍按模块获准再接）
-- [ ] **地基加项批次（D34，只记账未批准）**：A 挡模块 7 项 / B 挡日用 5 项 / C 挡规模与切换 5 项，明细与复跑判据见 [BASELINE.md](BASELINE.md) §2.5。建议顺序 B9 崩溃兜底 → B8 下载取消与预检 → A1 安装器通路（先 MSIX，NanaZip 已写完只欠接线）→ A3 全局热键 → 开模块批次 → B10/B11/B12 + C13 → C15/C16。
+- [ ] **地基加项批次（D34）**：**2026-12-05 部分实施** —— A3 原语 + B8 + B9 + B10 + B12 已落地，记录见 [BASELINE.md](BASELINE.md) §2.5.4。剩余 = A1 安装器消费通路（MSIX 装卸半条 / MSI / NSIS / 裸 EXE）、A4 COPYDATA+管道信使、A6 7z+RAR5（要 `rar-rs`，需批依赖）、A5 `Source::Channels`（openidea 的 nightly 实测是同仓库 prerelease 标签，不需要它 → 无消费方，按"不提前造通用层"搁置）、B11 凭据口径（卡在 ADR-0004 已撤销 DPAPI，等机主定）、C15 迁移向导 / C16 安装包链 / C17 MCP。**本轮已补**：A2 提权、A7 注册表读写 + 开机自启（含设置页那一行，见 §2.5.8）、A3 全局热键原语（无消费方，clipboard/quickmenu 未批准，不硬造入口）、C13 呈现层三连、C14 版本可见面。原建议顺序 B9 → B8 → A1 → A3 → 开模块批次 → B10/B11/B12 + C13 → C15/C16 已按此走完前段（A1 卡在 D35 前置三问未答 + "绝不动在册 7.0.1882.0"红线，故跳过）。两条新挡路项待机主裁决：① 下载**读空闲超时** 120 s 太长（链路不吐字节时取消要等到超时才轮到查位；收紧到 15 s 的代价是慢链路误判失败）；② 崩溃兜底在 release `panic="abort"` 下只能留现场不能恢复，改 `unwind` 要付体积与"界面假活"风险。
 
 - [ ] **MSIX 批次（D35/D36，只记账未批准）**：nanazip 接线 3.5–5 人日（六项拆包与前置三问见 TASKS-NANAZIP.md §8）→ appinstaller 清单通道 1–1.5 人日（EarTrumpet 与 TTB 共用前置）→ eartrumpet 1–1.5 人日、translucenttb 2–3 人日（TTB 还欠「便携还是 MSIX 先选一种」的取舍）。三家共同红线：商店版只检测不接管、上游 bundle 不得打进发布物、"已装"真相是包注册查询不是目录存在。本轮新增三条实测账：**D37** 机主在册 NanaZip 7.0.1882.0 的包文件在三个数据根里都找不到（hanxi 装包必经自家缓存且卸载不删），更可能是商店自动更新，且渠道**现在无法从系统侧分辨**（InstallLocation / PFN / 目录结构全无区分特征）→ 判据待实证；**D38** TranslucentTB 推荐 MSIX 安装版（机主现状即在册 MSIX 2026.4.0.0；原拟的"便携缺框架包"理由被实测否掉，机主机器 WinUI 2.8/VCLibs 齐全），代价是孤儿数据四条判据；**D39** 建议先做只读半步（查包 / 三态 / 雷达读真版本 / 激活，0.5 人日零侵入），装卸链 3–4.5 人日等机主点头且**绝不动在册的 7.0.1882.0**；**D40** 判据禁令 —— `winget list` 的 Source 列与 `AppxAllUserStore` 键都经实测否证（WinGet 目录零包痕迹、连 Sources 都没有；HKCU 该键不存在），**不许当安装渠道判据**，渠道归属仍待机主在商店「库」页确认。
 
@@ -145,17 +146,17 @@
 
 | 文档 | 内容 | 使用者 |
 |---|---|---|
-| [BASELINE.md](BASELINE.md) | 实际实现、未接线、旧资料错误、风险证据 | 所有模型 |
+| [BASELINE.md](BASELINE.md) | 实际实现、未接线、旧资料错误、风险证据；地基缺口表 §2.5.2 + 实施记录 §2.5.4—**§2.5.11** | 所有模型 |
 | [MODULES.md](MODULES.md) | 53 个源模块的子功能、价值、建议范围、依赖和验收 | 机主、模块实施模型 |
-| [DECISIONS.md](DECISIONS.md) | D1—D33 选择、代价与批准记录（含"形状已定/只记账、未开工"两档状态） | 机主、集成负责人 |
+| [DECISIONS.md](DECISIONS.md) | D1—**D47** 选择、代价与批准记录（含"形状已定/只记账/已实施"三档状态；D41—D47 是 2026-12-05 夜间批次：openidea 信使取证、C13 落地、假归属更正、C14 待裁两项、PopupWindow 根因与 A4 定案） | 机主、集成负责人 |
 | 本文 | 近期执行清单、长期顺序、里程碑与并行边界 | 集成负责人 |
-| [UI-NAV.md](UI-NAV.md) | 导航与呈现：P1-P5 取证、N1—N10 拆包（N8 两层导航、N9 模块真图标、N10 悬停说明三条已记账未开工） | 机主、UI 实施模型 |
+| [UI-NAV.md](UI-NAV.md) | 导航与呈现：P1-P5 取证、N1—N10 拆包（**N8/N9/N10 与 N4 已于 2026-12-05 实施**；§八/§九/§十 的状态行已翻，取证钩子配方在 D44） | 机主、UI 实施模型 |
 | [TASKS.md](TASKS.md) | T00—T26 工作包、文件所有权与复制用提示词 | 实施模型 |
 | [ACCEPTANCE.md](ACCEPTANCE.md) | 场景、命令、证据格式与否决条件 | 独立验收模型 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | crate 边界与设计参考，开头订正优先 | 引擎/UI 实施模型 |
 | spec-draft-a/b/c.md | 上游资产、版本、信使、数据事实材料，不能直接当实现 | 模块实施模型 |
 
-**事实底数**：汉溪当前目录表 53 项；33 项有版本面、31 项有进程面；百工目前注册 4 项（airsnip / flclash / frpc / openidea；nanazip 目录已写但**未注册**，方言 305 行超预算，接线前收口）。53 项中 Snipaste 与内嵌终端已排除，其余按批准清单选择。完成度以“批准能力通过验收”计算，不以注册数或文件数计算。
+**事实底数**：汉溪当前目录表 53 项；33 项有版本面、31 项有进程面；百工目前注册 **5** 项（airsnip / flclash / frpc / openidea / **nanazip** —— 后者 2026-12-04 随 D39 只读半步注册进编译，方言拆文件后 `gate(dialect)` 黄线已消；目录 JSON 条数由 `dispatch_roundtrip_offline` 钉成 5，改数量必响）。53 项中 Snipaste 与内嵌终端已排除，其余按批准清单选择。完成度以“批准能力通过验收”计算，不以注册数或文件数计算。
 
 ### 阶段、里程碑与工作量
 

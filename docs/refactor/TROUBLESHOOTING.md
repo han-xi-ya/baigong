@@ -302,6 +302,8 @@
 **修法后的闸**:`cargo test -p bg-win32 --all-targets` 全绿、`clippy -D` 零命中,常规闸不再触碰机主可见状态。第 3 条的长期正解已落地(#33):`bg_win32::shortcut::create_shortcut_in` 接受目标目录注入,成功判据搬进临时目录,真桌面只剩 `#[ignore]` 的薄封装冒烟。
 **纪律**:① **凡触碰机主可见状态的测试动作(窗口、剪贴板、桌面文件、网络请求、系统包、防火墙、真起被托管 GUI)一律 `#[ignore]`**,并写明三件事:为什么有副作用、怎么单跑、长期正解是什么;② 常规闸只允许三类判据 —— 错误/拒绝路径、纯参数构造、临时目录内自造自清;③ **"有副作用才算真验证"是错的直觉**:副作用不增加判据强度,只增加对机主的伤害;④ 前置断言依赖"上一次运行没留下残留"的测试,本身就是脆弱闸,要么自清到不可能失败,要么门控;⑤ 主会话授权子任务"自己跑最小验证"时,**必须同时重申副作用红线**,否则子任务为了变绿会去调用侵入路径(本轮正是我授权它跑 `--all-targets` 后机主才看到窗口)。
 
+**2026-12-05 追加同类事故（主会话自记）**：`cargo test -p bg-win32 -- --ignored` 做"全量复跑"时，把标了「需人工在场」的 `elevate::run_elevated_round_trip_needs_a_human` 一起扫跑了 —— 它真走了一次 `runas` 通道（0.15s 返回、无人应答、系统直接拒）。后果轻，但**性质是越线**：`#[ignore = "需人工在场"]` 的语义是"人不点头就别跑"，不是"跑跑看"。新规矩：**`--ignored` 只按具体测试名点跑，不许整批扫**。副产物是那条断言本身写死了 `UserDeclined`，而无人应答时系统给的是 `SE_ERR_ACCESSDENIED`(5) —— 已放宽为"必须是可分档的拒绝（UserDeclined 或 Denied），绝不许 Ok"，"点否/点是"两档仍只有人工在场才算验过。
+
 ## #33 · `REGDB_E_CLASSNOTREG` 报的是**我们抄错的 CLSID**,不是"系统缺 ShellLink"
 
 **症状**:机主点「创建桌面快捷方式」,回执 `写快捷方式失败:win32 CoCreateInstance(CLSID_ShellLink) 失败: code=0x80040154`。同目录里 hanxi 建的 `Murmur.lnk`、`hanxi.exe.lnk` 活得好好的 —— 系统能力在场,却报"类未注册",方向就该往自己身上查。
@@ -330,3 +332,20 @@
 **修法**:补常驻实例状态轮询,形状照 hanxi 而数据面用百工自己的单源判据。`pump.rs` 新增:① `STATUS_POLL_INTERVAL = 5s`(取 hanxi 实证值)+ `PollClock::due(now_ms)` 周期判据(假时钟可钉;切片 500ms 睡眠,退出收手不必等整拍);② `observe_round(core, targets)` 逐模块现算落位目录 → `bootstrap::instance_probe`(与总览/强杀同一条探活链,不另写一份),**刻意不碰 `sizes` 的目录 walk**,并让开 `Core::hosted_inflight`(= hanxi 那三档的等价物)、`unconfirmed` 不进这一轮(= 探针瞬时失败不改状态);③ `status_events(&mut ledger, round)` 纯函数去重,账的语义是**界面上此刻显示的档**(`apply_overview` 落地时也写同一张表),不是"轮询自己上一轮读到什么"—— 否则用户手动刷新拿到的更新档会被当成"没变"永久漏掉;④ 绘制侧 `apply_instance_status` 只改实例位(徽标档/色档/PID/时长/强杀钮/版本行"在跑"圆点),在途不画、等值不写、`kill-*` 弹层私有位一个字都不碰;为让那颗钮不重拉总览就能复原,`HostedPage` 把 terminate 的**声明位**与**运行时闸**拆成 `terminate_slot` + `terminate` 两位。
 **闸**:`status_events_broadcast_only_on_change`(同状态喂 5 轮只发 1 次;同 status 换 pid 仍算新事实)、`status_event_carries_only_instance_facts`(载荷只有 status/pid)、`status_round_without_reading_keeps_the_ledger`、`poll_clock_period_is_hanxi_five_seconds`(4999ms 不扫、5000ms 扫;迟到一拍不补扫)、`status_poll.rs` 四条观测侧(含"假体积槽位被覆写 = 真扫了目录"的覆写检测、在途让开、absent 档、轮询覆盖面)、`ui_navigation.rs::instance_status_poll_scenarios`(一个事件内 running→stopped 改口、**零新命令**、体积文案原封不动、身份框数据不被冲掉)。变异验证:去掉 `status_events` 的等值闸 → `status_events_broadcast_only_on_change` 红;而 `ui_navigation` 那条在变异下仍绿,证明绘制侧的等值闸独立成立(两层各有一道,不是一道的两份抄写)。
 **纪律**:① **"上游没有周期任务"这种口径必须分轴核对**:hanxi 无常驻的是更新雷达,有常驻的是实例感知 —— 把一句注释的口径套到另一条轴上,就漏掉了整条状态面;② 常驻轮询的**成本判据**是"这一拍读了什么":只读进程事实(探针级)可以 5s 一遍,凡触发磁盘 walk/远端取数的都必须由事件驱动 —— 去重表要记"屏上此刻显示什么",否则要么永久漏更新,要么每拍重拉整页;③ 状态广播一律"变了才发",绘制一律"等值不写",并且轮询必须让开在途操作(引擎侧与绘制侧各一道),不然用户点下去的那一刻屏幕会自己翻脸。
+
+## #36 · `PopupWindow` 不吃 `visible` 绑定:属性一路"真",屏上从来没有面板
+
+**症状**：要给 N10 悬停浮层出真机图，怎么拍都没有气泡；顺带怀疑 450ms 定时器不算事件上下文。
+**排查（三轮差分，全部隔离实例）**：① 真光标 `SetCursorPos` 移到行上 → 行有 hover 底色（hover 沿到了）、浮层无；② 泵定时器置 `NavTip.show = true` → 浮层无；③ 临时在 `main.slint` 的 hover 回调里**不经任何定时器**直接 `show = true` → 仍无。三轮把"定时器/焦点/第三道门"全排除后，C13 用同一控件、同一次真点击做最小复现：`visible: root.flag` 版空白，`clicked => { pop.show(); }` 版黄块当场在场。**根因**：Slint 1.19 的 `PopupWindow` 运行时面只有 `x/y/width/height/close-policy/is-open + show()/close()`，`visible` 属 window 组但不据此建窗（`builtin_elements.rs:3516`）。
+**连带发现（比原问题更糟）**：同一条绑定也用在 Ctrl+K 搜索面板上 —— 也就是说**面板在真机上从未真开过**。而 PLAN §2 与阶段 4 台账里"Ctrl+K/Esc 链路已验"的验法是断言根属性 `palette_open` 翻转：属性一直是对的，屏上一直是空的。
+**修法**：两个弹层都改「镜像位 + `changed 位 → show()/close()`」，`close-policy: no-auto-close` 让镜像位成为唯一真相（自动关窗会造出"属性真、屏上没有"的第三态）。代价：`no-auto-close` 之后"点面板外关闭"消失 → 用 `search-pop.is-open` **单向**同步 `palette_open = false` 补回（方向只能一个，写回环就是自我毒化）。可测位 `NavRail.viewport-height → root nav-viewport-height` 同批补上（见 #36 附带的视口回归）。
+**闸**：`nav_c13.rs` 的 tip-open/palette 门逻辑断言（show/confirm/palette 全组合 + 悬停即收）+ 三帧真机图（`target/c13-palette-open.png`、`c13-palette-closed.png`、`n10-hover-bubble.png`）。
+**纪律**：① **弹层/浮层/窗类验收，判据必须落在可见面**（截图或 `is-open`），属性位翻转不算证据 —— 与 #18（红点只加不灭）、#25（把显示文本当系统事实）同族，这次是"把属性当屏上"；② 取证钩子必须抓**屏幕合成面**而不是 `PrintWindow`：`PopupWindow` 是独立原生窗，不在主窗设备上下文里（`BG_SMOKE_SHOT_MODE=screen`）；③ 一句"已验"如果只验了内部状态，它比"未验"更坏 —— 后人会拿它当结论继续盖楼。
+
+## #37 · 侧栏分组区视口被一块"时代遗物垫块"对半分:内容没超量也得滚
+
+**症状**：加了「常用与最近」两行之后，折叠态侧栏只剩两组可见，下方约 200px 空白，滚动条轨道断在半空。
+**排查**：底栏前那块 `Rectangle { vertical-stretch: 1; }` 是**平铺列表时代**的产物（当时用来把行顶上去）。两层结构下它和分组 `ScrollView` 同为 stretch=1，于是把剩余高度**对半分**：视口 ≈177px（正确 ≈340），空白全堆在没人用的地方。
+**修法**：删垫块，底栏由 ScrollView 独占 stretch 沉底。
+**闸**：`nav_c13.rs` 用 6 组 + 6 条 recents 假数据、768 窗高，show 一帧读 `nav-viewport-height` 断言 > 260px。**灵敏度已实测**：把垫块临时加回去 → 闸当场红「=768 窗高下 177.5px」，还原即绿 —— 不是永真断言。`win.show()` 的失败也必须响：窗没真起来时读到的布局值是 0/旧值，那条闸就"绿得没有意义"。
+**纪律**：① 结构换代（平铺 → 两层）时，**旧布局里的撑位件必须重新证明它存在的理由**，留着就是隐性抢高度；② "内容多到要滚"与"视口自己缩水"要分开判据：前者允许滚动条，后者一律算回归 —— 断言写在视口高度上，不写在内容高度上。

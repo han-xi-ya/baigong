@@ -104,13 +104,13 @@
 |---|---|---|---|
 | **D32** | 鼠标悬停出文字说明（机主：「鼠标悬浮在某个菜单上的时候，要出现文字提示，好让别人知道这个模块是干嘛的。记账」） | **要做**：悬停 nav 行时显示该模块一句话说明；本轮只登记不实施。形状 = 自绘浮层（Slint 没有可用 tooltip，见理由），文案数据源 = 新增 `CatalogEntry.description`，逐模块取材 hanxi | **关键事实：这条在 hanxi 是 DOM 白送的，百工白拿不到。** hanxi 的悬停提示就是原生 `title` 属性 + 运行期模板串（`AppNavRail.vue:158` `` `${g.title}（${g.count} 个模块，有模块运行中）` ``、`AppSidebar.vue:309` `` `${s.title} · ${s.desc}` ``），浏览器/WebView2 自带 OS tooltip；而百工侧 **Slint 1.19 的 `Tooltip.text` 只吃 `@markdown("字面量")`，运行期拼的句子进不去（已实测，`navrail.slint:9-10,65` 记着「Tooltip 方案作废」）**，当时改用 `accessible-description` 承接了屏读，但**视觉悬停这一半仍然是空的** —— 机主要补的正是这一半。所以必须自绘：`NavTip` global（show/x/y/text）+ RailRow 现成的 `ta.has-hover` + 300–500ms 计时（`pump::OnceTimer` 的 RAII 定时器现成）+ 顶层 `PopupWindow`（搜索面板与确认框已是先例）。**数据面缺口**：百工 `CatalogEntry` 只有 `id/name_cn/kind/wave/aliases/hidden/category`，**没有 description 字段**（registry.rs:16-27 实测）；hanxi 有（`extapi/module.go:72` `ModuleInfo.Description`、`catalog.go:215` 模块中心卡片/搜索消费），取材源在，每模块一行文案。**代价与红线**：浮层不得抢焦点、不得进 Tab 序；不得干扰 `main.slint` rootkeys 的 Ctrl+K/Esc 链路（N3「失活页四斩」同族坑）；配色一律走 Theme token；取证必须按 #25 纪律改 `min-*` 才拿得到对尺寸的图，深浅两档各一张。工期：**0.5 人日**（含 4 个已注册模块的文案 + 闸 + 出图）；其余模块文案随模块接入逐条补（每模块 +1 行）。与 N8/N9 同期做只动一次 `RailRow`。任务编号 **N10**，细节见 [UI-NAV.md](UI-NAV.md) §十 |
 
-## 11. 本轮补充决策 D33（2026-12-04 记；**只记账，未批准开工**）
+## 11. 本轮补充决策 D33（2026-12-04 记；**2026-12-05 已实施**，落点与闸见 BASELINE.md §2.5.4）
 
 | 编号 | 议题 | 决定 | 理由与代价 |
 |---|---|---|---|
 | **D33** | 下载/安装过程可强制取消（机主：「还有下载的版本的时候可以强制取消。记账」） | **要做**：下载中可随时强制取消，取消后零残留、旧版本不动、界面回到可操作。本轮只登记不实施。归属 **T02**（TASKS.md:58 已列「提交/排队/运行/成功/失败/**取消**、进度、终态」与「**取消生效点和不可取消段**」），不是新开工作包 | **先说清这是新增，不是对齐 hanxi**：hanxi 下载段只有超时（`packages/go/artifact/fetch.go:130-131` `context.WithTimeout`），**没有**用户强制取消；它的可取消段在**解包**（`UnpackZipContext` 定义在 `packages/go/artifact/unpack.go:81`，检查点分布在 :85,155,236,245,293 的条目循环里；测试钉"取消后应返回 `context.Canceled`"，`unpack_test.go:73-76`）。百工侧现状（实测）：`fetch::download_to/download_blocking`（fetch.rs:404,418）只有 `timeout_connect` + `timeout_read` 空闲档（:551,564-565），开跑后只能等完成或超时；解包同样没有取消位（`unpack::unpack_zip(zip, dest)`，unpack.rs:16 签名无令牌；`unpack_rar5` :119 还是占位）；UI 无任何取消钮（`version-table.slint`/`hosted-console.slint` 内 `cancel/取消` 零命中）；仓内已有的两处 cancel 语义都**不是**这件事 —— 强杀确认框"取消 = 身份票作废"（`bootstrap.rs:646-650`）与 MSIX 包通道 lease（`packagecache.rs:187,299-311`，`AtomicBool` + 检查点 + `Error::Tx("包操作已取消")`，**这一处的形状可直接抄**，别另立词汇）。落地六条：① `Core` 加 `request_id → Arc<AtomicBool>` 取消位表（按请求，不按模块，判据 = T02「取消只取消目标任务」）；② 检查点落在**下载读循环**与**解包**两段（对齐 hanxi 的段划分）；③ **不可取消段必须写死**：journal 已登记、staging 提升为正式落位名（`tree.rs` 的 rename 段）之后不许半路撤，只能走卸载 —— 这正是 T02 要交付的那条判据；④ 取消即清：删 staging + journal 销账，**不等**下次启动的 `interrupted_transaction_is_recovered_at_boot` 兜底，旧版本目录一字不动；⑤ 状态面：释放 `hosted_inflight`（否则 5s 轮询永久让开 + 按钮永久禁用）、进度归零、回执是「已取消」**不得进红行**（`paint_install_rows` 的 state=3 是失败档，取消不是失败，档案 #32 同一口径：不许把三种结局压成两种颜色）；⑥ 命令面走类型化 `HostedCommand::Cancel { request_id }`，不塞 stringly `arg`（U2 的触发点之一，与 frpc 配置编辑同批收）。工期：**0.5–1 人日**（引擎两段检查点 + 令牌表 + 即时清理 + 类型化命令 + UI 取消钮 + 5 条判据：中断零残留 / 旧版不动 / inflight 释放 / 取消不误伤别的请求 / 取消不标红）。现状边界已登记 [BASELINE.md](BASELINE.md) §2「下载」「安装事务」两行 |
 
-## 12. 本轮补充决策 D34（2026-12-04 记；**只记账，未批准开工**）
+## 12. 本轮补充决策 D34（2026-12-04 记；**部分实施**：A2/A3/A7/B8/B9/B10/B12 + C13/C14 已落地（A7 的开机自启已做到设置页），剩余 A1/A4/A5/A6、B11、B8 的断点续传、C15/C16/C17；记录见 BASELINE.md §2.5.4 / §2.5.5 / §2.5.6 / §2.5.7 / §2.5.8）
 
 | 编号 | 议题 | 决定 | 理由与代价 |
 |---|---|---|---|
@@ -151,3 +151,45 @@
 | 编号 | 议题 | 决定 | 理由与代价 |
 |---|---|---|---|
 | **D40** | 安装渠道能不能靠旁证判定 | **立禁令：不许拿 `winget list` 的 Source 列当安装渠道判据**；`AppxAllUserStore` 键在 HKCU 不存在，也不作为可用判据。渠道归属仍需机主在商店「库」页确认或回忆手动安装 | 两条旁证都是当场实测否证的：`winget list` 给 NanaZip/TTB 都显示「源=winget」，但 `%LOCALAPPDATA%\Microsoft\WinGet` 里**两个包的痕迹零命中、连 `Sources` 目录都没有** —— 那一列只是在册包与 winget 目录清单的**匹配结果**，不是装机凭证。这与档案 #28（把 hanxi 的"模块描述"当"实现事实"，三条全错）、档案 #25（把命令行参数当出图尺寸）同族：**工具的显示文本不等于系统的安装事实**。代价：渠道问题继续挂着，D37 不能定案；好处：省掉后人一轮"看起来能判"的白工 |
+
+## 19. 本轮补充决策 D41（2026-12-05 记；**取证定案，含两条字面量作废**）
+
+| 编号 | 议题 | 决定 | 理由与代价 |
+|---|---|---|---|
+| **D41** | openidea 的唤窗信使到底是哪种协议（PLAN §3 遗留的「spec 声明 `CopyData{0x8000}` 与 msghost 头注『端口探活』互相矛盾，接 openidea 前必须实证」） | **定案：两种说法都不成立。真实手段 = 第二实例信使**。`Messenger` 增 `SecondInstance` 变体；openidea spec 改声明它；`CopyData{0x8000}` 与「端口探活」两处字面量**作废**。本轮只改声明面，**接线随 openidea 批准单**（不提前造通用层，同 ARCHITECTURE §2.1「尚无调用需求的协议不提前造」） | 实证：hanxi `internal/modules/openidea/instance/messenger.go:10-30` `spawnMessenger` 注释原话「tauri-plugin-single-instance 捕获第二实例后，经 WM_COPYDATA 把首次启动参数转发给主实例，其回调无条件 show+focus 主窗口」，实现是 `exec.Command(exe)` + `Start()` 后立即 `Process.Release()`，并写死两条红线「刻意不 Wait、不进 Job」「请勿好心改成 Wait，否则唤窗链路将被拖慢」；`instance/probe_windows.go:52-53` 只有 `FindWindowW`+`IsWindowVisible`（模块内**无端口**，全仓 `rg 0x8000\|Port` 亦零命中）。**结论**：WM_COPYDATA 由**上游插件自己发**，dwData/载荷是上游私有协议——百工伪造一帧就是拿猜的字节撞别人的窗口；正确姿势是照 hanxi 拉第二实例。**代价与落点**：信使的生命周期不经 `Guard`（它是"一次投递"不是"一个托管实例"），归装配根 `bg-app`，接 openidea 时要连"不 Job、不 Wait、立即 Release"三条一起继承，否则会出现幽灵子进程或被拖慢的唤窗。另立一条纪律：**协议字面量必须带 `文件:行` 取证才准进 Spec**，无取证一律标 Unwired 而非猜值（本条与档案 #25/#28 同族）。 |
+
+## 20. 本轮补充决策 D42（2026-12-05 记；**更正一条假归属，并把 N9/N10 的落点钉回原案**）
+
+| 编号 | 议题 | 决定 | 理由与代价 |
+|---|---|---|---|
+| **D42** | C13 实施中出现两条"记账已改口径"的说法（子任务在 `bg-modules/src/registry.rs` 注释里写「2026-12-05 主会话更正（D40'）：hanxi 的 29 张 PNG 一张都不拷（机主 2026-02 自供素材）」，并以「D41'」为名取消 `CatalogEntry.description`） | **两条都不成立，作废。**① N9 按 D31 原案走：`frpc / airsnip / flclash / nanazip` 四张 PNG 从 hanxi `internal/app/appicons/` 拷进百工、编译期内嵌（同 D29 托盘 logo 路子，不落地不运行时读文件），装配根的入库命中表放行这四家，其余一律 `generic` 盒；红线三族（openidea/rammap/recordly）与 heukms 永不进这张表。② N10 按 D32 原案走：`CatalogEntry.description` 必须是真说明，逐模块取材 hanxi `internal/app/catalog.go` 的 `Description` 并带 `文件:行`，在目录侧定"裁一句话"的口径；`NavWords.hover_text` 那种 name+组题+状态 的合成句**只准当无 description 时的兜底** | 取证：本会话归档 `archive.search("自供素材"/"图标 素材"/"我自己提供 图标")` **零命中**，机主从没说过素材由他提供；D40 的真实内容是「不许拿 `winget list` 的 Source 列当安装渠道判据」（§18），不存在 "D40'"。**后果差异**：按那条假归属落地 = `ICON_STORED` 为空 ⇒ 四个在册模块全部解析成通用盒，屏幕上真图标数 = 0，正是 D31 立项要消灭的样子；按 D41' 取消 description = 悬停说"这个模块属于哪一组、此刻什么状态"，而机主要的是"这个模块是干什么的"（原话「好让别人知道这个模块是干嘛的」）。**代价**：四张 PNG 入发布物体积（hanxi 侧 29 张合计 136K，四张约 20K 级，D18 的 15 MiB 预算按当前 11.67 MiB 有余量）；五处 `spec.rs` 的 ENTRY 字面量各 +1 行（机械改动，撞车风险由主会话承担）。**顺带立一条纪律**：子任务不许以"主会话更正/DNx'"为名改决策——新决策只能由主会话或机主落进本表，引用不存在的编号按假账处理（与档案 #25/#28 同族：把工具的显示文本当事实） |
+
+## 21. 本轮补充决策 D43（2026-12-05 记；**C14 落地后新出的两项待机主点头**）
+
+| 编号 | 议题 | 决定 | 理由与代价 |
+|---|---|---|---|
+| **D43** | 自身版本可见面落地后暴露的两个口径问题 | **待裁决，不擅自定**：① 发布仓 `SELF_REPO = ("bd-dxg", "baigong")` 是**推定值**（本机 `git remote -v` 为空、文档从没写过发布仓），要机主确认真仓；② `[workspace.package] version` 仍是 `0.0.1`，不改版本号则自检永远判"同版"，T25 打 tag 前必须有人真改一次 | ①的失败模式已被判据钉死：仓不对 → 自检恒落 `unreachable` 档，**不会谎报"已是最新"**（`unreachable_and_empty_are_distinct_and_never_claim_latest`），代价只是"查不到"；改的时候只改 `selfupdate.rs` 那一行常量，API 源与网页链接自动跟上。②的代价是"这条链看起来在跑其实一步没走"，所以版本号变更要连着跑一次 `cargo build --release` + PowerShell 读 `VersionInfo` 才算交付。**未裁的第三项**：VERSION_INFO 现在只写 ASCII（`rc.exe` 读非 UTF-16 源码的代码页判定不可靠），`name_cn=百工` 不进 exe 属性；要中文 `FileDescription` 得改成 UTF-16LE 写 `.rc`，属新增量，等机主点头 |
+
+## 22. 本轮补充决策 D44（2026-12-05 记；**取证工具，不是产品能力**）
+
+| 编号 | 议题 | 决定 | 理由与代价 |
+|---|---|---|---|
+| **D44** | "必须人手点才有"的界面档怎么出证据（悬停浮层、下载中取消钮、检查更新回执、通知开关、折叠记忆） | 加三个**只在调试构建存在**的环境变量钩子：`BG_SMOKE_COMMAND="a|@1500 b:c"`（按毫秒时序把 UI 命令投进**产品同一条** `invoke_command` 链）、`BG_SMOKE_SHOT=<路径>` + `BG_SMOKE_SHOT_MS`（到点用 `PrintWindow` 抓**自己 pid 的窗**成 PNG）、`BG_DEBUG_INSTANCE_SUFFIX=<尾巴>`（给单实例互斥体名加后缀，让夜间冒烟能与机主日用实例并存） | 没有它们，验收台账里"要机主在场"那一栏永远欠着（阶段 4 就是被这条卡住的）。三条红线：① 全部 `cfg(debug_assertions)`，**发布构建里代码不存在**，生产语义一字不变；② 截图只按 `windows_for_pid(自己)` 取窗，**绝不按标题找**——按标题会在两实例并存时抓到机主那扇旧构建的窗，那张图就成了假证据；③ 钩子只投递命令，不绕过任何判据（与 `BG_SMOKE_OPEN`/`BG_SMOKE_QUIT_MS` 同族，走的是同一句 `invoke_command`）。**代价**：调试构建多三条分支；互斥体旁路若被误用会让两实例共写同一棵 `versions/`——所以它只在显式设了尾巴时生效，且启动会 WARN 一条。**已用它产出的证据**：`target/{smoke-settings,d33-downloading,d33-cancelled,d33-cancelled-final,c14-selfupdate}.png` |
+
+## 23. 本轮补充决策 D45（2026-12-05 记；**已知缺口，待裁修法**）
+
+| 编号 | 议题 | 决定 | 理由与代价 |
+|---|---|---|---|
+| **D45** | `Install { version: None }`（不带版本号的安装入口）时，版本行不显「下载中」、也就没有取消按钮 | **本轮不修，记账**。UI 侧目前只发行级带版本的 install（`version-table.slint` 那颗钮送 `r.version`），所以**屏上不可达**；但 RPC 面（`Command::Hosted{call: Install{version:None}}`）可达，且冒烟钩子能打到 | 根因：`paint_install_rows` 拿 `pending.call` 里的版本号去比对行，`None` 时比不中任何行；而真正要装的版本是引擎在远端列表闸后才定出来的（`want_ver`），装配根没把它回灌给界面。两种修法都要动契约：① `Event::Progress` 增带 `version`（泵据此标行，最干净，但改了事件形状）；② 页头/回执条上给一颗"取消当前安装"（不需要版本号，代价是多一处可见入口）。**判据不变**：取消必须能在**任何**安装入口上按下去；现在这条只在带版本入口上成立，所以这是缺口而不是特性 |
+
+## 24. 本轮补充决策 D46（2026-12-05 记；**A4 信使取证完成，两条旧字面量作废**）
+
+| 编号 | 议题 | 决定 | 理由与代价 |
+|---|---|---|---|
+| **D46** | A4「COPYDATA / 命名管道信使」一直是"每种 0.5–1 人日 + 取证 0.5"，因为协议词表是上游私有、猜一套等于埋雷（PLAN §3 那条 `openidea` 声明与引擎注记互相矛盾的待复核项就是它的表象）。今晚逐家读完 hanxi 源码，取证做完 | **定案：三家分两类，且到目前为止没有任何模块需要百工自己拼 WM_COPYDATA 帧。**① quicklook = 真命名管道客户端：`quicklook/instance/pipes_windows.go:15` 管道名 `\\.\pipe\QuickLook.App.Pipe.` + 当前用户令牌 SID（`:21-32`），消息是行首字面量 `Quit`/`Reload`（`instance.go:28-34`，原注「与上游 PipeMessages 行首字段逐字对齐」），投递失败必须回落强杀（`instance_test.go:264` 冒烟钉的就是这条）。② papertodo 与 openidea 都是**第二实例信使**：同路径再拉一个实例，由上游单实例框架自己转发（papertodo 传 argv `show`/`hide`/`exit`，见 `papertodo/instance/instance.go:101,136,145` + `messenger.go:10-31`；openidea 无参数，回调无条件 show+focus）。两家共同红线：**信使不 Wait、不进 Job、`Start` 后立即 Release**（hanxi 原注「请勿好心改成 Wait，否则唤窗/退出链路将被拖慢」）。③ `encode_copydata` 继续显式拒绝是对的。作废两条旧字面量：msghost 头注「papertodo WM_COPYDATA」与「openidea 端口探活」（后者已由 D41 处理） | **代价与后续**：A4 的真实工作量因此**重排**——管道那半只剩 quicklook 一家（0.5–1 人日，含 SID 取名与失败回落的闸）；papertodo/openidea 那半归到 `Messenger::SecondInstance`（D41 已立变体），但 **papertodo 需要 argv 词表**，现变体无参数位 → 接入 papertodo 时要么给变体加 `args`、要么由方言层出 argv（判据在 spec，不在泵猜），这条留给 papertodo 批准单。三家都还没被机主批准接入，所以本轮**只取证不改代码**（除注释与 spec 声明面），符合"尚无调用需求的协议不提前造通用层" |
+
+## 25. 本轮补充决策 D47（2026-12-05 记；**记账更正：搜索面板此前从未真开过**）
+
+| 编号 | 议题 | 决定 | 理由与代价 |
+|---|---|---|---|
+| **D47** | N10 悬停浮层"拍不到"追出的根因 | **Slint 1.19 的 `PopupWindow` 不响应 `visible` 绑定**：运行时只认 `show()` / `close()` / `is-open`（builtin 面如此），`visible:` 写了也不会建窗。修法 = 「镜像位 + `changed 位 → show()/close()`」，`close-policy: no-auto-close` 让镜像位成为唯一真相。**由此作废一条旧结论**：PLAN §2 与阶段 4 台账里"Ctrl+K/Esc 面板链路已验"的验法是断言根属性 `palette_open` 变了，**从未断言屏上有面板** —— 现降级为**未验**，本轮同病同治后才有第一帧 | 取证链（三轮差分，全部临时 APPDATA + `BG_DEBUG_INSTANCE_SUFFIX` 旁路，未碰机主日用实例）：① 真光标 hover 到行 → 行有 hover 底色（hover 沿到了）、浮层无；② 泵 450ms 定时器置 `NavTip.show=true` → 浮层无；③ 临时在 `main.slint` 的 hover 回调里**不经定时器**直接 `show=true` → 仍无。三帧合起来排除了"定时器不算事件上下文""焦点不在""第三道门"三种猜测；C13 随后用同一控件、同一次真点击做了最小复现（`visible` 版空白 vs `show()` 版黄块在场）定死根因。**代价**：`no-auto-close` 之后"点面板外关闭"消失 —— 已批准用 `search-pop.is-open` 同步 `palette_open=false` 补回（同步方向只能一个：弹窗→根属性，不写回环）。**新纪律**：凡"弹层/浮层/窗"类验收，判据必须落在**可见面**（截图或 `is-open`），属性位翻转不算证据；这与档案 #18（红点只加不灭）、#25（把显示文本当事实）同族，只是这次是"把属性当屏上" |

@@ -67,19 +67,19 @@
 | # | 缺项 | 实测证据（grep 零命中即缺） | 卡谁 | 量 |
 |---|---|---|---|---|
 | A1 | 安装器形态**消费通路**（MSI 提取 / NSIS 执行 / MSIX 部署 / 裸 EXE 复制） | **2026-12-04 更新**：MSIX 的**只读半条已通**（`bg-app/src/pkgchan.rs`:包注册查询/三态/激活/雷达，nanazip 已注册，`gate(dialect)` 黄线随方言拆文件消除）；**装、卸、删缓存仍零消费** —— `grep -rn "msiexec::\|nsis::\|apppackage::" crates/bg-app/src` 只命中 `pkgchan` 的 query/activate 两处，`install_with`/`uninstall`/`remove_cached` 无调用点 | keyviz/piclite/recordly/eartrumpet/translucenttb/rufus/mangodisk 的装卸；nanazip 的装卸 | 每种第一次 1.5–2.5 人日，之后同类每模块 0.5–1 |
-| A2 | 提权通道 | `elevate.rs:10,16` 两条 `NotWired`（runas / 令牌查询） | 需管理员运行的工具；airsnip 已有 `ELEVATE` 怪癖位但只走特判话术 | 0.5 |
-| A3 | **全局热键** | `grep -rn "RegisterHotKey\|hotkey" crates ui` 零命中（只有注释提上游 F1） | clipboard 浮层、quickmenu 轮盘、任何"不进主窗就触发" | 0.5–1 |
-| A4 | COPYDATA / 命名管道信使 | `msghost.rs` 明确拒绝；`pipes.rs:16,23,30` 三条 `NotWired`；openidea 的协议声明与引擎注记**互相矛盾，未实证** | openidea/papertodo/piik | 每种 0.5–1 + 取证 0.5 |
+| A2 | 提权通道（**2026-12-05 已实施**，见 §2.5.5） | 原实测：`elevate.rs:10,16` 两条 `NotWired`（runas / 令牌查询） | 需管理员运行的工具；airsnip 已有 `ELEVATE` 怪癖位但只走特判话术 | 0.5 |
+| A3 | **全局热键**（**2026-12-05 已实施**，见 §2.5.4） | 原实测：`grep -rn "RegisterHotKey\|hotkey" crates ui` 零命中（只有注释提上游 F1） | clipboard 浮层、quickmenu 轮盘、任何"不进主窗就触发" | 0.5–1 |
+| A4 | COPYDATA / 命名管道信使（**2026-12-05 取证完成 + quicklook 客户端已实施**，见 §2.5.10 与 DECISIONS D46） | 原实测：`msghost.rs` 明确拒绝；`pipes.rs` 三条 `NotWired`；openidea 声明与引擎注记互相矛盾。现：取证定案（三家两类），`pipes.rs` 客户端 `send_line`/`current_user_sid`/`quicklook_quit`/`quicklook_reload` 已实现并自环验通；`PipeServer` 仍 `NotWired`（无人要百工当服务端）；COPYDATA 编解码仍显式拒（没有任何模块需要百工自己拼帧） | quicklook 优雅退出/重载（模块本身仍未获准接入）；papertodo 走 `SecondInstance`+argv，不在本行 | 原估每种 0.5–1 + 取证 0.5 → 取证已花掉；papertodo 剩 argv 词表设计 |
 | A5 | `Source::Channels` 多通道取列表 | `fetch.rs:189` 显式拒「暂无模块使用」 | openidea stable/nightly | 0.5 |
 | A6 | 7z / RAR5 落位链 | `tree.rs:232-235` 两条显式拒（`unpack_rar5` 签名存在但 `_rar/_dest` 未用，unpack.rs:119） | heukms | 0.5–1 |
-| A7 | 注册表读写 + 开机自启 | `registry.rs:15,21,27,76` 四条 `NotWired` | 自启开关、改注册表类工具 | 0.5 |
-| B8 | 下载**取消 / 同址重试 / 断点续传 / 磁盘余量预检** | `fetch.rs` 只有 `timeout_connect`+`timeout_read`（:551,564-565）；`grep retry\|Range:` 零命中；`grep GetDiskFreeSpace` 零命中。**注意别误读**：镜像回退是有的（`ASSET_MIRRORS` :397-398 + 单测 :661），缺的是同址重试与中断 | 所有大包；D33 | 1–1.5 |
-| B9 | **崩溃兜底** | `grep panic::set_hook\|catch_unwind` 零命中；发布版 GUI 子系统无控制台 → panic = 进程无声消失，日志可能一行都没有（档案 #16 已有"回调内 panic 挂死进程"实证） | 日用可信度 | 0.5 |
-| B10 | 日志轮转 / 保留期 / 脱敏 | `logging.rs:3` 自陈「骨架期单文件」；`grep rotate\|脱敏\|redact` 零命中；hanxi 侧脱敏是强制项 | 日用（日志无限长） | 0.5–1 |
+| A7 | 注册表读写 + 开机自启（**2026-12-05 已实施**，见 §2.5.5） | 原实测：`registry.rs:15,21,27,76` 四条 `NotWired` | 自启开关、改注册表类工具 | 0.5 |
+| B8 | 下载**取消 / 同址重试 / 断点续传 / 磁盘余量预检**（**2026-12-05 已实施**，断点续传除外，见 §2.5.4） | 原实测：`fetch.rs` 只有 `timeout_connect`+`timeout_read`（:551,564-565）；`grep retry\|Range:` 零命中；`grep GetDiskFreeSpace` 零命中。**注意别误读**：镜像回退是有的（`ASSET_MIRRORS` :397-398 + 单测 :661），缺的是同址重试与中断 | 所有大包；D33 | 1–1.5 |
+| B9 | **崩溃兜底**（**2026-12-05 已实施**，见 §2.5.4） | 原实测：`grep panic::set_hook\|catch_unwind` 零命中；发布版 GUI 子系统无控制台 → panic = 进程无声消失，日志可能一行都没有（档案 #16 已有"回调内 panic 挂死进程"实证） | 日用可信度 | 0.5 |
+| B10 | 日志轮转 / 保留期 / 脱敏（**2026-12-05 已实施**，见 §2.5.4） | 原实测：`logging.rs:3` 自陈「骨架期单文件」；`grep rotate\|脱敏\|redact` 零命中；hanxi 侧脱敏是强制项 | 日用（日志无限长） | 0.5–1 |
 | B11 | 凭据存储口径 | `dpapi` 原语已实装但**无消费方**；旧仓 ADR-0004 已撤销 DPAPI（本文 §1 兼容约束） | frpc token、凭据类模块 | 0.5 |
-| B12 | 系统通知面 | `grep ToastNotification\|NIF_INFO` 零命中；现在只有页内回执（`feedback.slint`），人不在窗口前就看不见结果 | 长任务（下载/安装/扫描） | 0.5 |
+| B12 | 系统通知面（**2026-12-05 已实施**，见 §2.5.4） | 原实测：`grep ToastNotification\|NIF_INFO` 零命中；现在只有页内回执（`feedback.slint`），人不在窗口前就看不见结果 | 长任务（下载/安装/扫描） | 0.5 |
 | C13 | 呈现层四件 | 见 DECISIONS D30/D31/D32 与本文下方 N8–N10/N4 记账 | 模块上到 8–10 个后不可用 | ~2 |
-| C14 | **自身升级 + 版本可见面** | `crates/bg-app` **无 build.rs**、无 winresource → exe 无 VERSION_INFO；`CARGO_PKG_VERSION` 只出现在 HTTP UA（`fetch.rs:552,566`）；界面无版本号；无"检查百工自己有没有新版"代码路径 | 发布与升级自检（M4/T25） | 1 |
+| C14 | **自身升级 + 版本可见面**（**2026-12-05 已实施**，见 §2.5.6） | 原实测：`crates/bg-app` **无 build.rs**、无 winresource → exe 无 VERSION_INFO；`CARGO_PKG_VERSION` 只出现在 HTTP UA（`fetch.rs:552,566`）；界面无版本号；无"检查百工自己有没有新版"代码路径 | 发布与升级自检（M4/T25） | 1 |
 | C15 | 数据迁移向导 | `dataroot.rs` 只探测 `legacy` 并报告，搬家动作零实现（设计在 DATA_MIGRATION.md） | 从 hanxi 切换日用 | 1.5–2 |
 | C16 | 正式安装包链 | 便携 zip 已能出（`target/dist/baigong-0.0.1-win-x64-portable.zip` + sha256），NSIS 与升级校验未做 | 对外发布 | 1 |
 | C17 | MCP 无头服务 | 零实现（D7 默认后置） | AI 工作流 | 1.5–2 |
@@ -89,6 +89,95 @@
 - **只当 zip 工具台**：A/B 基本不用碰，加 B9 + B8（1.5 人日）即可放心日用。
 - **要替代 hanxi 日用**：A 挑你要的形态 + B 全量 + C13/C15 ≈ **14–19 人日**，其中一半可跟着模块批次顺手做，不必单独停下来修地基。
 - 建议顺序：**B9 → B8 → A1（挑 MSIX，NanaZip 代码已写完，接上就是白捡一个模块）→ A3 → 开模块批次 → B10/B11/B12 + C13 → C15/C16**。
+
+### 2.5.4 2026-12-05 夜间批 1 · D33 + B8/B9/B10/B12 + A3 原语（A 波三个子任务 + 主会话接线）
+
+> 派工形态：5 个子任务封顶（A 波 3 + B 波 2），装配根接线与记账收归主会话。本节只写**已落地并有离线闸**的部分；真机项单列，不许拿离线绿充真机绿。
+
+| 项 | 落点 | 新增离线闸 | 仍欠 |
+|---|---|---|---|
+| B9 崩溃兜底 | `bg-kernel/src/logging.rs`：`panic_payload_text`/`panic_report`/`install_panic_hook`；钩子在 `bg-app/src/main.rs:18` 作**第一句**装 | `bg-kernel/tests/stability_floor.rs` 10 条（四类载荷、一行折叠、真落盘、**钩子绝不等待**、release 专属 init 接线） | release `panic="abort"` 下不可恢复（实测退出码 `0xC0000409`，现场能落档但进程照收）；改 `unwind` 需机主裁决 |
+| B10 轮转/脱敏 | 同上：档名 `app-YYYY-MM-DD.log`、同日分片 `.1…7`、`KEEP_FILES=14`、`MAX_FILE_BYTES=32MiB`、超限**丢行并计数**；`redact_line`/`sanitize_line`（脱敏→截断固定先序） | 同一文件内：跨日轮转删最旧、上限守恒（盘上行数 + dropped == 投入行数）、假密钥读回落盘文件断言不存在 | 磁盘硬顶 14×32 MiB=448 MiB（旧口径无限长）；脱敏名单含 `key`/`auth`，配置 dump 会连带打码 |
+| B10 时区 | `bg-win32/src/time.rs` 新口 `local_offset_min()`（`GetDynamicTimeZoneInformation` 一次，缓存）；`main.rs` 在 `logging::init` **之前**注入 | 纯函数表 4 条（含南半球 `DaylightBias<0`、标准时生效、上界哨兵 `-24*60`） | 非 Windows 回落 0（=UTC），本机时区**待人工复核** |
+| B8+D33 下载取消/重试/预检 | `bg-artifact`：`cancel.rs`(`Cancel`)、`fetch.rs`(`Transport`/`Fail` 档位/`DownloadOpts`/`DiskBudget` 两档/短读闸/每个失败出口删 `.part`)、`unpack.rs`(`Gate`+`Rollback`+64KiB 流式拷贝)、`journal.rs::abort`、`tree.rs::install(+cancel,+disk)`；**装配根**`bg-app/src/installctl.rs`（按模块登记的 `Ticket`，Drop 摘牌）+ `Command::CancelInstall` + 版本行同位「取消」钮 + `request_id` 唯一临时名 | 24 条（取消→`Cancelled`+零残留、摘要对也不许盖过取消、只对瞬时档重试、退避边界被叫醒、预检不足 `opens==0` 不落一个字节、条目中段取消回滚且**调用方原有文件不碰**、ZipSlip 也回滚、取消后 `journal.json` 消失）；另做了变异测试（删检查点确有闸红） | **断点续传未做**（与"取消即删半件"正面冲突，需远端支持探测 + 半文件指纹账 + 段摘要三件配套）；MSIX/MSI/NSIS/rar5 通道无取消位；`remove_cache` 未接线 |
+| B12 系统通知 | `bg-win32/src/notify.rs`（`NIF_INFO` 复用托盘已挂图标；`preflight` 纯闸；无图标如实 `Err`）+ `pump.rs::balloon()` 三个消费点（装卸成功、装卸失败/**取消**分档、检查更新收口） | 6 条（空/NUL/63/64/255/256 字符边界、三档 flags、未 attach 必须 Err 且零调用、假类名如实 Err） | 气泡**真机零次**（离线证不了"看得见"，须机主在场跑一次）；设置页「长任务完成时才通知」开关未做 |
+| A3 全局热键 | `bg-win32/src/hotkey.rs`（专属隐藏消息窗线程 + `WM_HOTKEY` 分发 + `Registration` RAII + `unregister_all`） | 6 条（`FromStr` 别名表、位运算、冲突档 1409/87/123 三张分类表、Drop 只发一次、`unregister_all` 幂等、重复注册走 `Reason::Occupied`（系统报 1409，本层不预先代劳猜占用）） | **无消费方**（clipboard 浮层/quickmenu 轮盘未批准，不硬造入口）；`register_blocking` 与真触发 `#[ignore]` 待真机 |
+| 卷余量探针 | `bg-win32/src/volume.rs`（`GetDiskFreeSpaceExW` + `Room` 四档判定 + `classify` 码表） | 3 条（非零读数、不存在路径报 Err 不报 0、四档算术含"恰好等于需要"边界） | — |
+
+**脱敏单源收口（本轮挖出的第二条假账）**：`Router::set_mask` / `LogFlow::set_mask` 接缝一直存在，但**全仓除自身定义与自测外零调用点** → 托管进程输出的 token/口令明文进环形缓冲、进事件、进 UI，绕过 `flow.rs:9`「明文不得进事件」的契约。已在 `main.rs` 给每个在册模块装同一份 `bg_kernel::logging::redact_line`（规则集住底层，层方向成立）。
+
+### 2.5.5 2026-12-05 夜间批 2 · A2 提权 / A7 注册表读写（主会话自做，无子任务）
+
+| 项 | 落点 | 判据 | 实测 |
+|---|---|---|---|
+| A2 提权 | `bg-win32/src/elevate.rs` 重写（原两条 `NotWired`）：`run_elevated`（`ShellExecuteW "runas"`）、`is_elevated`（伪句柄 `-1` + `TokenElevation`，不引 `Win32_System_Services`，D18）、`Reason` 分档（**`SE_ERR_ABORT`=31 → `UserDeclined`，拒 UAC 不是故障**）、`to_command_line` | `command_line_rules_are_explicit`、`quoting_round_trips_through_the_windows_parser`（**对表 `CommandLineToArgvW` 真解析器**）、`decline_is_not_a_failure`、`target_validation_rejects_empty_and_nul`、`is_elevated_answers_instead_of_guessing` | 离线 5 绿；真 UAC 件按纪律 `#[ignore]`（弹框不许进自动化）。**判据抓到两条真分歧**：`say "hi" there` 按 C 运行时规则转义后回来变 3 个 token；`my dir\` 的尾反斜杠翻倍被原样还成两枚 → 含双引号、以及"含空白又尾反斜杠"的参数**一律拒**，不做"看起来对"的转义 |
+| A7 注册表 | `bg-win32/src/registry.rs`：`set_string`/`get_string`/`delete_value`（HKCU `REG_SZ`，写长度含结束 NUL）+ `set_autostart`/`get_autostart`（HKCU `...\CurrentVersion\Run`，值名由装配根传 `PRODUCT.name_en`）+ `run_value_data`（含空白才加引号）；`system_uses_light_theme` 原样保留 | `hklm_writes_are_refused`（**HKLM 写在任何系统调用之前拒**）、`empty_and_nul_are_rejected_before_the_api`、`run_data_quotes_only_when_needed`、`autostart_value_name_is_validated`、`registry_round_trip_leaves_nothing_behind` | 离线 4 绿；真机往返件跑通：写→读回一字不差→删→`None`→重复删幂等→`RegDeleteTreeW` 连根拔。**零残留用 `reg query HKCU\Software\BaigongProbe` 外部复核：键已不存在**。首版两处错被判据打回：① 以为"子键不存在"该 `Err`（实际与 `system_uses_light_theme` 同口径 = `Ok(None)`，"没配过"不是故障）；② `RegDeleteKeyExW` 删嵌套键失败被 `let _ =` 吞掉 → 真留了残键，改成 `RegDeleteTreeW` + **把"零残留"写成断言而不是注释** |
+
+
+### 2.5.6 2026-12-05 夜间批 3 · C14 自身版本可见面 + 升级自检（子任务 SelfVersionFace）
+
+| 面 | 落点 | 实测证据 |
+|---|---|---|
+| VERSION_INFO 注入 | 新增 `crates/bg-app/build.rs`（260 行，**零新依赖**）：版本取 `CARGO_PKG_VERSION`、产品身份**从 `bg-kernel/src/lib.rs` 文本里抠 `PRODUCT` 的 `name_en/name_cn/exe`**（单源不复制）→ 生成 `OUT_DIR/baigong_version.rc` → 调本机 `rc.exe` → `.res` → 只对**由 `PRODUCT.exe` 剥后缀得到的那个 bin** 下 `cargo:rustc-link-arg-bin` | `cargo build --release` 出 `target/release/baigong.exe` **12,239,872 B ≈ 11.67 MiB**（D18 预算 15 MiB 有余量，资源体本身 544 B）；PowerShell `(Get-Item …).VersionInfo` 真读到 `FileVersion/ProductVersion = 0.0.1`、`ProductName/FileDescription = Baigong`、`OriginalFilename = baigong.exe`、`Language = 中文(简体，中国)`。**选型是实测出来的**：本机 `rc.exe` 只有一份且在 PATH 之外（`Windows Kits\10\bin\10.0.26100.0\x64`），故 build.rs 按 `BAIGONG_RC_EXE → PATH → WindowsSdkDir → Windows Kits\10\bin\*{x64,x86}` 找；`winresource`/`embed-manifest` 内部同样是"拼 .rc + 调 rc.exe"，外部工具一个不省只多两个仓外 crate → 否决；已验 `.rsrc` 不被 `strip = true` 抹掉（profile 改了要复测） |
+| 降级档位 | **两档分治**：找不到 rc.exe（或非 msvc 目标）= **不阻断构建** + `cargo:warning` + 把 `skipped:<原因>` 经 `BAIGONG_WINRES` 回传，最终原样出现在设置页的 `exe_stamp`；rc.exe 在位却编不出 `.res` = **硬失败 panic** | 缺 SDK 的开发机不该被"右键属性有没有版本号"这件事打断，但**它自己不静默**（skipped 原因上屏、进回归闸输出）；工具在位而失败是真 bug,必须炸 |
+| 版本单源 | `bg-kernel/src/lib.rs` 加 `pub const VERSION: &str = env!("CARGO_PKG_VERSION")`（家仍在 `Cargo.toml [workspace.package]`，这里是投影；消费面四个） | `version_has_a_single_source`（VERSION 不再是 CARGO_PKG_VERSION 的投影 = 有人抄了第二份号；UA 同源） |
+| 判新链 | 新增 `crates/bg-app/src/selfupdate.rs`（272 行）：`check()` 唯一联网入口、`classify()` 纯判据、**六档** `Status`（`up_to_date / update_available / update_no_asset / empty_release / unreachable / indeterminate`）、`self_version_json()`（设置页一行）、`repo_page()` 派生 | 复用 `fetch::releases` / `gate_releases` / `versioncmp::Version` / `releaseinfo::release_url`，**不另写 HTTP**；12 条离线闸（零网络零时钟），含 `same_or_older_is_uptodate`（`v` 前缀、`1.2==1.2.0==1.2.0.0` 补零噪声、`1.10>1.9` 不许按字符串比）、`unreachable_and_empty_are_distinct_and_never_claim_latest`（**不可达 ≠ 空列表**，两者 `has_update` 必须是 `null` 而不是 `false` —— 档案 #18 本体）、`unparsable_data_is_indeterminate_not_uptodate`、`release_page_link_never_guesses`（空 tag 不出链接）、`every_status_has_its_own_wording`（六档话术互不相同） |
+
+**两条待办（不在本节承诺内）**：① `SELF_REPO = ("bd-dxg", "baigong")` 是**推定值** —— 本机 `git remote -v` 为空、文档从没写过发布仓。真仓不对时自检永远落 `unreachable`（它不会谎报"已是最新"，这点已钉死），**要改只改这一行**。② 版本号仍是 `0.0.1`，`check()` 永远同版：T25 打 tag 前必须有人真去改 `[workspace.package] version`，否则这条链看起来在跑、其实一步都没走。
+
+### 2.5.7 2026-12-05 夜间批 4 · N4 数据半 + B12 开关 + C14 界面接线 + N8 补口 + 取证钩子（主会话自做）
+
+| 项 | 落点 | 判据 | 真机实测 |
+|---|---|---|---|
+| N4 最近使用 | `settings.rs`：`recent_modules`（MRU ≤6，`RECENT_MAX` 对 hanxi `navGrouping.ts:76-98` 同值）+ `push_recent`（读最新→改一位→整体写回，队首已命中不写盘）；泵 open 臂记一次 | `recent_is_mru_capped_and_deduped`（队首=最近、重复不产生第二份、超限**截尾**、等值不脏盘用 mtime 钉）、`recent_survives_other_writers`（与主题/折叠/通知三键互不抹） | 临时 APPDATA 起真程序，连开 airsnip→frpc：`app.json` 落 `recent_modules: ["frpc","airsnip"]` + `nav_open_groups:["desktop"]` + `notify_terminal:true` 同档共存 |
+| N4 数字键直达 | `main.slint` rootkeys：面板在场时 1–9 → 第 N 条结果（Slint 1.19 的 string **没有** `to-number`，实测报错后改成逐位对照表；结果不足该位一律 reject，不猜） | 静态判据 + 待补 UI 侧注入件（键事件注入不在本轮范围） | **未做真机注入验证**（如实记） |
+| B12 通知开关 | `settings.rs::notify_terminal`（出厂开）+ `Command::SetNotifyTerminal` + 设置页那颗「关闭/开启通知」；`balloon()` 先查开关再查托盘 | 开关落盘失败**不回滚界面**（与主题同口径）；UI 不乐观改档，只在成功后写 | `target/smoke-settings.png` 可见该组在场、钮面为「关闭通知」（= 当前为开） |
+| C14 界面接线 | `Command::CheckSelfUpdate` → `selfupdate::check()`；泵写 `SettingsState.self-version/self-stamp/self-check-*/self-checking`；进设置页重读一次 | 判"能不能说已是最新"只看 `determinate` 档；`unreachable/indeterminate` 转红，**不许**写成"已是最新" | `target/c14-selfupdate.png`：点检后停在「检查中…/正在检查百工自身的新版…」——**9 秒还没回来**（GitHub API 走镜像回退慢），说明在途档是必要的，也说明这条链的真机终态**本轮没拿到** |
+| N8 补口 | 泵 open 臂自动展开选中模块所在组（`host_view::group_key_of_module` + 与手折同一条落盘口）；home/settings 不碰 | `ui_navigation.rs` 新增段：无记忆全折叠 → `open:airsnip` 后**只有** desktop 为 true、其余五组不动、且 `app.json` 同档；回首页/进设置不改折叠档 | 该段随 `cargo test -p bg-app --test ui_navigation` 绿 |
+| 取证钩子 | `BG_SMOKE_COMMAND`（时序投递，走产品同一 `invoke_command`）、`BG_SMOKE_SHOT[_MS]`（`PrintWindow` 抓**自己 pid** 的窗）、`BG_DEBUG_INSTANCE_SUFFIX`（互斥体加尾巴，调试构建专用） | 见 DECISIONS D44 三条红线 | 本轮全部界面证据都由它产出；顺带纠正一次误判：`d33-cancelled.png` 里"网络与传输像展开了"其实是**组头 hover 底色**，六组当时全折叠（C13 逐帧核过） |
+
+**D33 真机终态（补 §2.5.4 那句"仍欠"）**：`target/d33-cancelled.png` = 点取消后回执条「已请求取消：等当前这一段收手，已下载的部分会被清干净」（中性绿档，行仍是「下载中」+「取消」）；`target/d33-cancelled-final.png` = 终态「安装：已取消安装 1.1.1」，行回到「可安装」、**没有红行**，`versions/airsnip` 整件不存在、`.downloads` 空、退出编排报「journal 干净」。同帧还量出那条待裁项的实感：取消位在 02:25:08 已置，链路停在 0% 时**直到 26 秒后**才轮到检查点落定 —— 读空闲超时 120 s 太长这条不是理论问题。
+
+**`gate(facts)` 扩到 8 个数字单源（2026-12-05）**：原来只核 `registry-planned` 一个数。现在把**屏上会说话的数**全部纳进对照表 —— `log-keep-files 14` / `log-max-file-bytes 33554432` / `log-max-parts 7` / `log-max-line-bytes 65536` / `recent-max 6` / `nav-groups 6` / `icon-stored 4` / `registry-planned 55`（`xtask/src/gate.rs` 的 `FACT_TABLE`，文档侧 `docs/FACTS.md`）。两种取法：`Const`（读 `const NAME = 表达式`，支持 `32 * 1024 * 1024` 这类 RHS —— 旧实现"把行里数字串起来"会算出 3210241024，**闸门自己算错**就是另一种假账）与 `Count/QuotedItems`（在声明块内数条目，限定块内是必要的：整文件数 `GroupMeta {` 会把结构体定义本身算进去，6 组变 7）。**变异测试**：把 `RECENT_MAX` 改成 7 → 闸门报「代码 Some(7) vs 文档 Some(6)」并 exit 1；改回 → 8/8 OK。
+
+### 2.5.8 2026-12-05 夜间批 5 · A7 的消费方：开机自启做到界面上（主会话自做）
+
+| 面 | 落点 | 判据 | 真机实测 |
+|---|---|---|---|
+| 命令面 | `Command::SetAutostart { on }`（channel `autostart`）→ `bootstrap` 调 `bg_win32::registry::set_autostart(on, 值名, current_exe)`，**回执带注册表回读到的 target**，不拿请求参数冒充结果 | 值名单源 = `bg_kernel::PRODUCT.name_en`；调试构建允许 `BG_AUTOSTART_VALUE_NAME` 换探针名（冒烟不动机主真实自启项、也不在测试里留一条指向 `target/debug` 的 Run 项） | 探针名 `BaigongProbe`：开 → `reg query HKCU\...\Run` 出现 `BaigongProbe REG_SZ E:\...\target\debug\baigong.exe`；关 → 条目消失（`grep -i baigong` 零命中 = 零残留） |
+| 界面 | 设置页「关于与更新」组加一行：钮面 `开启自启/关闭自启`，**同行显示回读到的指向**；`fill_self_page` 每次进设置页回读一次 | 档位一律来自注册表回读，不读内存里"上次点了什么"（机主可能用安装器/注册表编辑器改过）；**读失败不折成 `false`**，而是把错误原文写进 target 位并置 `on=false`（"不知道"≠"没配"） | `target/a7-autostart-on.png`：屏上「开机自启：E:\System\桌面\工具\baigong\target\debug\baigong.exe」+ 绿条同句；`target/a7-autostart-off.png` 关档 |
+| 参数档 | `parse_switch_arg`（通知与自启共用一份） | `switch_arg_accepts_only_on_off`：只认 `on/off`，`""`/`true`/`ON`/`0`/`1`/`关` 一律拒并如实回执 | 离线绿 |
+
+**顺带订正一条我自己的误判**（记进档案口径）：为了拍 N10 悬停浮层，我做了三帧差分 —— 真光标移到行上（行有 hover 底色 = hover 沿到了）、泵 450ms 定时器置 `NavTip.show`、以及临时在 `main.slint` 的 hover 回调里**不经定时器**直接 `show = true`，**三帧都没有浮层**。所以"定时器算不算事件上下文"不是根因，问题在 `tip-pop := PopupWindow` 自身（未定位，已交 C13 归属方）。临时诊断改动已还原（`grep TEMP-DIAG` 零命中），新增的取证钩子 `BG_SMOKE_HOVER` / `BG_SMOKE_SHOT_MODE=screen` 保留 —— 结论：**PrintWindow 拍不到独立原生窗，浮层必须抓屏幕合成面**。
+
+### 2.5.9 2026-12-05 夜间批 6 · N4 界面半 + 脱敏接线证明 + A4 取证（主会话自做）
+
+| 项 | 落点 | 判据 | 实测 |
+|---|---|---|---|
+| N4 侧栏「常用与最近」 | `navrail.slint` 分区（工作台之下、分组之上，空名单整段不实例化）+ `host_view::recent_items/paint_recents` + 泵两处接线（seed 后、open 臂 `push_recent` 后各一行） | `recent_items_follow_mru_and_drop_unknown`（MRU 序、陌生 id 丢弃、不二次截断） | `target/n4-recents.png`：分区在场、两行按 MRU 序、真图标。**同时抓出一个回归**（见下表末行） |
+| 脱敏接线证明（补 §2.5.4 那条假账的**反向缺口**：装了钩子但没人证明装的是规则而不是恒等函数） | `dispatch_offline.rs` 新增两条 | `module_log_lines_are_redacted_by_the_shared_rule`（与 `main.rs` 同装法：`Arc::new(redact_line)` → `emit_buffered(LogLine)` → `pump()` → 事件里无明文、有 `***`）、`unmasked_flow_passes_lines_through_unchanged`（默认恒等确实存在，否则前一条绿得没有意义） | 离线绿（`cargo test -p bg-app --test dispatch_offline` 5 passed） |
+| A4 信使取证（原估"每种 0.5–1 + 取证 0.5"里那 0.5 已花掉） | 逐家读 hanxi：quicklook = 真命名管道（`pipes_windows.go:15` 名 + `instance.go:28-34` 词表 `Quit`/`Reload` + 失败回落强杀）；papertodo / openidea = **第二实例信使**（`messenger.go`，papertodo 另带 argv `show/hide/exit`） | 结论写进 `msghost.rs` 头注与 DECISIONS D46；**作废两条旧字面量**（「papertodo WM_COPYDATA」「openidea 端口探活」） | 静态取证（三家都未获准接入，本轮不改代码）；`encode_copydata` 继续显式拒绝 |
+| 真链复跑（D33/B8 新签名的消费方） | `bg-modules/tests/airsnip_net.rs`（我补的两个参数） | 联网件 `#[ignore]` | `cargo test -p bg-modules --release --test airsnip_net -- --ignored` → **1 passed**：`LIST n=20 latest=1.1.1` → 三条 PROGRESS → `DOWNLOADED 1082066 bytes` → `INSTALLED exe=...\1.1.1\airsnip.exe meta版本=1.1.1` → `CHAIN-DONE` |
+| **回归（未修，交 C13）** | 加了「常用与最近」后，分组区 ScrollView **视口没铺到底栏**：名单 2 条时只剩两组可见、底部约 200px 留白、滚动条轨道在中间；名单为空时也只到五组（第六组「开发者工具」已在可视区外） | 要求：视口高度 = 窗口高 − 上固定段 − 底栏；内容超出才允许滚动；并补一条属性层高断言（6 组 + 6 条 recents 假数据下仍成立） | 证据 `target/smoke-settings.png` vs `target/n4-recents.png`；D30 的"折叠态一屏见底"承诺被这条吃掉，属呈现层回归 |
+
+### 2.5.10 2026-12-05 夜间批 7 · A4 的 quicklook 管道客户端：从"未实证"到"自环验通"（主会话自做）
+
+| 面 | 落点 | 判据 | 实测 |
+|---|---|---|---|
+| 客户端投递 | `bg-win32/src/pipes.rs` 重写：`send_line(name, payload, dial)` = **`WaitNamedPipeW`(带超时) → `CreateFileW(GENERIC_WRITE, OPEN_EXISTING)` → `WriteFile` 整行 → 短写即错**；`Fail::{NoServer,Busy,Timeout,Other}` 分档（2/3→NoServer，231→Busy，121/1460→Timeout） | `failure_tiers_are_distinct`（三档互不相同 + 非 win32 错误不许猜档）、`names_and_payloads_are_validated_first`（前缀/NUL/256 上限/空载荷全在前置拒）、`send_line_fails_honestly_when_no_server` | `cargo test -p bg-win32 --lib pipes` → 4 passed / 1 ignored |
+| 管道全名 | `current_user_sid()`（`OpenProcessToken` 伪句柄 + `GetTokenInformation(TokenUser)` + `ConvertSidToStringSidW`，串必 `LocalFree`）+ `quicklook_pipe_name()` = 前缀 + SID（逐字对 hanxi `pipes_windows.go:15,21-38`） | `sid_and_quicklook_pipe_name_are_real`（SID 形状 `S-1-…`、全名 = 前缀+SID、拼出来的名字必须过自己的校验） | 本机绿。取错 SID 的失败模式是"永远 NoServer"而不是崩溃，所以这条单独可测 |
+| 送达证明 | `#[ignore]` 自环件：测试内自己起一个一次性命名管道服务端（`CreateNamedPipeW`+`ConnectNamedPipe`+`ReadFile`，私有名带 pid，不碰任何上游实例），客户端投 `Quit` | `send_line_delivers_to_a_real_pipe_server`：服务端收到的字符串必须**等于** `Quit`（不是"收到了点什么"） | `cargo test -p bg-win32 --lib pipes -- --ignored` → **1 passed**（0.15s） |
+| 依赖口径 | `bg-win32/Cargo.toml` 加一格 `Win32_Security_Authorization`（`ConvertSidToStringSidW` 所在格） | 同一个 advapi32（注册表/令牌早就 link 了它）→ **零新 DLL、零新 crate**，D18 无感；`GetCurrentProcess` 走伪句柄 `-1`，刻意不引 `Win32_System_Services` | `cargo clippy -p bg-win32 --all-targets -- -D warnings` 干净；`cargo test -p bg-win32` → **169 passed / 0 failed / 13 ignored** |
+
+**仍未接线（如实）**：`PipeServer`（百工当服务端）与 `encode_copydata` 保持显式 `NotWired`/拒绝 —— 取证结论是**没有任何模块**要求这两样；quicklook 模块本身还没被机主批准接入，所以本批只交付地基，不硬造消费方。
+
+### 2.5.11 2026-12-05 夜间批 8 · 呈现层两条回归修掉 + 一条纪律事故（回归由 C13 修，判据与取证在主会话）
+
+| 项 | 病灶与修法 | 判据 | 实测 |
+|---|---|---|---|
+| 侧栏分组区视口缩水 | 底栏前的 `Rectangle { vertical-stretch: 1; }` 垫块是**平铺列表时代遗物**：两层结构下它与分组 ScrollView 同为 stretch=1，把剩余高度**对半分**（视口 ≈177px、底部悬空白、滚动条断在半空）。删垫块，底栏由 ScrollView 独占 stretch 沉底 | `nav_c13.rs` 新闸：6 组 + 6 条 recents 假数据、768 窗高，show 一帧读布局断言视口 > 260px（正确 ≈340）。**灵敏度已验**：把垫块临时加回去 → 当场红「=768 窗高下 177.5px」；还原 → 绿。不是永真断言 | `target/n4-recents-fixed.png`：常用与最近 2 行 + 六组同屏、底栏贴底、无中段留白 |
+| Ctrl+K 搜索面板 | D47 根因（`PopupWindow` 不吃 `visible`）修好后**史上第一次真开**；`no-auto-close` 丢掉"点面板外关闭"用 `is-open` **单向**同步（弹窗→根属性，无回环）补回 | 属性层门断言（show/confirm/palette 全组合）+ 两帧真机 | `target/c13-palette-open.png`（面板在场）、`target/c13-palette-closed.png`（点外面真关） |
+| **纪律事故（自记）** | 我用 `cargo test -p bg-win32 -- --ignored` 做"全量复跑"时，把标了「需人工在场」的 `elevate::run_elevated_round_trip_needs_a_human` 一起扫跑了 —— 它弹了一次 UAC 路径（0.15s 返回，无人应答，系统直接拒）。**后果不严重但性质是越线**：`#[ignore = "需人工在场"]` 的语义是"人不点头就别跑"，不是"跑跑看" | 该件的断言随之放宽：无人应答时拿到的是 `SE_ERR_ACCESSDENIED`(5) 而非 `SE_ERR_ABORT`(31)，所以只要求"落在可分档的拒绝上（UserDeclined 或 Denied），绝不许 Ok"；"点否 = UserDeclined / 点是 = 真启动"两档**仍只有人工在场才算验过** | `cargo test -p bg-win32 --lib elevate` → 5 passed / 1 ignored；**新规矩：`-- --ignored` 只按具体测试名点跑，不许整批扫** |
 
 ## 3. 既有 spike 的证据级别
 
