@@ -2739,6 +2739,20 @@ mod nav_presentation_tests {
         // 单源 = hanxi catalog.go:429 按 registry 的裁剪口径预裁(「：」后丢弃)。
         description: "开源空格秒预览工具 QuickLook",
     };
+    const PIIK: CatalogEntry = CatalogEntry {
+        id: "piik",
+        name_cn: "Piik",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        // 分组单证:hanxi catalog.go:382 category = "network"(服务型也归网络组,
+        // 与"无窗即不是一类"无关 —— 组是机主可见的检索面,不是实现形态的镜像)
+        category: "network",
+        // 单源 = hanxi catalog.go:381 按 registry 的裁剪口径预裁(取最先出现的「：」;
+        // 原句有两个「：」,括号内那个不参与)。
+        description: "托管 headless 屏幕分享服务器 Piik",
+    };
     const HEUKMS: CatalogEntry = CatalogEntry {
         id: "heukms",
         name_cn: "HEU KMS",
@@ -2762,7 +2776,7 @@ mod nav_presentation_tests {
     fn full() -> Vec<&'static CatalogEntry> {
         vec![
             &FRPC, &FLCLASH, &AIRSNIP, &OPENIDEA, &NANAZIP, &RUFUS, &BCU, &CCSWITCH, &MANGODISK,
-            &TERMORA, &WINDTERM, &QUICKLOOK, &HEUKMS, &TOYS,
+            &TERMORA, &WINDTERM, &QUICKLOOK, &PIIK, &HEUKMS, &TOYS,
         ]
     }
     fn item(id: &str, status: &str) -> UiNavItem {
@@ -2836,10 +2850,24 @@ mod nav_presentation_tests {
             (tie[0].id.to_string(), tie[1].id.to_string()),
             ("aaa".into(), "bbb".into())
         );
-        // 建组即有序:目录 id 序经排序后仍是档位 → id 的字典序账
+        // 建组即有序:目录 id 序经排序后仍是档位 → id 的字典序账。
         let g = build_nav_groups(&full(), &[]);
         let net = g.iter().find(|x| x.key == "network").unwrap();
-        assert_eq!(net.items.row_count(), 2);
+        // 成员数**派生自假目录**,不写死数字 —— 写死的那版今晚被 piik 进组打红一次,
+        // 而这条断言的本意是"分组没有漏件/多件",不是"网络组恰好两家"。
+        let expected = full()
+            .iter()
+            .filter(|e| e.category == "network" && !e.hidden)
+            .count();
+        assert!(
+            expected >= 3,
+            "假目录里 network 组少于三家 = 这条闸退化成永真,换派生判据前先补样本"
+        );
+        assert_eq!(
+            net.items.row_count(),
+            expected,
+            "网络组成员数必须等于假目录里 category=network 的条数"
+        );
     }
 
     /// **N8 分组与「其它」段**:六组固定在场(空组计数 0 也显 —— 藏空组 = 栏位数
@@ -2871,7 +2899,11 @@ mod nav_presentation_tests {
                 .map(|x| x.items.iter().map(|i| i.id.to_string()).collect())
                 .unwrap_or_default()
         };
-        assert_eq!(by("network"), ["flclash", "frpc"]);
+        assert_eq!(
+            by("network"),
+            ["flclash", "frpc", "piik"],
+            "同组按 id 字典序;piik 是 headless 服务但归网络组(catalog.go:382 单证)"
+        );
         assert_eq!(by("system"), ["bcu", "nanazip", "rufus"], "hidden 不进六组");
         assert_eq!(
             by("desktop"),
