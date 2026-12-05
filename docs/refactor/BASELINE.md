@@ -67,9 +67,9 @@
 | # | 缺项 | 实测证据（grep 零命中即缺） | 卡谁 | 量 |
 |---|---|---|---|---|
 | A1 | 安装器形态**消费通路**（**2026-12-06 MSI / NSIS / 裸 EXE 三条已接线，见 §2.5.12；只剩 MSIX 装卸待 D35 批准**） | **2026-12-04 更新**：MSIX 的**只读半条已通**（`bg-app/src/pkgchan.rs`:包注册查询/三态/激活/雷达，nanazip 已注册，`gate(dialect)` 黄线随方言拆文件消除）；**装、卸、删缓存仍零消费** —— `grep -rn "msiexec::\|nsis::\|apppackage::" crates/bg-app/src` 只命中 `pkgchan` 的 query/activate 两处，`install_with`/`uninstall`/`remove_cached` 无调用点 | keyviz/piclite/recordly/eartrumpet/translucenttb/rufus/mangodisk 的装卸；nanazip 的装卸 | 每种第一次 1.5–2.5 人日，之后同类每模块 0.5–1 |
-| A2 | 提权通道（**2026-12-05 已实施**，见 §2.5.5） | 原实测：`elevate.rs:10,16` 两条 `NotWired`（runas / 令牌查询） | 需管理员运行的工具；airsnip 已有 `ELEVATE` 怪癖位但只走特判话术 | 0.5 |
-| A3 | **全局热键**（**2026-12-05 已实施**，见 §2.5.4） | 原实测：`grep -rn "RegisterHotKey\|hotkey" crates ui` 零命中（只有注释提上游 F1） | clipboard 浮层、quickmenu 轮盘、任何"不进主窗就触发" | 0.5–1 |
-| A4 | COPYDATA / 命名管道信使（**2026-12-05 取证完成 + quicklook 客户端已实施**，见 §2.5.10 与 DECISIONS D46） | 原实测：`msghost.rs` 明确拒绝；`pipes.rs` 三条 `NotWired`；openidea 声明与引擎注记互相矛盾。现：取证定案（三家两类），`pipes.rs` 客户端 `send_line`/`current_user_sid`/`quicklook_quit`/`quicklook_reload` 已实现并自环验通；`PipeServer` 仍 `NotWired`（无人要百工当服务端）；COPYDATA 编解码仍显式拒（没有任何模块需要百工自己拼帧） | quicklook 优雅退出/重载（模块本身仍未获准接入）；papertodo 走 `SecondInstance`+argv，不在本行 | 原估每种 0.5–1 + 取证 0.5 → 取证已花掉；papertodo 剩 argv 词表设计 |
+| A2 | 提权通道（**2026-12-05 原语已实装，装配根零消费点**，见 §2.5.5 与下方口径补注） | 原实测：`elevate.rs:10,16` 两条 `NotWired`（runas / 令牌查询） | 需管理员运行的工具；airsnip 已有 `ELEVATE` 怪癖位但只走特判话术 | 0.5 |
+| A3 | **全局热键**（**2026-12-05 原语已实装，装配根零消费点**，见 §2.5.4 与下方口径补注） | 原实测：`grep -rn "RegisterHotKey\|hotkey" crates ui` 零命中（只有注释提上游 F1） | clipboard 浮层、quickmenu 轮盘、任何"不进主窗就触发" | 0.5–1 |
+| A4 | COPYDATA / 命名管道信使（**2026-12-05 取证完成 + quicklook 客户端原语已实装，装配根零消费点**，见 §2.5.10 与 DECISIONS D46） | 原实测：`msghost.rs` 明确拒绝；`pipes.rs` 三条 `NotWired`；openidea 声明与引擎注记互相矛盾。现：取证定案（三家两类），`pipes.rs` 客户端 `send_line`/`current_user_sid`/`quicklook_quit`/`quicklook_reload` 已实现并自环验通；`PipeServer` 仍 `NotWired`（无人要百工当服务端）；COPYDATA 编解码仍显式拒（没有任何模块需要百工自己拼帧） | quicklook 优雅退出/重载（模块本身仍未获准接入）；papertodo 走 `SecondInstance`+argv，不在本行 | 原估每种 0.5–1 + 取证 0.5 → 取证已花掉；papertodo 剩 argv 词表设计 |
 | A5 | `Source::Channels` 多通道取列表 | `fetch.rs:189` 显式拒「暂无模块使用」 | openidea stable/nightly | 0.5 |
 | A6 | 7z / RAR5 落位链 | `tree.rs:232-235` 两条显式拒（`unpack_rar5` 签名存在但 `_rar/_dest` 未用，unpack.rs:119） | heukms | 0.5–1 |
 | A7 | 注册表读写 + 开机自启（**2026-12-05 已实施**，见 §2.5.5） | 原实测：`registry.rs:15,21,27,76` 四条 `NotWired` | 自启开关、改注册表类工具 | 0.5 |
@@ -84,6 +84,7 @@
 | C16 | 正式安装包链 | 便携 zip 已能出（`target/dist/baigong-0.0.1-win-x64-portable.zip` + sha256），NSIS 与升级校验未做 | 对外发布 | 1 |
 | C17 | MCP 无头服务 | 零实现（D7 默认后置） | AI 工作流 | 1.5–2 |
 
+**口径补注（2026-12-06 实测，防"已实施"被读成"能用"）**：A2 / A3 / A4 三行的"已实施"只到**原语**为止 —— 装配根消费点实测为零：`grep -rn "hotkey::|elevate::|pipes::|msghost::" crates/bg-app/src` 四类各 **0 处**命中（bg-win32 自己的单测/集成测试不算消费方）。接线要等首个真需要它的模块获准（提权 = 要管理员跑的工具；热键 = clipboard 浮层 / quickmenu 轮盘；管道 = quicklook 本身）。对照三行是**真接通**的：A7 注册表 7 处、B12 通知 10 处、包渠道 9 处。**这条补注的来历**：机主问"还剩多少账"时，我按这些行回答过"A2/A3/A4 已完" —— 那不算错，但也不算对上，差的就是没把"有没有人用它"一起说。与档案 #28（把"写了"当"能用"）同族。
 ### 2.5.3 结论口径
 
 - **只当 zip 工具台**：A/B 基本不用碰，加 B9 + B8（1.5 人日）即可放心日用。
@@ -259,4 +260,5 @@
 本轮交付是计划与决策材料。完成条件为：53 个源模块均有去向，已裁决事项被保留；每个执行任务有前置、文件边界、可观察验收；文档相对链接、任务/验收引用和模块清单进行机械核对。没有产品行为改动，因此不把运行 cargo 全套或重跑已有用户观测作为本轮签收条件。
 
 后续实施者必须重新记录自己执行过的命令、退出码、截图与跳过项；不得引用本计划文字代替执行证据。
+
 
