@@ -2964,6 +2964,12 @@ pub fn smoke_hover(cx: i32, cy: i32, delay_ms: u64, keep_ms: u64) {
                 return;
             }
         };
+        // **先把本窗提到前台**再移光标:光标落在哪扇窗上,悬停沿就在哪扇窗上触发。
+        // 不置前时,如果机主别的应用正盖在这个点上(实测:浏览器全屏盖住侧栏),
+        // 悬停沿根本不会触发,而取证的人会把"量具没对准"读成"产品没出气泡"
+        // —— 2026-12-06 就这么差点误判 N10(踩坑档案 #40 同一族)。
+        let raised = bg_win32::window::set_foreground_force(hwnd);
+        tracing::info!(hwnd, raised, "冒烟:悬停前先把本窗置前(量具对准)");
         let back = bg_win32::window::cursor_pos().ok();
         // 客户区点 → 屏幕点:窗矩形左上角就是窗口原点(无边框客户区差由调用方给坐标时自行算)
         if let Err(e) = bg_win32::window::set_cursor_pos(left + cx, top + cy) {
@@ -3032,6 +3038,42 @@ fn capture_screen_png(path: &str, hwnd: isize) {
 }
 
 #[cfg(all(debug_assertions, windows))]
+/// 一扇窗 → PNG（BGRA→RGBA 逐像素换序，与 [`smoke_shot`] 主路同一口径）。
+/// 返回 `Some((宽, 高))`；建文件/编码失败都出声并回 `None`。
+fn dump_window_png(path: &str, hwnd: isize) -> Option<(u32, u32)> {
+    let (w, h, mut rgba) = match bg_win32::window::print_window_rgba(hwnd) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(%e, path, "抓窗失败(窗口没建好?)");
+            return None;
+        }
+    };
+    for px in rgba.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    let Ok(file) = std::fs::File::create(path) else {
+        tracing::warn!(path, "建文件失败(路径不可写?)");
+        return None;
+    };
+    let mut buf = std::io::BufWriter::new(file);
+    let mut enc = png::Encoder::new(&mut buf, w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    match enc
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(&rgba))
+    {
+        Ok(()) => {
+            let _ = std::io::Write::flush(&mut buf);
+            Some((w, h))
+        }
+        Err(e) => {
+            tracing::warn!(%e, path, "PNG 编码失败");
+            None
+        }
+    }
+}
+
 pub fn smoke_shot(path: String, delay_ms: u64) {
     slint::Timer::single_shot(Duration::from_millis(delay_ms), move || {
         // 句柄**到点才取**:Slint 的窗口是第一轮事件循环才真建出来的,`show()` 之后
@@ -3051,35 +3093,9 @@ pub fn smoke_shot(path: String, delay_ms: u64) {
             capture_screen_png(&path, hwnd);
             return;
         }
-        match bg_win32::window::print_window_rgba(hwnd) {
-            Ok((w, h, bgra)) => {
-                // PrintWindow 给的是 BGRA(32bpp DIB),PNG 要 RGBA —— 逐像素换序
-                let mut rgba = bgra;
-                for px in rgba.as_chunks_mut::<4>().0 {
-                    px.swap(0, 2);
-                }
-                let mut buf = std::io::BufWriter::new(match std::fs::File::create(&path) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        tracing::warn!(%e, path, "冒烟截图建文件失败");
-                        return;
-                    }
-                });
-                let mut enc = png::Encoder::new(&mut buf, w, h);
-                enc.set_color(png::ColorType::Rgba);
-                enc.set_depth(png::BitDepth::Eight);
-                let coded = enc
-                    .write_header()
-                    .and_then(|mut writer| writer.write_image_data(&rgba));
-                match coded {
-                    Ok(()) => {
-                        let _ = std::io::Write::flush(&mut buf);
-                        tracing::info!(path = path.as_str(), w, h, "冒烟截图已落盘");
-                    }
-                    Err(e) => tracing::warn!(%e, path = path.as_str(), "冒烟截图编码失败"),
-                }
-            }
-            Err(e) => tracing::warn!(%e, "冒烟截图抓窗失败(窗口没建好?)"),
+        // 主路:只抓主窗那一张(与 all 档共用同一个编码器,免得两份像素口径漂)
+        if dump_window_png(&path, hwnd).is_some() {
+            tracing::info!(path = path.as_str(), "冒烟截图已落盘");
         }
     });
 }
