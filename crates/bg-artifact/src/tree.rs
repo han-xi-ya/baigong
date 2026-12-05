@@ -256,7 +256,7 @@ impl<'a> Tree<'a> {
                 // (lease→commit→plan_install→deploy),系统部署走 bg-win32::apppackage,
                 // 编排点在 bg-app 装配根。**绝不把 msixbundle 解进 versions/<module>/<ver>
                 // 当便携跑**(DECISIONS.md:24 D5;本拒绝分支正是它的归属位)。
-                AssetRule::Msix { .. } => {
+                AssetRule::Msix { .. } | AssetRule::MsixConstAsset { .. } => {
                     return Err(Error::Tx(
                         "MSIX 包渠道不走解包落位:请经 packagecache 缓存通道 + apppackage 部署"
                             .into(),

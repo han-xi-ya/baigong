@@ -216,6 +216,14 @@ pub struct InstallOptions<'a> {
     pub expected: &'a Identity,
     /// 期望版本；空串 = 不校验版本。成功判定唯一可靠信号 = 装后回查版本全等
     /// （TASKS-NANAZIP §4.3，`service.go:304-315`）。
+    ///
+    /// **必须是包注册形制（四段 `a.b.c.d`）**：本通道两处比较（脚本侧 `-cne`、
+    /// Rust 侧 `!=`）刻意保持**区分大小写的字符串全等**，不做归一、不做前缀匹配 ——
+    /// 归一是**取数**问题，不是判据问题：调用方（引擎 `PackageCache::plan_install`
+    /// → `bg_artifact::msix::package_version`）负责把上游 tag 补齐成包形制再传进来
+    /// （translucenttb 的 tag `2026.4` → 期望 `2026.4.0.0`，hanxi `service.go` InstallMsix
+    /// 传 `version + ".0.0"` 同一条口径）。这里若改成宽松比较，"装了别的版本"
+    /// 与"装成了目标版"就会在屏上混成一句话（档案 #32）。
     pub expected_version: &'a str,
     /// 降级需显式置真（映射 `-ForceUpdateFromAnyVersion`，
     /// `apppackage_script.go:148-150`），且受理闸在脚本部署前复查询里执行。
@@ -547,6 +555,11 @@ try {
             Add-AppxPackage @parameters
             $package = Find-ExactPackage $request.identity
             if ($null -eq $package) { throw '部署完成后未找到目标应用包' }
+            # 回查版本 = 区分大小写字符串全等（-cne，不归一、不前缀匹配）。
+            # expectedVersion 由调用方按**包注册形制**（四段）传进来：上游 tag 若是
+            # 两段年份号（translucenttb `2026.4`），补 `.0.0` 是引擎
+            # `bg_artifact::msix::package_version` 的活（hanxi service.go 同一条口径），
+            # 不是把这条闸改松的活——这条闸是"装成了哪一版"的唯一可靠信号。
             if (-not [string]::IsNullOrWhiteSpace([string]$request.expectedVersion) -and [string]$package.Version -cne [string]$request.expectedVersion) {
                 throw ('部署后的版本不匹配：' + [string]$package.Version)
             }
@@ -1110,6 +1123,9 @@ impl AppPackageChannel {
                 detail: format!("回查快照与期望身份不符: {}", pkg.package_full_name),
             });
         }
+        // 严格全等（不归一）：期望值由调用方按包注册形制给出，见
+        // `InstallOptions::expected_version` 的字段注。归一在 `bg_artifact::msix::package_version`
+        // 一处做完，这里再洗一次就是同一事实两处表达（档案 #2）。
         if !expected_version.is_empty() && pkg.version != expected_version {
             return Err(AppPackageError::Deployment {
                 code: "APP_PACKAGE_VERSION_MISMATCH".into(),

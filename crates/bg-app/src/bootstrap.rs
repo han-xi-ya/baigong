@@ -1569,6 +1569,19 @@ async fn hosted_overview(
                     &list,
                 )
                 .map(|h| serde_json::json!({ "from": h.from, "to": h.to, "pre": h.pre }));
+                // **「已装」这一位的对账口径**(缺口 3 的第二个现场):
+                // 包渠道的已装真相来自包注册(`Get-AppxPackage` 回四段版本),
+                // 而版本表的行版本是上游 tag(translucenttb 是两段 `2026.4`)⇒
+                // 两侧必须过形制归一对账,否则**已装了也永远不打勾**。
+                // 解包形态照旧字符串全等(目录版本 = 账本版本,同域,零变化)。
+                let pkg_channel = crate::pkgchan::is_package_channel(spec);
+                let same = |a: &str, b: &str| {
+                    if pkg_channel {
+                        crate::pkgchan::version_matches(a, b)
+                    } else {
+                        a == b
+                    }
+                };
                 (
                     list.iter()
                         .take(15)
@@ -1576,8 +1589,10 @@ async fn hosted_overview(
                             crate::host_view::release_row(
                                 spec,
                                 r,
-                                installed_raw.iter().any(|v| v == &r.version),
-                                current_version.as_deref() == Some(r.version.as_str()),
+                                installed_raw.iter().any(|v| same(v, &r.version)),
+                                current_version
+                                    .as_deref()
+                                    .is_some_and(|c| same(c, r.version.as_str())),
                                 running,
                             )
                         })
@@ -1593,11 +1608,20 @@ async fn hosted_overview(
             }
         }
     };
+    // 本机装了但远端列表没有的那一版要补一行(包渠道同理:注册回四段、
+    // 远端行是 tag 两段 ⇒ 不补归一就会给同一版开出两行,已装那行反倒不打勾)。
+    let pkg_form = crate::pkgchan::is_package_channel(spec);
     for local in &installed {
-        if !remote
-            .iter()
-            .any(|r| r["version"].as_str() == Some(local.as_str()))
-        {
+        let covered = remote.iter().any(|r| {
+            r["version"].as_str().is_some_and(|v| {
+                if pkg_form {
+                    crate::pkgchan::version_matches(local, v)
+                } else {
+                    local == v
+                }
+            })
+        });
+        if !covered {
             remote.push(crate::host_view::local_row(
                 spec,
                 local,
@@ -2003,8 +2027,13 @@ async fn hosted_install_package(
         Ok(l) => l,
         Err(e) => return Reply::err(e),
     };
-    // 入列闸单源在方言:非 Draft ∧ 非 Prerelease ∧ 四段 tag ∧ 精确名 ∧ GitHub sha256 合规
-    let candidates = bg_modules::nanazip::gate_releases(&list);
+    // 入列闸按**方言分派**(`pkgchan::package_dialect`):非 Draft ∧ 非 Prerelease ∧
+    // 本家 tag 形状 ∧ 本家精确名 ∧ GitHub sha256 合规(第一家的四段/`NanaZip_` 与
+    // 第二家的年份两段/`bundle.msixbundle` 各按本家闸,不再一律拿第一家那把尺去量)。
+    let candidates = match crate::pkgchan::gate_candidates(spec, &list) {
+        Ok(c) => c,
+        Err(e) => return Reply::err(e),
+    };
     let cand = match version.as_deref() {
         Some(v) => match candidates.iter().find(|c| c.version == v).cloned() {
             Some(c) => Some(c),
@@ -2013,7 +2042,7 @@ async fn hosted_install_package(
                 let why = list
                     .iter()
                     .find(|r| r.version == v || r.tag == v)
-                    .map(rejection_note)
+                    .map(|r| crate::pkgchan::rejection_note(spec, r))
                     .unwrap_or_else(|| "远端列表里没有这一版".to_string());
                 return Reply::err(format!("{} 版本 {v} 不可装:{why}", spec.name_cn));
             }
@@ -2022,9 +2051,9 @@ async fn hosted_install_package(
     };
     let Some(cand) = cand else {
         return Reply::err(format!(
-            "{} 远端没有可装的 stable 版本(候选全被入列闸挡下:非 Draft ∧ 非 Prerelease ∧ \
-             四段 tag ∧ 精确名 NanaZip_<tag>.msixbundle ∧ sha256 合规)",
-            spec.name_cn
+            "{} 远端没有可装的 stable 版本(候选全被本家入列闸挡下:{})",
+            spec.name_cn,
+            crate::pkgchan::gate_phrase(spec)
         ));
     };
     let url = list
@@ -2072,10 +2101,21 @@ async fn hosted_install_package(
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return Reply::err(format!("下载目录: {e}"));
     }
-    // 落盘名必须是资产原名:引擎 `PackageCache::commit` 的精确名闸读的就是文件名
-    // (`remote.go:172-178`「NanaZip_<tag>.msixbundle」)。便携通道那套
-    // `模块__版本__资产名` 前缀对包渠道无意义 —— 它不进 versions/<module>/<ver> 落位。
-    let name = bg_artifact::msix::expected_asset_name(&cand.version);
+    // 落盘名必须是资产原名:引擎 `PackageCache::commit` 的精确名闸读的就是文件名。
+    // 精确名按**本家 spec 形制**派生(第一家 `NanaZip_<tag>.msixbundle`、第二家恒定
+    // `bundle.msixbundle`;hanxi remote.go:172-178 / msix.go:36-40)。派生不出名 =
+    // spec 的资产形制写坏了 ⇒ 当场拒,不许拿别家的文件名去撞自己的名闸。
+    // 便携通道那套 `模块__版本__资产名` 前缀对包渠道无意义 —— 它不进 versions/<module>/<ver> 落位。
+    let name = match crate::pkgchan::expected_asset_name(spec, &cand.version) {
+        Some(n) => n,
+        None => {
+            return Reply::err(format!(
+                "{} 的资产形制派生不出精确名(pattern {:?}),不下载",
+                spec.name_cn,
+                spec.asset.pattern()
+            ))
+        }
+    };
     let dest = dir.join(&name);
     sweep_package_scratch(&dir, &name);
     // 磁盘预检(同 B8):包渠道只缓存原包、不解包落位,但预算仍按"包 + 落位"算,
@@ -2211,27 +2251,9 @@ async fn hosted_remove_cache_package(
     reply
 }
 
-/// 入列被拒的**人话**原因(闸序与判据单源在方言 `stable_candidate`,这里只翻档位,
-/// 不重抄第二条判据:档案 #2)。
-fn rejection_note(release: &bg_artifact::fetch::Release) -> String {
-    match bg_modules::nanazip::stable_candidate(release) {
-        // 已合格 = 版本串写法不同(如 tag 带前缀),如实说
-        Ok(_) => "该版本已过入列闸,但列表里没有同名条目".to_string(),
-        Err(bg_modules::nanazip::Rejection::Draft) => "上游标记为草稿(Draft)".to_string(),
-        Err(bg_modules::nanazip::Rejection::Prerelease) => {
-            "上游标记为预发布(Prerelease),stable-only 闸出局".to_string()
-        }
-        Err(bg_modules::nanazip::Rejection::TagShape) => {
-            "tag 不是四段版本号(`^\\d+\\.\\d+\\.\\d+\\.\\d+$`)".to_string()
-        }
-        Err(bg_modules::nanazip::Rejection::MissingAsset) => {
-            "缺精确名 `NanaZip_<tag>.msixbundle` 资产(`.xml`/`_Binaries.zip`/`NanaZipPreview_*` 不算)".to_string()
-        }
-        Err(bg_modules::nanazip::Rejection::Digest) => {
-            "GitHub 资产缺合规 sha256 摘要 —— 无摘要不入列(宁缺毋假)".to_string()
-        }
-    }
-}
+// 入列被拒的人话原因**不在这里**了:闸的分派与档位翻面收在 `pkgchan::rejection_note`
+// (同一条 `package_dialect` 分派出来的候选集与拒语才可能同源;留在装配根这一侧
+// 就等于把"哪一家的闸"抄第二遍 —— 档案 #2)。
 
 /// 包渠道下载位的**同版本外**残件清理:`.downloads/<module>/` 下只留本次目标那一个文件名。
 /// 与 [`sweep_other_versions`] 同一判据(引擎只管自己那一份,跨版本的账只有装配根认得),

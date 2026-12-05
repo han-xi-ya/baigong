@@ -831,6 +831,563 @@ fn remove_cache_command_wire_shape_is_typed() {
     assert!(!json.contains("arg"), "不许退回 stringly 参数面:{json}");
 }
 
+// ── 7. 第二家(translucenttb)形制:四处硬编打通后的编排闸 ──────────────────
+//
+// 本批的目标不是"多一家能装",而是**检验通用面是不是真的通用**:
+// 精确资产名 / 版本段数 / 回查版本口径 / 挑包要求版本在名里 / 方言闸分派,
+// 五处原来一律按第一家形制硬编(逐条取证 `crates/bg-modules/src/translucenttb/spec.rs`
+// 头注第二节)。**全程零 PowerShell、零网络、零真装卸**:机主机器上那份 TranslucentTB
+// 是商店版(红线),所有在册事实都来自假 `PackageOps`;`Developer` 签名是**假档**,
+// 不代表本机现状(本机实测 `SignatureKind=Store`,只登记在
+// `bg-modules/src/translucenttb/facts.rs::LOCAL_INSTALLED_SIGNATURE`)。
+
+const TTB_NAME: &str = "28017CharlesMilette.TranslucentTB";
+const TTB_FAMILY: &str = "28017CharlesMilette.TranslucentTB_v826wp6bftszj";
+const TTB_PUB: &str = "CN=04797BBC-C7BB-462F-9B66-331C81E27C0E";
+/// 上游 tag(两段年份号)与包注册回查值(四段)—— 缺口 3 的两端
+const TTB_TAG: &str = "2026.4";
+const TTB_REG: &str = "2026.4.0.0";
+
+fn ttb() -> &'static Spec {
+    bg_modules::translucenttb::spec()
+}
+
+fn ttb_pkg(version: &str, signature_kind: &str) -> Package {
+    Package {
+        name: TTB_NAME.into(),
+        family: TTB_FAMILY.into(),
+        publisher: TTB_PUB.into(),
+        version: version.into(),
+        package_full_name: format!("{TTB_NAME}_{version}_x64__v826wp6bftszj"),
+        architecture: "X64".into(),
+        status: "Ok".into(),
+        signature_kind: signature_kind.into(),
+        ..Default::default()
+    }
+}
+
+/// 本家的假装卸入口:落盘名必须用**本家形制派生**的精确名(`bundle.msixbundle`)。
+fn ttb_install(ops: &dyn PackageOps, version: &str, cancel: &Cancel) -> Reply {
+    let name = pkgchan::expected_asset_name(ttb(), version).expect("本家形制必须派生得出精确名");
+    let source = PathBuf::from(format!("C:\\testroot\\.downloads\\translucenttb\\{name}"));
+    pkgchan::install_from_bundle(ttb(), ops, version, &source, 4_271_517, SHA, cancel)
+}
+
+/// ① **第二家资产名走自己的形制,第一家仍走精确名**(缺口 1)。
+/// 通用面从 `spec.asset` 的 pattern 派生:第一家派生结果与旧字面量**逐字相同**,
+/// 所以它既没被放宽也没被改口;第二家拿到恒定名,不再被别家的名字顶死。
+#[test]
+fn asset_name_follows_each_families_shape() {
+    for v in ["3.1.1422.0", VER, "7.0.1882.0"] {
+        assert_eq!(
+            pkgchan::expected_asset_name(nanazip(), v).as_deref(),
+            Some(bg_artifact::msix::expected_asset_name(v).as_str()),
+            "第一家:按 spec 派生必须与旧字面量逐字相同"
+        );
+        assert_eq!(
+            pkgchan::expected_asset_name(nanazip(), v).as_deref(),
+            Some(format!("NanaZip_{v}.msixbundle").as_str()),
+            "第一家仍是 `NanaZip_<ver>.msixbundle`"
+        );
+    }
+    // 第二家:恒定名,**不吃版本号**(hanxi version/msix.go:36-40 实测形制)
+    for v in [TTB_TAG, "2026.2", "2021.4"] {
+        assert_eq!(
+            pkgchan::expected_asset_name(ttb(), v).as_deref(),
+            Some(bg_modules::translucenttb::facts::MSIX_ASSET_NAME),
+            "第二家:精确名与版本无关"
+        );
+    }
+    // 非包渠道形制 → None(派生不出名就拒,不许回落第一家的名字)
+    assert_eq!(
+        pkgchan::expected_asset_name(bg_modules::airsnip::spec(), "3.8.3"),
+        None,
+        "解包形态没有包渠道精确名可派生,必须回 None"
+    );
+    // 编排段真的用这个名字下盘(缓存层读的是文件名)
+    let ops = FakeOps::new(Script {
+        snapshots: vec![Ok(None), Ok(None)],
+        root: PathBuf::from(r"C:\testroot\versions\translucenttb\packages"),
+        ..Default::default()
+    });
+    let reply = ttb_install(&*ops, TTB_TAG, &fresh_cancel());
+    assert_called(
+        &ops,
+        &format!(
+            "cache_bundle:{TTB_TAG}:name={}:size=4271517",
+            bg_modules::translucenttb::facts::MSIX_ASSET_NAME
+        ),
+    );
+    // 回查没注册 ⇒ 仍然不是"已装"(形制打通不等于谎报成功)
+    assert!(reply.is_err(), "{:?}", reply.0);
+    assert_eq!(reply.0["stage"], "verify");
+}
+
+/// ② **版本段数按 spec 派生**:四段与两段各一组表驱动,坏形状仍拒(缺口 2)。
+/// 派生的是"量几段",不是"放宽成什么都像":`..`/盘符/斜杠/段数不对一律落
+/// `version-shape` 档,一条都进不了缓存或目录操作。
+#[test]
+fn version_shape_segments_follow_the_spec() {
+    // 第一家:四段(改前改后同一张表 ⇒ 零回归)
+    let legacy: &[(&str, bool)] = &[
+        (VER, true),
+        ("3.1.1422.0", true),
+        ("2026.4", false), // 本家的两段号塞进四段闸:仍拒(不是"差不多就行")
+        ("3.1.1422", false),
+        ("6.5.1800.0/../x", false),
+        ("..\\..\\x", false),
+        ("", false),
+    ];
+    for (v, ok) in legacy {
+        let ops = FakeOps::new(Script::default());
+        let reply = pkgchan::remove_cache(nanazip(), &*ops, v);
+        assert_eq!(
+            !reply.is_err(),
+            *ok,
+            "nanazip 删缓存 {v:?} 应 {}",
+            if *ok { "过" } else { "拒" }
+        );
+        if !ok {
+            assert_never(&ops, "remove_cached");
+        }
+    }
+    // 第一家对"两段年份号"的拒语逐字不变(这条是本批最容易改坏的地方)
+    let ops = FakeOps::new(Script::default());
+    let reply = pkgchan::remove_cache(nanazip(), &*ops, TTB_TAG);
+    assert_eq!(reply.0["stage"], "version-shape");
+    assert!(
+        reply.0["error"].as_str().unwrap().contains("四段纯数字"),
+        "{}",
+        reply.0["error"]
+    );
+    // 第二家:两段年份号
+    let ours: &[(&str, bool)] = &[
+        (TTB_TAG, true),
+        ("2022.10", true),
+        ("2026.4.0.0", false), // 四段串不是本家的段数 ⇒ 拒(段数是**恰好**而非"至多")
+        ("2026", false),
+        ("2026.4.5", false),
+        ("2026.4-rc", false),
+        ("../bundle", false),
+        ("", false),
+    ];
+    for (v, ok) in ours {
+        let ops = FakeOps::new(Script::default());
+        let reply = pkgchan::remove_cache(ttb(), &*ops, v);
+        assert_eq!(
+            !reply.is_err(),
+            *ok,
+            "translucenttb 删缓存 {v:?} 应 {}",
+            if *ok { "过" } else { "拒" }
+        );
+        if !ok {
+            assert_never(&ops, "remove_cached");
+            // 空宾语是"没有宾语"档(version),其余不合形才是"形状"档(version-shape)
+            let stage = reply.0["stage"].as_str().unwrap();
+            assert!(
+                stage == "version-shape" || (v.is_empty() && stage == "version"),
+                "{v:?} → {stage}"
+            );
+        }
+    }
+    // 拒语要说**本家的段数**,不能继续念"四段"(那是别家的尺)
+    let ops = FakeOps::new(Script::default());
+    let reply = pkgchan::remove_cache(ttb(), &*ops, "2026.4.0.0");
+    let msg = reply.0["error"].as_str().unwrap();
+    assert!(msg.contains("两段") && !msg.contains("四段"), "{msg}");
+    let reply = pkgchan::remove_cache(nanazip(), &*ops, "2026.4");
+    assert!(
+        reply.0["error"].as_str().unwrap().contains("四段纯数字"),
+        "第一家话术零变化:{}",
+        reply.0["error"]
+    );
+    // 装前预检同款:本家两段 tag 过,第一家四段闸挡两段
+    let pre = pkgchan::preflight_install(
+        ttb(),
+        &*FakeOps::new(Script {
+            snapshots: vec![Ok(None)],
+            ..Default::default()
+        }),
+        TTB_TAG,
+    );
+    assert!(matches!(pre, Ok(Preflight::Proceed)), "{pre:?}");
+    let pre = pkgchan::preflight_install(nanazip(), &*FakeOps::new(Script::default()), TTB_TAG);
+    let r = pre.unwrap_err();
+    assert_eq!(r.0["stage"], "version-shape", "{:?}", r.0);
+}
+
+/// ③ **回查版本比较的归一规则**:只允许"补零成包注册形制",
+/// 不许做成前缀/包含匹配(缺口 3)。表驱动 + 端到端各一组。
+#[test]
+fn readback_version_normalization_is_padding_not_prefix() {
+    let table: &[(&str, &str, bool)] = &[
+        // 本家:账上两段 vs 系统四段 ⇒ 判等(这就是原来"永假"的那一档)
+        ("2026.4", "2026.4.0.0", true),
+        ("2026.4.0.0", "2026.4", true),
+        // 相邻版本必须仍判不等:归一 ≠ 看着像就算等
+        ("2026.5", "2026.4.0.0", false),
+        ("2026.4", "2026.5.0.0", false),
+        ("2026.4", "2026.4.1.0", false),
+        ("2026.4", "2026.40.0.0", false),
+        ("2026", "2026.4.0.0", false),
+        // 第一家同域四段:全等照旧,差一段即不等
+        ("7.0.1882.0", VER, false),
+        (VER, VER, true),
+        // 非数字串一律不等(不退化成字典序前缀)
+        ("2026.4", "2026.4-beta", false),
+        ("", "2026.4.0.0", false),
+    ];
+    for (a, b, want) in table {
+        assert_eq!(
+            pkgchan::version_matches(a, b),
+            *want,
+            "version_matches({a:?}, {b:?}) 应为 {want}"
+        );
+        assert_eq!(
+            pkgchan::version_matches(b, a),
+            *want,
+            "对账必须对称:({a:?}, {b:?})"
+        );
+    }
+    // 装配根与引擎同一份规则(不许两处各写一遍归一)
+    assert_eq!(
+        pkgchan::version_matches(TTB_TAG, TTB_REG),
+        bg_artifact::msix::same_package_version(TTB_TAG, TTB_REG)
+    );
+
+    // 端到端 A:目标已在册(系统回四段)⇒ **受理闸短路成"已装"**,不发部署
+    let ops = FakeOps::new(Script {
+        snapshots: vec![Ok(Some(ttb_pkg(TTB_REG, "Developer")))],
+        root: PathBuf::from(r"C:\testroot\versions\translucenttb\packages"),
+        ..Default::default()
+    });
+    let gate = pkgchan::preflight_install(ttb(), &*ops, TTB_TAG).expect("在册短路不该报错");
+    assert!(
+        matches!(gate, Preflight::Already { .. }),
+        "两段 tag 对上四段在册值必须判已在册:{gate:?}"
+    );
+    assert_never(&ops, "begin");
+    assert_never(&ops, "deploy");
+
+    // 端到端 B:装完回查到**相邻版本** ⇒ 仍判失败(归一没有把回查闸洗掉)
+    let ops = FakeOps::new(Script {
+        snapshots: vec![Ok(None), Ok(Some(ttb_pkg("2026.5.0.0", "Developer")))],
+        ..Default::default()
+    });
+    let reply = ttb_install(&*ops, TTB_TAG, &fresh_cancel());
+    assert!(reply.is_err(), "回查不等就不许报已装:{:?}", reply.0);
+    assert_eq!(reply.0["stage"], "verify");
+    assert_eq!(reply.0["install_state"], "registered-other");
+    assert_eq!(reply.0["registered_version"], "2026.5.0.0");
+
+    // 端到端 C:回查 `2026.4.0.0` vs 目标 `2026.4` ⇒ 装成(这条在打通前必假)
+    let ops = FakeOps::new(Script {
+        snapshots: vec![Ok(None), Ok(Some(ttb_pkg(TTB_REG, "Developer")))],
+        ..Default::default()
+    });
+    let reply = ttb_install(&*ops, TTB_TAG, &fresh_cancel());
+    assert!(!reply.is_err(), "{:?}", reply.0);
+    assert_eq!(reply.0["install_state"], "installed");
+    assert_eq!(reply.0["deployed"], true);
+
+    // 端到端 D:第一家同一条链逐字不变(四段 vs 四段,不补零)
+    let ops = FakeOps::new(Script {
+        snapshots: vec![Ok(None), Ok(Some(registered(VER, "Developer")))],
+        ..Default::default()
+    });
+    let reply = install(&*ops, VER, &fresh_cancel());
+    assert!(!reply.is_err(), "{:?}", reply.0);
+    assert_eq!(reply.0["install_state"], "installed");
+    assert!(
+        reply.0["message"]
+            .as_str()
+            .unwrap()
+            .contains("装后回查包注册版本全等"),
+        "第一家成功话术零变化:{}",
+        reply.0["message"]
+    );
+}
+
+/// ④ **`pick` 对"名不含版本"形制的放行条件**:本家恒定裸名挑得中(版本表不再
+/// 整表谎报「无匹配资产」),但旁系形制一条都不许命中;第一家仍要求版本在名里。
+#[test]
+fn const_asset_picks_but_not_the_foreign_forms() {
+    use bg_artifact::fetch::Asset;
+    let a = |n: &str| Asset {
+        name: n.into(),
+        url: format!("https://api.example/assets/{n}"),
+        browser: None,
+        size: Some(4_271_517),
+        digest: None,
+    };
+    let row = vec![
+        a("bundle.msixbundle"),
+        a("TranslucentTB-portable-x64.zip"),
+        a("TranslucentTB.appinstaller"),
+        a("winui-x64.appx"),
+        a("vclibs.msix"),
+        a("bundle.appxsym"),
+    ];
+    assert_eq!(
+        ttb().asset.pick(&row, TTB_TAG).map(|x| x.name.as_str()),
+        Some("bundle.msixbundle"),
+        "恒定名形制:名不含版本也必须挑得中"
+    );
+    // 防线换形制而不是摘掉:同 release 的旁系件单独摆出来一律挑不中
+    for foreign in [
+        "TranslucentTB-portable-x64.zip",
+        "TranslucentTB.appinstaller",
+        "winui-x64.appx",
+        "vclibs.msix",
+        "bundle.appxsym",
+        "bundle.msix",
+    ] {
+        assert!(
+            ttb().asset.pick(&[a(foreign)], TTB_TAG).is_none(),
+            "旁系形制 {foreign:?} 不得命中"
+        );
+    }
+    // 第一家:pattern 命中但名里没有目标版本 ⇒ 照旧挑不中(防线原样)
+    assert!(
+        nanazip()
+            .asset
+            .pick(&[a("NanaZip_9.9.9.9.msixbundle")], VER)
+            .is_none(),
+        "第一家仍要求版本在名里"
+    );
+    assert_eq!(
+        nanazip()
+            .asset
+            .pick(&[a(&format!("NanaZip_{VER}.msixbundle"))], VER)
+            .map(|x| x.name.clone()),
+        Some(format!("NanaZip_{VER}.msixbundle"))
+    );
+    // 展示层的直接对账:本家这一行不该再标「无匹配资产」
+    let r = bg_artifact::fetch::Release {
+        version: TTB_TAG.into(),
+        tag: TTB_TAG.into(),
+        pre_release: false,
+        published_at: Some("2026-11-25T22:28:37Z".into()),
+        assets: row,
+        notes: None,
+    };
+    let row_json = bg_app::host_view::release_row(ttb(), &r, false, false, false);
+    assert_eq!(row_json["has_asset"], true, "{row_json:?}");
+    assert_eq!(
+        row_json["note"].as_str(),
+        None,
+        "本家可装行不该再带「无匹配资产」:{row_json:?}"
+    );
+    assert_eq!(
+        row_json["size_bytes"].as_u64(),
+        Some(4_271_517),
+        "大小取被选中的那个资产: {row_json:?}"
+    );
+}
+
+/// ⑤ **方言闸分派后,第一家的候选集与改前逐字相同**;本家分支挑自己的形制;
+/// 没登记方言的包渠道 id **一律拒**,不兜底走第一家的闸(档案 #2 的防线)。
+#[test]
+fn dialect_dispatch_keeps_nanazip_candidates_byte_identical() {
+    use bg_artifact::fetch::{Asset, Release};
+    let a = |n: &str, digest: Option<&str>, size: Option<u64>| Asset {
+        name: n.into(),
+        url: format!("https://api.example/assets/{n}"),
+        browser: Some(format!("https://github.com/o/r/releases/download/x/{n}")),
+        size,
+        digest: digest.map(|d| format!("sha256:{d}")),
+    };
+    // 摘要必须是**合规 64 位小写 hex**才入列(本文件那个 `SHA` 常量只有 65 位,
+    // 是编排段 sha256 形参的占位串,不能拿来当上游 digest)
+    const DIGEST: &str = "3d89c83636f5d8ac127b7dd754686957bf86dbf3dbd5d12cb3021d7d7d768d41";
+    let sha = || Some(DIGEST);
+    // 一份混合上游列表:第一家形制(名含版本 + 四段 tag)、本家形制(恒定名 + 两段 tag)、
+    // 以及两边都不该收的旁系与预发布
+    let list: Vec<Release> = vec![
+        Release {
+            version: VER.into(),
+            tag: VER.into(),
+            pre_release: false,
+            published_at: None,
+            assets: vec![
+                a(
+                    &format!("NanaZip_{VER}.msixbundle"),
+                    sha(),
+                    Some(11_904_122),
+                ),
+                a(&format!("NanaZip_{VER}.msixbundle.sha256"), None, Some(65)),
+                a("NanaZipPreview_9.9.9.9.msixbundle", sha(), Some(9)),
+            ],
+            notes: None,
+        },
+        Release {
+            version: "7.0.1882.0".into(),
+            tag: "7.0.1882.0".into(),
+            pre_release: false,
+            published_at: None,
+            assets: vec![a("NanaZip_7.0.1882.0.msixbundle", None, Some(12_000_000))],
+            notes: None,
+        },
+        Release {
+            version: "2026.4".into(),
+            tag: "2026.4".into(),
+            pre_release: false,
+            published_at: None,
+            assets: vec![
+                a("bundle.msixbundle", sha(), Some(4_271_517)),
+                a("TranslucentTB-portable-x64.zip", sha(), Some(1_814_061)),
+                a("TranslucentTB.appinstaller", sha(), Some(2_000)),
+            ],
+            notes: None,
+        },
+        Release {
+            version: "2025.1".into(),
+            tag: "2025.1".into(),
+            pre_release: false,
+            published_at: None,
+            assets: vec![a("bundle.msixbundle", sha(), Some(0))],
+            notes: None,
+        },
+        Release {
+            version: "2027.1".into(),
+            tag: "2027.1".into(),
+            pre_release: true,
+            published_at: None,
+            assets: vec![a("bundle.msixbundle", sha(), Some(4_000_000))],
+            notes: None,
+        },
+    ];
+
+    // (a) 分派后的第一家候选集 = 方言原函数,**逐字**(含顺序、含 Candidate 全字段)
+    let via_dispatch = pkgchan::gate_candidates(nanazip(), &list).expect("第一家必有方言闸");
+    assert_eq!(
+        via_dispatch,
+        bg_modules::nanazip::gate_releases(&list),
+        "分派不许改动第一家的候选集"
+    );
+    // (b) 候选集内容与改前表一致:只有四段 + 精确名 + 有摘要的入列
+    assert_eq!(
+        via_dispatch
+            .iter()
+            .map(|c| (c.version.clone(), c.asset.clone(), c.sha256.clone()))
+            .collect::<Vec<_>>(),
+        vec![(
+            VER.to_string(),
+            format!("NanaZip_{VER}.msixbundle"),
+            DIGEST.to_string()
+        )],
+        "第一家候选漂移(缺摘要、preview、两段号都不该进)"
+    );
+    // (c) 本家分支:年份两段 + 恒定名 + 尺寸>0 + 摘要齐 ⇒ 只有 2026.4
+    let ours = pkgchan::gate_candidates(ttb(), &list).expect("本家必有方言闸");
+    assert_eq!(
+        ours.iter()
+            .map(|c| (c.version.clone(), c.asset.clone()))
+            .collect::<Vec<_>>(),
+        vec![(TTB_TAG.to_string(), "bundle.msixbundle".to_string())],
+        "本家候选:2025.1 尺寸 0 出局、2027.1 预发布出局、第一家形制一条都不该进"
+    );
+    // (d) 拒语跟着方言走(不许本家拿到"缺 NanaZip_<tag>.msixbundle"这种指错地方的话)
+    let ours_note = pkgchan::rejection_note(ttb(), &list[1]);
+    assert!(
+        ours_note.contains("bundle.msixbundle") || ours_note.contains("两段"),
+        "{ours_note}"
+    );
+    assert!(
+        !ours_note.contains("NanaZip_"),
+        "本家拒语混进第一家字面量:{ours_note}"
+    );
+    let nn_note = pkgchan::rejection_note(nanazip(), &list[2]);
+    assert!(nn_note.contains("四段"), "第一家拒语零变化:{nn_note}");
+    assert!(pkgchan::gate_phrase(nanazip()).contains("NanaZip_<tag>.msixbundle"));
+    assert!(pkgchan::gate_phrase(ttb()).contains("两段"));
+
+    // (e) **没有方言的包渠道 id 一律拒**,不兜底拿第一家的闸量别人家
+    let orphan = Spec {
+        id: "eartrumpet",
+        name_cn: "EarTrumpet",
+        ..nanazip().clone()
+    };
+    assert_eq!(pkgchan::package_dialect(&orphan), None);
+    let e = pkgchan::gate_candidates(&orphan, &list).unwrap_err();
+    assert!(e.contains("方言闸"), "{e}");
+    assert_eq!(
+        pkgchan::package_dialect(ttb()),
+        Some(pkgchan::PkgDialect::Translucenttb)
+    );
+    assert_eq!(
+        pkgchan::package_dialect(nanazip()),
+        Some(pkgchan::PkgDialect::Nanazip)
+    );
+}
+
+/// ⑥ 装卸链的另外两条腿对本家成立:**卸**要能把四段在册值对上两段指名版本,
+/// **删缓存**要真发出删除调用(打通前这两条都挡在版本闸上)。
+#[test]
+fn second_family_uninstall_and_remove_cache_run_the_real_chain() {
+    // 卸:指名 `2026.4`,在册 `2026.4.0.0` ⇒ 同一版,放行(渠道档是**假** Developer)
+    let ops = FakeOps::new(Script {
+        snapshots: vec![Ok(Some(ttb_pkg(TTB_REG, "Developer"))), Ok(None)],
+        root: PathBuf::from(r"C:\testroot\versions\translucenttb\packages"),
+        ..Default::default()
+    });
+    let reply = pkgchan::uninstall(ttb(), &*ops, TTB_TAG);
+    assert!(
+        !reply.is_err(),
+        "两段指名对上四段在册必须放行:{:?}",
+        reply.0
+    );
+    assert_called(
+        &ops,
+        &format!("unregister:{TTB_NAME}_{TTB_REG}_x64__v826wp6bftszj"),
+    );
+    assert_eq!(reply.0["registration"], "removed");
+    assert_eq!(reply.0["cache_kept"], true);
+
+    // 卸相邻版本仍判不等 ⇒ 拒,一条注销都不发
+    let ops = FakeOps::new(Script {
+        snapshots: vec![Ok(Some(ttb_pkg("2026.5.0.0", "Developer")))],
+        ..Default::default()
+    });
+    let reply = pkgchan::uninstall(ttb(), &*ops, TTB_TAG);
+    assert!(reply.is_err());
+    assert_eq!(reply.0["stage"], "version");
+    assert_never(&ops, "unregister");
+
+    // 红线不因此松动:**商店签名的本家照旧拒卸**(机主那份就是 Store)
+    let ops = FakeOps::new(Script {
+        snapshots: vec![Ok(Some(ttb_pkg(TTB_REG, "Store")))],
+        ..Default::default()
+    });
+    let reply = pkgchan::uninstall(ttb(), &*ops, TTB_TAG);
+    assert!(reply.is_err());
+    assert_eq!(reply.0["stage"], "channel");
+    assert_never(&ops, "unregister");
+    assert!(
+        reply.0["error"].as_str().unwrap().contains("商店"),
+        "{:?}",
+        reply.0
+    );
+
+    // 删缓存:本家两段 tag 真发删除调用,回执点名本家缓存根
+    let ops = FakeOps::new(Script {
+        root: PathBuf::from(r"C:\machine\versions\translucenttb\packages"),
+        ..Default::default()
+    });
+    let reply = pkgchan::remove_cache(ttb(), &*ops, TTB_TAG);
+    assert!(!reply.is_err(), "{:?}", reply.0);
+    assert_called(&ops, &format!("remove_cached:{TTB_TAG}"));
+    assert_never(&ops, "unregister");
+    assert_eq!(
+        reply.0["cache_root"],
+        r"C:\machine\versions\translucenttb\packages"
+    );
+    assert!(reply.0["message"]
+        .as_str()
+        .unwrap()
+        .contains("未受任何影响"));
+}
+
 /// 启停这一档**仍然没有**:包渠道零托管进程,不是"忘了接"。
 /// `refuse` 的措辞必须仍点得出形态(界面上那颗钮因此不实例化)。
 #[test]

@@ -1030,8 +1030,8 @@ fn unwired_verdicts_are_recorded_not_marked_available() {
         .collect();
     assert_eq!(
         unwired,
-        ["packages.remove_cache", "msix.clean_orphan"],
-        "未接线名单多一颗是下架,少一颗是假入口"
+        ["msix.clean_orphan"],
+        "未接线名单多一颗是下架,少一颗是假入口(remove_cache 已于 2026-12-06 批 B 翻 Wired)"
     );
     for a in &s.actions {
         // 回执档仍是可回读档(接线状态 ≠ 判据档位,不许顺手降成 Unprovable)
@@ -1157,10 +1157,20 @@ fn spec_source_and_asset_pattern_are_the_measured_upstream() {
         other => panic!("本家是 GitHub Releases 形态,得 {other:?}"),
     }
     assert_eq!(s.repo_url, facts::REPO_URL);
-    let AssetRule::Msix { pattern } = &s.asset else {
-        panic!("资产形制必须是 Msix(取舍裁决见 spec.rs 第一节)");
+    let AssetRule::MsixConstAsset {
+        pattern,
+        tag_segments,
+    } = &s.asset
+    else {
+        panic!("资产形制必须是 Msix 第二形制(恒定名 + 年份 tag;取舍裁决见 spec.rs 第一节)");
     };
     assert_eq!(pattern, facts::MSIX_ASSET_NAME);
+    assert_eq!(
+        *tag_segments,
+        facts::TAG_SEGMENTS,
+        "形制声明位必须与本家 tag 判据同源(都是两段年份号)"
+    );
+    assert_eq!(*tag_segments, 2);
     assert!(
         !pattern.contains('*'),
         "恒定资产名用全等档,通配会把旁系件放进来"
@@ -1194,43 +1204,170 @@ fn spec_source_and_asset_pattern_are_the_measured_upstream() {
     );
 }
 
-/// **已知引擎缺口的可执行证据**(不是给缺口发奖状):这三条今天为真,是因为通用面仍按
-/// 第一家形制硬编(逐条见 spec.rs 第二节)。引擎改好那天,本测试必须改成正向断言,
-/// 并把 `facts::ACTION_WIRING` 的 `wired` 与 spec 的 `served` 一并改口。
+/// **通用面四条缺口的收口证据**(2026-12-06 批 B:由"钉缺口仍在"改口成正向断言,
+/// 这正是本测试原文写下的处置口径 —— 不许删了了事)。
+/// 每一条同时钉**反向档**:第一家与所有解包形态的旧判据不许被顺手放宽。
 #[test]
-fn engine_generalization_gaps_are_pinned_until_fixed() {
+fn engine_generalization_gaps_are_closed() {
     let s = ttb::spec();
     let tag = "2026.4";
-    // 缺口 1:引擎的精确名闸写死 `NanaZip_` ⇒ 本家资产名过不了缓存提交
+    let AssetRule::MsixConstAsset {
+        pattern,
+        tag_segments,
+    } = &s.asset
+    else {
+        panic!("本家形制声明必须是 MsixConstAsset");
+    };
+    // 缺口 1:精确名改由 spec pattern 派生(无 `*` = 恒定名),第一家字面量零变化
+    assert_eq!(
+        bg_artifact::msix::expected_asset_name_from(pattern, tag).as_deref(),
+        Some(facts::MSIX_ASSET_NAME),
+        "本家缓存提交的精确名闸现在吃自己的名字"
+    );
     assert_eq!(
         bg_artifact::msix::expected_asset_name(tag),
-        format!("NanaZip_{tag}.msixbundle")
+        format!("NanaZip_{tag}.msixbundle"),
+        "第一家那条仍是 NanaZip_ 精确名(不许顺手放宽)"
     );
-    assert_ne!(
-        bg_artifact::msix::expected_asset_name(tag),
-        facts::MSIX_ASSET_NAME,
-        "缺口 1 仍在:bg-artifact/src/msix.rs:626-631"
-    );
-    // 缺口 2:版本段形状写死四段 ⇒ 本家两段 tag 装不进也删不掉缓存
-    assert!(
-        bg_artifact::packagecache::check_version_shape(tag).is_err(),
-        "缺口 2 仍在:bg-artifact/src/packagecache.rs:461-477"
-    );
+    // 缺口 2:段数按 spec 派生;旧的四段函数仍是四段(第一家零变化)
+    assert!(bg_artifact::packagecache::check_version_shape_with(tag, *tag_segments).is_ok());
+    assert!(bg_artifact::packagecache::check_version_shape_with(tag, 4).is_err());
+    assert!(bg_artifact::packagecache::check_version_shape(tag).is_err());
     assert!(bg_artifact::packagecache::check_version_shape("2026.4.0.0").is_ok());
-    // 缺口 4:恒定裸名资产与 AssetRule::pick 的"版本必须在名里"冲突 ⇒ 版本表全表谎报
+    for bad in ["2026", "2026.4.5", "../x", "2026.4-rc", ""] {
+        assert!(
+            bg_artifact::packagecache::check_version_shape_with(bad, 2).is_err(),
+            "坏形状 {bad:?} 仍须拒(派生段数不等于放宽白名单)"
+        );
+    }
+    // 缺口 4:恒定名形制下 pick 挑得中(展示层不再整表谎报)
     let assets = vec![asset(facts::MSIX_ASSET_NAME, Some(SHA_A), Some(4_271_517))];
+    assert!(s.asset.pick(&assets, tag).is_some(), "本家行该标成可装");
+    // 但别的形制(便携 zip / appinstaller / .appx)一条都不许命中:精确名全等就是新防线
+    for foreign in [
+        "TranslucentTB-portable-x64.zip",
+        "TranslucentTB.appinstaller",
+        "winui-x64.appx",
+        "bundle.msix",
+    ] {
+        assert!(
+            s.asset
+                .pick(&[asset(foreign, Some(SHA_A), Some(1))], tag)
+                .is_none(),
+            "旁系形制 {foreign:?} 不得命中"
+        );
+    }
+    // 而带版本位的形制仍要求版本在名里(反向档)
+    let nn = vec![asset(&format!("NanaZip_{tag}.msixbundle"), None, None)];
     assert!(
-        s.asset.pick(&assets, tag).is_none(),
-        "缺口 4 仍在:bg-app/src/host_view.rs:31-44 会给每行标「无匹配资产」"
+        AssetRule::Msix {
+            pattern: "NanaZip_*.msixbundle".into()
+        }
+        .pick(&nn, "3.1.1422.0")
+        .is_none(),
+        "第一家形制:名不含目标版本就不选"
     );
-    // 而本家方言闸认它 ⇒ 谎报只发生在展示层(装载链按方言候选取资产,bootstrap.rs:2028)
-    assert!(ttb::candidate(&release(tag, false, assets)).is_ok());
-    // 缺口 3(回查全等比不中)的可执行面:引擎侧无归一,本家单源负责
-    assert_ne!(
-        "2026.4.0.0", tag,
-        "缺口 3 仍在:bg-win32/src/apppackage.rs:550、:1113 全等比对"
+    assert!(
+        ttb::candidate(&release(tag, false, assets)).is_ok(),
+        "方言闸与引擎形制同判(同一条 release 两边都得收)"
     );
+    // 缺口 3:回查期望值补齐成包注册形制;比较本身仍严格全等,归一只做补零
+    assert_eq!(
+        bg_artifact::msix::package_version(tag, *tag_segments),
+        format!("{tag}{}", facts::REGISTRY_VERSION_SUFFIX),
+        "补齐结果必须与本家单源 registry_version 同值"
+    );
+    assert!(bg_artifact::msix::same_package_version("2026.4.0.0", tag));
+    assert!(
+        !bg_artifact::msix::same_package_version("2026.5", tag),
+        "相邻版本仍判不等"
+    );
+    assert!(!bg_artifact::msix::same_package_version(
+        "2026.4.1.0",
+        "2026.4"
+    ));
     assert!(ttb::registered_equals_release("2026.4.0.0", tag));
+}
+
+/// 形制声明位与方言闸必须互证:`tag_segments`、`registry_version`、`is_year_tag` 三处
+/// 说的是同一件上游事实(档案 #2:同一事实两处表达必然漂移,这里把它钉成一条等式)。
+#[test]
+fn shape_bits_agree_with_the_dialect_gate() {
+    let s = ttb::spec();
+    let AssetRule::MsixConstAsset {
+        pattern,
+        tag_segments,
+    } = &s.asset
+    else {
+        panic!("本家形制声明必须是 MsixConstAsset");
+    };
+    assert_eq!(bg_artifact::msix::PACKAGE_VERSION_SEGMENTS, 4);
+    assert_eq!(pattern, facts::MSIX_ASSET_NAME);
+    for tag in ["2022.1", "2026.4", "2026.12"] {
+        assert!(facts::is_year_tag(tag), "{tag} 该过本家 tag 判据");
+        assert_eq!(
+            bg_artifact::msix::package_version(tag, *tag_segments),
+            ttb::registry_version(tag).expect("本家单源给得出包版本"),
+            "引擎补齐与方言 registry_version 必须同值:{tag}"
+        );
+    }
+    // 段数闸**过不了**的串:方言 tag 判据也拒,且引擎不洗成一个看着像的包版本
+    for bad in ["2026", "2026.4.0.0", "v2026.4", ""] {
+        assert!(!facts::is_year_tag(bad), "{bad:?} 不该被当成年份 tag");
+        assert_eq!(
+            bg_artifact::msix::package_version(bad, *tag_segments),
+            bad,
+            "不合段数的串不许被洗成包版本:{bad:?}"
+        );
+    }
+    // 段数闸**过了**但年份形状不对的(`26.4` = 两段数字,年只有两位):
+    // 形状闸管的是"能不能拼进目录名",入列资格归方言闸 —— 两层各管各的,都要拒得下
+    assert_eq!(
+        bg_artifact::msix::package_version("26.4", *tag_segments),
+        "26.4.0.0",
+        "两段纯数字就补零(形状闸的口径,不含年份语义)"
+    );
+    assert!(!facts::is_year_tag("26.4"), "但本家方言不认两位年份的 tag");
+    assert!(
+        ttb::candidate(&release(
+            "26.4",
+            false,
+            vec![asset(facts::MSIX_ASSET_NAME, Some(SHA_A), Some(1))]
+        ))
+        .is_err(),
+        "方言闸必须把 `26.4` 挡在候选外"
+    );
+}
+
+/// 本家展示层口径(`registered_equals_release`,截两段)与装链口径
+/// (`msix::same_package_version`,补零整四段)对**上游真实形制**必须同答;
+/// 唯一分叉是"前两段相同、后两段非零"这种包,取严的一边是装链。
+#[test]
+fn registry_normalization_agrees_with_the_engine_gate() {
+    for (reg, tag, want) in [
+        ("2026.4.0.0", "2026.4", true),
+        ("2026.12.0.0", "2026.12", true),
+        ("2025.1.0.0", "2025.1", true),
+        ("2026.5.0.0", "2026.4", false),
+        ("2026.4.0.0", "2026.5", false),
+    ] {
+        assert_eq!(
+            bg_artifact::msix::same_package_version(reg, tag),
+            want,
+            "引擎口径:{reg} vs {tag}"
+        );
+        assert_eq!(
+            ttb::registered_equals_release(reg, tag),
+            want,
+            "方言口径:{reg} vs {tag}"
+        );
+    }
+    // 故意分叉档:后两段非零 —— 引擎判不等(装链取严),方言判等(列表对账截两段)
+    assert!(!bg_artifact::msix::same_package_version(
+        "2026.4.1.0",
+        "2026.4"
+    ));
+    assert!(ttb::registered_equals_release("2026.4.1.0", "2026.4"));
 }
 
 #[test]

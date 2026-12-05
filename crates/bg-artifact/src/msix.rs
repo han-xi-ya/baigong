@@ -67,17 +67,50 @@ pub struct BundleIdentity {
     pub app_ids: Vec<String>,
 }
 
-/// 版本 tag 形状白名单 `^\d+\.\d+\.\d+\.\d+$`(hanxi remote.go:33 `stableVersionRe`,
-/// remote.go:169 用它把 Draft/Prerelease 之外的畸形 tag 挡在列表外)。
-fn is_stable_version(v: &str) -> bool {
+/// Windows 包版本的**固定段数**:`Identity@Version`、AppxBundleManifest 的 `Version`、
+/// `Get-AppxPackage` 回查回来的那一列,全都是四段 `a.b.c.d`(hanxi `service.go` InstallMsix
+/// 给部署栈传 `version + ".0.0"`、`models.go:33-34` 把包版本归到发布号两段,
+/// 两头都是在**这一条形制**上做加减法,不是在换判据)。
+pub const PACKAGE_VERSION_SEGMENTS: usize = 4;
+
+/// 版本段形状 `^\d+(\.\d+){segments-1}$`:每段非空且全十进制数字,段数**恰好**等于声明值。
+///
+/// **单源一份**:第一家(nanazip)的四段白名单 = 本函数取
+/// [`PACKAGE_VERSION_SEGMENTS`],第二家(translucenttb)的两段年份号 = 取 spec 声明的
+/// `tag_segments`;缓存层的拒语、装配根的删缓存预检、本模块的 `cache_dir_name`
+/// 全都调它,不再各留一份同款循环(旧注释说"msix 那份是私有函数所以另抄一遍",
+/// 私有位今天公开了,重复就该收掉——档案 #2)。
+/// `segments == 0` 一律假:段数不可能是零,填了这个位就是写坏了 spec。
+pub fn is_numeric_version_shape(version: &str, segments: usize) -> bool {
+    if segments == 0 {
+        return false;
+    }
     let mut segs = 0usize;
-    for seg in v.split('.') {
+    for seg in version.split('.') {
         if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) {
             return false;
         }
         segs += 1;
     }
-    segs == 4
+    segs == segments
+}
+
+/// 段数的中文数量词(只给话术用:写死"四段"的拒语落在第二家身上就是说谎)。
+/// 1~4 有现成词形;其它值退回顾数字——那不是本仓任何一家的形制,照实说出来即可。
+pub fn segments_word(segments: usize) -> String {
+    match segments {
+        1 => "一段".to_string(),
+        2 => "两段".to_string(),
+        3 => "三段".to_string(),
+        4 => "四段".to_string(),
+        n => format!("{n} 段"),
+    }
+}
+
+/// 版本 tag 形状白名单 `^\d+\.\d+\.\d+\.\d+$`(hanxi remote.go:33 `stableVersionRe`,
+/// remote.go:169 用它把 Draft/Prerelease 之外的畸形 tag 挡在列表外)。
+fn is_stable_version(v: &str) -> bool {
+    is_numeric_version_shape(v, PACKAGE_VERSION_SEGMENTS)
 }
 
 /// msixbundle 离线核验。闸门顺序严格照 hanxi bundle.go `inspectBundle`:
@@ -631,6 +664,100 @@ pub fn expected_asset_name(version: &str) -> String {
     format!("NanaZip_{version}.msixbundle")
 }
 
+/// **按 spec 声明的资产 pattern 派生精确名**(通用面;第一家那条字面量不再是引擎的写法)。
+///
+/// 三条取法,全是"派生"而不是"再写一家字面量":
+/// - pattern **不含 `*`** = 恒定资产名(translucenttb:`bundle.msixbundle`,hanxi
+///   `version/msix.go:36-40` 精确匹配 + `:39-40` 落盘终名不吃上游动态 name)⇒ 原样返回,
+///   名字里没有版本位可填;
+/// - pattern **恰有一个 `*`** = 星号是版本位(nanazip:`NanaZip_*.msixbundle`)⇒ 把版本号
+///   填进去,结果与 [`expected_asset_name`] **逐字相同**(第一家零变化,判据在
+///   `bg-app/tests/msix_orchestration.rs::asset_name_follows_each_families_shape`);
+/// - **两个以上 `*`** → `None`:派生不出唯一名就叫不准精确名,调用方(缓存提交)当场拒,
+///   不许拿猜出来的文件名去过名闸。
+pub fn expected_asset_name_from(pattern: &str, version: &str) -> Option<String> {
+    match pattern.matches('*').count() {
+        0 => Some(pattern.to_string()),
+        1 => Some(pattern.replacen('*', version, 1)),
+        _ => None,
+    }
+}
+
+/// 上游 tag → **包注册/清单里的四段版本形制**(`2026.4` → `2026.4.0.0`)。
+///
+/// 这是"回查全等"那条闸的**取数**问题,不是比较规则问题:`apppackage` 的脚本侧 `-cne`
+/// 与 Rust 侧 `!=` 保持区分大小写的严格全等(防线不许松),要改的是喂进去的期望值 ——
+/// 归一只在本函数做一次,下游继续全等。
+///
+/// - `tag_segments >= 4`(第一家:tag 本身就是四段号)⇒ **原样返回**,零变化;
+/// - 只有声明了两段/三段年份号的家族才在右侧补 `.0`,且**必须先过自己的形状闸**:
+///   不合形的串(空、含字母、含路径分隔)原样交回,由形状闸去拒,这里不洗串;
+/// - 段数超过四的串补不了(Windows 侧不存在这种版本),同样原样交回。
+///
+/// 出处三条互证(2026-12-06 实测,见 `bg-modules/src/translucenttb/facts.rs`
+/// `REGISTRY_VERSION_SUFFIX` 注):hanxi `service.go` InstallMsix 传 `version + ".0.0"`;
+/// `bundle.msixbundle@2026.4` 中央目录条目名 `AppPackage_2026.4.0.0_x64.msix`;
+/// appinstaller `<MainBundle Version="2026.4.0.0">`。
+pub fn package_version(version: &str, tag_segments: usize) -> String {
+    if tag_segments >= PACKAGE_VERSION_SEGMENTS || !is_numeric_version_shape(version, tag_segments)
+    {
+        return version.to_string();
+    }
+    let mut out =
+        String::with_capacity(version.len() + 2 * (PACKAGE_VERSION_SEGMENTS - tag_segments));
+    out.push_str(version);
+    for _ in tag_segments..PACKAGE_VERSION_SEGMENTS {
+        out.push_str(".0");
+    }
+    out
+}
+
+/// **形制归一后的版本等价判定**:两段发布号与四段包注册值判等(`2026.4` = `2026.4.0.0`),
+/// 但**不是**"看着像就算等"——逐段数值比较 + 右侧补零,`2026.4` 与 `2026.40`、`2026.5`
+/// 与 `2026.4.0.0` 一律判不等。
+///
+/// 用它的地方只有"账上两段 / 系统四段"这两侧的对账(装配根的在册短路、卸前的指名版本、
+/// 版本表的已装行),部署回查本身仍是严格全等(期望值已由 [`package_version`] 补齐形制)。
+///
+/// 规则:①两侧 trim 后全等 → 真;②两侧都是**规范十进制段**(每段非空、全数字、无多余前导零,
+/// 1~4 段)→ 各补零到四段逐段比数值;③任一侧不合这套形制 → **假**(不再退化成字典序前缀)。
+pub fn same_package_version(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    if a == b {
+        return true;
+    }
+    match (canonical_parts(a), canonical_parts(b)) {
+        (Some(x), Some(y)) => {
+            // 缺的段按 0 算 = "右侧补零到四段";多出来的段已经在 canonical_parts 里挡掉
+            (0..PACKAGE_VERSION_SEGMENTS)
+                .all(|i| x.get(i).copied().unwrap_or(0) == y.get(i).copied().unwrap_or(0))
+        }
+        _ => false,
+    }
+}
+
+/// 规范十进制段表:1~4 段、每段非空全数字、且没有多余前导零(`0` 本身合法,`04` 不合法)。
+/// 前导零这一条不是洁癖:`1.02` 洗成 `2` 就等于允许上游写出一个系统里不存在的版本号。
+fn canonical_parts(v: &str) -> Option<Vec<u64>> {
+    if v.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(PACKAGE_VERSION_SEGMENTS);
+    for seg in v.split('.') {
+        if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        if seg.len() > 1 && seg.starts_with('0') {
+            return None;
+        }
+        out.push(seg.parse().ok()?);
+        if out.len() > PACKAGE_VERSION_SEGMENTS {
+            return None;
+        }
+    }
+    Some(out)
+}
+
 /// 缓存目录版本段名:`versions/nanazip/packages/<ver>/` 的 `<ver>` 段
 /// (hanxi manager.go:31 cacheRoot = versions/nanazip/packages;
 /// manager.go:142,151 目录名即版本原文,meta.json 同目录配对)。
@@ -1156,5 +1283,75 @@ mod tests {
                 "目录段名不安全: {evil:?} → {n:?}"
             );
         }
+    }
+
+    /// 形制派生三件套:精确名 / 包版本补齐 / 归一等价(纯函数取值表)。
+    /// 跨家族那一条(第一家仍走精确名、第二家走自己的形制)钉在
+    /// `bg-app/tests/msix_orchestration.rs::asset_name_follows_each_families_shape`。
+    #[test]
+    fn shape_derivation_tables() {
+        // ① 精确名:一个星号 = 版本位;无星号 = 恒定名;两个星 = 派生不出来
+        assert_eq!(
+            expected_asset_name_from("NanaZip_*.msixbundle", "3.1.1422.0").as_deref(),
+            Some(expected_asset_name("3.1.1422.0").as_str()),
+            "第一家按 spec pattern 派生必须与旧字面量逐字同值"
+        );
+        assert_eq!(
+            expected_asset_name_from("bundle.msixbundle", "2026.4").as_deref(),
+            Some("bundle.msixbundle"),
+            "恒定资产名不吃版本号"
+        );
+        assert_eq!(
+            expected_asset_name_from("a_*_b*.msixbundle", "1.2"),
+            None,
+            "两个版本位 = 派生不出唯一精确名,必须回 None 让调用方拒"
+        );
+        // ② 包版本形制:第一家原样返回,第二家右侧补零到四段
+        assert_eq!(package_version("3.1.1422.0", 4), "3.1.1422.0");
+        assert_eq!(package_version("2026.4", 2), "2026.4.0.0");
+        assert_eq!(package_version("2026.4.1", 3), "2026.4.1.0");
+        // 已经是四段 / 不合形的串一律不洗(形状闸去拒,这里不造第二个数)
+        assert_eq!(package_version("2026.4.0.0", 2), "2026.4.0.0");
+        assert_eq!(package_version("../x", 2), "../x");
+        assert_eq!(package_version("2026.4-rc", 2), "2026.4-rc");
+        // ③ 归一等价:只允许"补零",不允许前缀匹配、包含匹配或字典序近似
+        let table: &[(&str, &str, bool)] = &[
+            ("2026.4", "2026.4.0.0", true),
+            ("2026.4.0.0", "2026.4", true),
+            ("2026.4", "2026.4", true),
+            ("3.1.1422.0", "3.1.1422.0", true),
+            ("7.0.1882.0", "6.5.1800.0", false),
+            ("2026.5", "2026.4.0.0", false),
+            ("2026.4", "2026.40.0.0", false),
+            ("2026.4", "2026.4.1.0", false),
+            ("2026", "2026.4.0.0", false),
+            ("3.1.1422.1", "3.1.1422.0", false),
+            ("v2026.4", "2026.4.0.0", false),
+            ("2026.04", "2026.4.0.0", false),
+            ("", "2026.4.0.0", false),
+            ("2026.4.0.0.0", "2026.4", false),
+            ("2026.4 ", "2026.4.0.0", true),
+        ];
+        for (a, b, want) in table {
+            assert_eq!(
+                same_package_version(a, b),
+                *want,
+                "same_package_version({a:?}, {b:?}) 应为 {want}"
+            );
+            assert_eq!(
+                same_package_version(b, a),
+                *want,
+                "等价判定必须对称:({a:?}, {b:?})"
+            );
+        }
+        // 形状闸单源:四段是旧口径,两段/三段按声明,0 段一律假
+        assert!(is_numeric_version_shape("3.1.1422.0", 4));
+        assert!(!is_numeric_version_shape("2026.4", 4));
+        assert!(is_numeric_version_shape("2026.4", 2));
+        assert!(!is_numeric_version_shape("2026.4.0.0", 2));
+        assert!(!is_numeric_version_shape("2026.4", 0));
+        assert!(!is_numeric_version_shape("", 2));
+        assert!(!is_numeric_version_shape("2026.", 2));
+        assert!(!is_numeric_version_shape("2026.4.", 3));
     }
 }

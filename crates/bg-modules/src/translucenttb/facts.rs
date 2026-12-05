@@ -88,9 +88,19 @@ pub const PORTABLE_ARM64_SUFFIX: &str = "-portable-arm64.zip";
 /// `<MainBundle Version="2026.4.0.0">` 同值;本机商店版回查 `2026.4.0.0` 亦同值 —— 三渠道一致。
 pub const REGISTRY_VERSION_SUFFIX: &str = ".0.0";
 
+/// 上游 tag 的十进制**段数** = 2(`YYYY.N`)。**本家形制声明位**,由
+/// `Spec.asset = AssetRule::MsixConstAsset { tag_segments }` 引用,通用面据此派生
+/// 缓存目录段名的形状闸、装前/删前的版本预检,以及回查用的包注册版本
+/// (`msix::package_version("2026.4", 2) == "2026.4.0.0"` 与本常数 +
+/// [`REGISTRY_VERSION_SUFFIX`] 同值 —— 两者必须互证,判据在
+/// `crates/bg-modules/tests/translucenttb_spec.rs::shape_bits_agree_with_the_dialect_gate`)。
+/// 对照第一家:`bg-modules/src/nanazip/spec.rs:114 TAG_SEGMENTS = 4`。
+pub const TAG_SEGMENTS: usize = 2;
+
 /// tag 形状:年份.序号(`2022.1`/`2026.4`),hanxi `version/remote.go:49-50` `yearTag`。
 /// **不是四段** —— NanaZip 的 `^\d+\.\d+\.\d+\.\d+$` 在这里会把整条版本线全挡掉
-/// (引擎侧影响见 `spec.rs` 头注「通用面缺口」)。
+/// (打通前的后果与逐条取证见 `spec.rs` 头注第二节「通用面四条缺口」;
+/// 2026-12-06 本批已按 spec 形制派生,本家常量与声明位的一致性由测试钉)。
 pub fn is_year_tag(tag: &str) -> bool {
     let t = tag.trim();
     let mut it = t.split('.');
@@ -794,15 +804,21 @@ pub struct ActionWiring {
 pub const ACTION_WIRING: &[ActionWiring] = &[
     ActionWiring {
         id: "packages.remove_cache",
-        wired: false,
-        blocker: "bg-artifact/src/packagecache.rs:461-477 `check_version_shape` 写死四段纯数字,本家 \
-                  tag 是 `YYYY.N` 两段;消费点 pkgchan.rs:1271-1284(删缓存预检)与 \
-                  packagecache.rs:1067/1077/1126/1226/1445(版本段/列举/提交) ⇒ 今天必拒,且 \
-                  `list_cached` 会把缓存目录静默跳过(缓存轴永哑)",
+        // **2026-12-06 本批翻 true**:缺口 2(版本段形状按 spec 派生)已打通,
+        // 本家两段年份 tag 过得了引擎与本装配根两道形状闸,删缓存是真动作而非拒语。
+        // 真机段(拿真包缓存后删目录)按红线未跑,离线判据:
+        // `bg-app/tests/msix_orchestration.rs::second_family_*` +
+        // `bg-artifact` 的 `second_family_shape_commits_while_old_gates_stay_closed`。
+        wired: true,
+        blocker: "已打通:bg-artifact/src/packagecache.rs `check_version_shape_with(version, \
+                  shape.tag_segments)`(段数来源 `spec.asset.msix_shape()` = 本家 \
+                  `AssetRule::MsixConstAsset { tag_segments: 2 }`);消费点 pkgchan.rs \
+                  `check_shape`/`cache_for` 与 packagecache.rs version_dir/staging_dir/commit/\
+                  list_cached/remove_cached 全部按本根形制",
         flip_lines: &[
-            "bg-artifact: 版本段形状闸按 spec 派生(本家两段年份号)",
-            "bg-app/src/pkgchan.rs:1271-1284:装配根预检随同款改(或删掉,交给引擎一处收口)",
-            "translucenttb/spec.rs: actions 里 id=\"packages.remove_cache\" 的 served: Unwired -> Wired",
+            "bg-artifact: 版本段形状闸按 spec 派生(已完成:check_version_shape_with + PackageCache::with_shape)",
+            "bg-app/src/pkgchan.rs: 装配根预检随同款改(已完成:check_shape(spec,..) 取代写死四段)",
+            "translucenttb/spec.rs: actions 里 id=\"packages.remove_cache\" 的 served: Unwired -> Wired(本批已翻)",
         ],
     },
     ActionWiring {

@@ -1,6 +1,7 @@
 //! translucenttb 的 Spec —— **包渠道形态(MSIX)的第二家实证**:D36/D52。
 //! 本家一半的价值不在"又多一家",而在**检验通用面是不是真的通用**——
-//! 结论:**验了四条,四处不通用**(逐条见下节,每条带 `文件:行` 与屏上后果),
+//! 结论:**验了四条,四处不通用**(逐条带 `文件:行` 与屏上后果)——这四条 + 一条没分派的
+//! 方言闸在**同一天稍后的批 B 里打通**,改法、仍成立的防线与钉住它的判据逐条记在第二节表格;
 //! 取值一律 2026-12-06 现场取证,不引任何人的中途快照(踩坑档案 #41)。
 //!
 //! ## 一、形态取舍(D36 欠机主的那道选择题,本轮实测取证)
@@ -33,46 +34,49 @@
 //! 托盘窗类名、tag 形状、资产后缀),**只登记不实施**(MODULES.md 批 A 行「先选一种形态,
 //! 第二形态另批」的原文处置)。不许两边各写一半:本文件的 `layout`/`process` 全空即此裁决。
 //!
-//! ## 二、通用面四条缺口(本家实测,主会话必办;今天不办则本家装卸链全哑)
+//! ## 二、通用面五条前置批(缺口 → **2026-12-06 本批打通记录**)
 //!
-//! 包渠道的"通用面"今天有四处仍按**第一家的形制**硬编,translucenttb 一条都过不去:
+//! 原状:包渠道的"通用面"有四处按**第一家的形制**硬编 + 一条方言闸没分派,本家一条都过不去
+//! (`docs/refactor/MODULES.md` §6.7 第 1 行同一件事)。本批逐条打通,每行给出
+//! **原硬编位置 / 本家形制 / 当时为什么装不上 / 改法 / 仍成立的防线与钉住它的判据**;
+//! 行号是 2026-12-06 开工实测值(改后代码在 `git log` 里逐条可对账)。
 //!
-//! 1. **精确资产名硬编成 `NanaZip_`**:`bg-artifact/src/msix.rs:626-631`
-//!    `expected_asset_name(v) = format!("NanaZip_{v}.msixbundle")`,消费点
-//!    `packagecache.rs:1128`(`commit` 的精确名闸)。本家上游资产名恒为
-//!    `bundle.msixbundle`、**不含版本号**(hanxi `version/msix.go:36-40` 与实测一致)
-//!    ⇒ 缓存提交必拒("资产名不符精确名闸")。**修法**:精确名从 `spec.asset` 的
-//!    pattern/新增位派生,别在引擎里再写第二家字面量。
-//! 2. **版本段形状硬编四段**:`packagecache.rs:461-477` `check_version_shape` 要
-//!    `^\d+\.\d+\.\d+\.\d+$`,消费点 `version_dir/staging_dir/commit/list_cached/remove_cached`
-//!    (`:1067,:1077,:1126,:1226,:1445`) 加装配根 `pkgchan.rs:762-773`(装前)与
-//!    `pkgchan.rs:1271-1284`(删缓存)。本家 tag 是 **`YYYY.N` 两段**(hanxi
-//!    `version/remote.go:49-50`)⇒ 装前落在"版本不合形"档、删缓存同拒、
-//!    `list_cached` 还会把 `2026.4` 目录**静默跳过**(缓存轴永哑)。
-//!    **修法**:形状闸按 spec 派生(`Msix` 增版本段数/tag 形状位),或统一用四段包版本做缓存段名
-//!    —— 后者会让缓存目录名与上游 tag 不同域,版本表直显 tag 的判据要一起改,不建议。
-//! 3. **回查版本与发布号不同域**:`bg-win32/src/apppackage.rs:550`(脚本 `-cne`)与
-//!    `:1113`(Rust `!=`)都是**区分大小写字符串全等**,装配根把 tag 当 `expected_version`
-//!    传进去(`bootstrap.rs:2013-2035` 一带),本家回查到的却是 `2026.4.0.0`
-//!    (`<tag>.0.0`,实测见 [`facts::REGISTRY_VERSION_SUFFIX`])⇒ `version_equal_gate` 永假,
-//!    每次真装都会被判"回查版本不符"。同一处漏网:`bootstrap.rs:1560-1578` 的版本表用
-//!    `installed_raw.iter().any(|v| v == &r.version)` 比"已装"行,包注册值(四段)与行版本
-//!    (两段)不相等 ⇒ **已装了也不打勾**。**修法**:装配根取本家单源
-//!    [`translucenttb::registry_version`](crate::translucenttb::registry_version) /
-//!    [`registered_equals_release`](crate::translucenttb::registered_equals_release),
-//!    或给包渠道加"版本归一"位。
-//! 4. **恒裸名资产与 `AssetRule::pick` 冲突**:`bg-artifact/src/spec.rs:159-163` 要求
-//!    版本串出现在资产名里,`bundle.msixbundle` 不含 ⇒ `bg-app/src/host_view.rs:31` 的
-//!    `release_row` 给**每一行**标 `note="无匹配资产"`(`:40-44` 的分支),机主看到的是
-//!    "全表不可装"。装载链本身不吃它(`bootstrap.rs:2028` 按方言候选的精确名取资产),
-//!    所以这是一处**纯展示层的谎报**。**修法**:与 piik 同案
-//!    (`crates/bg-modules/src/piik/spec.rs:36-40` 已登记同款冲突)一起收:
-//!    恒定资产名形态给 `pick` 一个"名不含版本"的旗,或包渠道行改走方言闸给出的可装集。
+//! | # | 原硬编(文件:行) | 本家形制 | 当时屏上后果 | 本批改法 | 仍成立的防线 → 判据 |
+//! |---|---|---|---|---|---|
+//! | 1 精确资产名 | `bg-artifact/src/msix.rs:626-631` `expected_asset_name(v)="NanaZip_{v}.msixbundle"`,消费点 `packagecache.rs:1128`(commit 名闸) | 恒定名 `bundle.msixbundle`,名不含版本(hanxi `version/msix.go:36-40`) | 缓存提交必拒「资产名不符精确名闸」 | 精确名改由 `msix::expected_asset_name_from(pattern, v)` 从 spec pattern 派生(`*` = 版本位;无 `*` = 恒定名;两 `*` → None 即拒);`PackageCache::with_shape` 带形制建根 | **逐字精确名闸原样存在**,别家文件名/`.xml`/`_Binaries.zip` 一律断 → `bg-artifact` `second_family_shape_commits_while_old_gates_stay_closed` ③④、`bg-app/tests/msix_orchestration.rs::asset_name_follows_each_families_shape` |
+//! | 2 版本段数 | `packagecache.rs:461-477` `check_version_shape` 写死四段;消费点 `:1067/:1077/:1126/:1226/:1445` + `pkgchan.rs:762-773/:1271-1284` | 上游 tag `YYYY.N` 两段(hanxi `version/remote.go:49-50`),账上存 tag 原值 | 装前"版本不合形"、删缓存同拒、`list_cached` 静默跳过(缓存轴永哑) | 新增 `check_version_shape_with(v, segments)`,段数取 `AssetRule::MsixConstAsset { tag_segments = facts::TAG_SEGMENTS }`;装配根 `pkgchan::check_shape(spec,..)` 同款派生 | 形状闸**照旧是白名单**(每段非空全数字 + 段数**恰好**等于声明值):`..`/盘符/斜杠/五段/三段一律拒,第一家仍四段 → `version_shape_segments_follow_the_spec`(表驱动)+ msix.rs `shape_derivation_tables` |
+//! | 3 回查版本口径 | `bg-win32/src/apppackage.rs:550`(脚本 `-cne`)与 `:1113`(Rust `!=`)**字符串严格全等**;装配根把 tag 直接当 `expected_version`(`bootstrap.rs` 装链)+ 版本表用 `installed_raw.iter().any(|v| v == &r.version)`(`bootstrap.rs:1560-1578`) | 包注册/清单值 = `<tag>.0.0` 四段(`facts::REGISTRY_VERSION_SUFFIX`,三渠道互证) | 每次真装都被判"回查版本不符"(`version_equal_gate` 永假);已装了版本表也不打勾 | **不改比较,改取数**:`msix::package_version(tag, segments)` 在引擎 `plan_install` 一处把期望值补齐成包形制;对账处(在册短路 / 卸前指名 / 版本表已装行)走 `msix::same_package_version`(逐段数值 + 右侧补零) | 部署回查**仍是区分大小写全等**(`bg-win32/tests/apppackage.rs:96` 钉着那行 `-cne`);归一只补零不做前缀匹配:`2026.5` vs `2026.4.0.0` 判不等 → `readback_version_normalization_is_padding_not_prefix`(表驱动)+ msix.rs 同一张表 |
+//! | 4 挑包要求版本在名里 | `bg-artifact/src/spec.rs:159-163` `AssetRule::pick` 要 `pattern 命中 ∧ 版本串在名里`;消费点 `bg-app/src/host_view.rs:31-44` | 恒定裸名 ⇒ 名里没有版本位可核对 | 版本表**每一行**标「无匹配资产」(纯展示层谎报;装载链不吃它) | 新开 `AssetRule::MsixConstAsset` 变体声明这一形制,`pick` 仅在该变体下把防线换成"名与 pattern 全等"(无星号 = 全等档);`Msix`/`PortableZip` 等一律不改 | 精确名全等就是新防线:同 release 的便携 zip / `.appinstaller` / `winui-*.appx` / `*.appxsym` 一条都挑不中;第一家仍要求版本在名里 → `bg-artifact/src/spec.rs` `const_asset_name_form_picks_without_version_in_name`、`second_family_asset_row_is_installable`。**piik 同案**:机制已就位,但它的 `PortableZip` 声明与 `tests/piik_spec.rs::bare_asset_name_defeats_pick_but_not_the_glob` 归 piik 那批自己翻(本批边界禁改 piik) |
+//! | 5 方言闸没分派 | `bootstrap.rs:2002、:2212-2223` 对所有包渠道一律调 `nanazip::gate_releases/stable_candidate`(四段 tag + `NanaZip_*`),本家 `gate_releases` 有实现**零消费点** | 本家五重闸 = 年份 tag ∧ 恒定精确名 ∧ 声明尺寸>0 ∧ 摘要合规 ∧ 非预发布 | 本家候选被**全挡光**,拒语还会说"缺 NanaZip_<tag>.msixbundle"(指错地方) | **裁决 = 按方言分派**(理由见下节「方言闸裁决」):`pkgchan::package_dialect` 是唯一 id→方言 名单处,`gate_candidates`/`rejection_note`/`gate_phrase` 三处同出一条分派;没登记的包渠道 id 一律拒,**不兜底走第一家的闸** | 第一家的闸一字未动(候选集逐字相同 → `dialect_dispatch_keeps_nanazip_candidates_byte_identical`);本家那份不再是零消费点死码;闸序档位仍是方言单源(`translucenttb::candidate` 未改判据) |
 //!
-//! ⇒ **本文件的 `actions` 全部按上述现状标 `Unwired`**,不写"已接"。
+//! ⇒ 打通后本家装卸链**能跑**(离线判据齐);仍缺的两截见本节末「接上之后还缺什么」。
 //! 反过来,已经真的通用的那两处也如实记账,不夸大:缓存根按 `spec.id` 派生
-//! (`PackageCache::new(&root, spec.id)`,`pkgchan.rs:184,:406`)与包身份/注入闸
+//! (`PackageCache::with_shape(&root, spec.id, shape)`,`pkgchan::cache_for`)与包身份/注入闸
 //! (`pkgchan.rs:579-605` 经 `nanazip::activation`,只吃 `PackageIdentity` 不吃 id 名单)。
+//!
+//! ### 方言闸裁决(2026-12-06,不许默默并存的那一条)
+//!
+//! 选**分派**而不是删掉本家那份,三条理由:
+//! ①本家闸比第一家**多一重**(声明尺寸 >0,hanxi `version/msix.go:92`)且 tag/资产名不同域,
+//! 删掉就等于把本家候选交给一把量不出这些的尺 —— 那不是"少一份代码",是少一重判据;
+//! ②入列闸读的是**本家上游常量**(`facts::MSIX_ASSET_NAME`/`is_year_tag`/摘要档),
+//! `Spec` 里没有等价表达,通用面拿形制猜方言 = 第三家进来时症状是"候选全空但没人知道为什么";
+//! ③分派点只有一处(`pkgchan::package_dialect`),且**缺行即拒**不兜底 —— 并存的两份闸
+//! 各管各家、由同一条分派对账,不构成档案 #2 说的"同一事实两处表达";
+//! 真两处表达的是"拒语在装配根重抄一遍档位",所以 `bootstrap::rejection_note` 整段搬进
+//! `pkgchan::rejection_note` 并删掉原函数,装配根只留一次调用。
+//!
+//! ### 接上之后本家装卸链还缺什么(2026-12-06 收工实测)
+//!
+//! 1. **真机段未证实**(红线):本机在册的是商店版 `28017CharlesMilette.TranslucentTB 2026.4.0.0`
+//!    (`facts::LOCAL_INSTALLED_*`),渠道闸对 Store 一律拒卸拒覆写 ⇒ 装→回查全等→卸、
+//!    孤儿隔离**都没有真靶**,须换新靶(EarTrumpet 那种直装件)且机主在场;
+//! 2. **第六出口没接线**:`msix.clean_orphan` 的执行面(全用户在册探测、整目录指纹清点、
+//!    rename 隔离)在 bg-app/bg-win32 仍零消费点 ⇒ 该钮继续 `Unwired`(见接线点 7);
+//! 3. **框架包依赖检测没有调用点**:`facts::check_framework_deps`/`framework_copy` 是纯函数,
+//!    装前那一屏(`pkgchan::preflight_install`)今天不问它 ⇒ 失败归因话术上不了屏(接线点 8);
+//! 4. **三态类型仍住在第一家方言**(`pkgchan.rs:36` import `bg_modules::nanazip::PackageStatus`)
+//!    ⇒ 结构债,提升到 `bg_artifact::pkgstatus` 是独立一批(接线点 9)。
 //!
 //! ## 三、本机红线(2026-12-06 只读实测,不是动作靶)
 //!
@@ -89,29 +93,35 @@
 //!
 //! ## 需要 bg-app 配合的接线点清单(逐条带日期,不凭印象)
 //!
-//! **进度口径(2026-12-06 逐条查装配根消费点得出)**:通用面**按包渠道分叉**的那几条
-//! 已在地基里(1/2/3/5),**本家能不能用上**取决于上面第二节的四条缺口 —— 缺口未修的,
-//! 本条一律标【已接通用面 / 本家受阻】,并写清挡在哪一行。没修好之前不许改口成"已接"。
+//! **进度口径(2026-12-06 两次实测)**:上午逐条查装配根消费点得出"通用面按包渠道分叉的
+//! 那几条已在地基里(1/2/3/5),但本家受第二节四条缺口阻挡";本批把缺口 1~4 打通、
+//! 第 5 条(方言闸)改为按方言分派,于是 1/2/3/5/6 五条**改口成"本家可用"**,
+//! 改口的证据是判据不是形容词(逐条点名测试文件)。仍标未接的只有 7/8/9。
 //!
-//! 1. 【已接通用面 2026-12-06 批 A / **本家受阻·缺口 2+3**】`bootstrap::hosted_action_package`
-//!    的 `HostedCommand::Install` → `pkgchan::preflight_install` + `pkgchan::install_from_bundle`:
-//!    本家 tag 过不了 `check_version_shape`,且回查全等比不中。
-//! 2. 【已接通用面 2026-12-06 批 A / **本家受阻·缺口 1**】同链的缓存提交
-//!    `PackageCache::commit` 精确名闸:本家资产名 `bundle.msixbundle` 不等于
-//!    `msix::expected_asset_name(v)` ⇒ 必拒。
-//! 3. 【已接通用面 2026-12-06 批 A / 本家可直接用】`HostedCommand::Uninstall` →
-//!    `pkgchan::uninstall`:按 `spec.id` 派生缓存根 + 包注册查询取 PackageFullName,
-//!    渠道闸在前;唯一牵连是缺口 3(指名版本时对"已注册版本"的比对要归一)。
+//! 1. 【**本家可用 2026-12-06 批 B**】`bootstrap::hosted_action_package` 的
+//!    `HostedCommand::Install` → `pkgchan::preflight_install` + `pkgchan::install_from_bundle`:
+//!    形状闸按 `spec.asset` 段数派生(缺口 2 已修),回查期望值过 `msix::package_version`
+//!    补齐成包形制(缺口 3 已修)⇒ 装链跑得通;真机段未证实见上节第 1 条。
+//! 2. 【**本家可用 2026-12-06 批 B**】同链的缓存提交 `PackageCache::commit` 精确名闸:
+//!    名由 `msix::expected_asset_name_from(spec pattern, v)` 派生 ⇒ 本家恒定名
+//!    `bundle.msixbundle` 过闸,别家文件名照旧拒(防线没摘,只是换了来源)。
+//! 3. 【**本家可用 2026-12-06 批 B**】`HostedCommand::Uninstall` → `pkgchan::uninstall`:
+//!    按 `spec.id` 派生缓存根 + 包注册查询取 PackageFullName,渠道闸在前;
+//!    缺口 3 的牵连已收口 —— 卸前"要卸的那版 vs 在册那一版"走 `pkgchan::version_matches`
+//!    (`msix::same_package_version`,两段 vs 四段判等、`2026.5` vs `2026.4.0.0` 判不等)。
 //! 4. 【已接通用面 2026-12-06 / 本家可直接用】`pkgchan::activate` + `pkgchan::guard_identity`
 //!    → AUMID `28017CharlesMilette.TranslucentTB_v826wp6bftszj!TranslucentTB`,
 //!    形状与注入面单源在 `crate::nanazip::activation`(装配根对所有包渠道都调它,本家不再抄一份)。
-//! 5. 【已接通用面 2026-12-06 批 A / **本家受阻·缺口 2**】新动词 `packages.remove_cache`
-//!    → `pkgchan::remove_cache`:本家版本段不合形 ⇒ 今天必拒,故 [`SPEC`] 的该动作标
-//!    `Unwired`(标 Wired = 假入口,档案 #32 的镜像形态)。
-//! 6. 【**未接** 2026-12-06】`bootstrap::radar`/`hosted_versions`:装配根对所有包渠道一律调
-//!    **nanazip 的**入列闸(`bootstrap.rs:2002、2212-2232`),本家这份
-//!    [`gate_releases`](crate::translucenttb::gate_releases) 有实现、**零消费点**。
-//!    二选一:按 `spec.id` 分派方言闸,或删掉本家这份;长期并存 = 档案 #2 的第二份口径。
+//! 5. 【**本家可用 2026-12-06 批 B / 已翻 Wired**】动词 `packages.remove_cache` →
+//!    `pkgchan::remove_cache`:段数按 spec 派生 ⇒ 本家两段 tag 真删得掉,
+//!    [`SPEC`] 的该动作已翻 `ActionSupport::Wired`(翻位前的实测与理由见 git 历史;
+//!    接线契约单源同步改口 `facts::ACTION_WIRING`,两处在
+//!    `tests/translucenttb_spec.rs::action_served_matches_wiring_contract` 对账)。
+//! 6. 【**已分派 2026-12-06 批 B**】`bootstrap::hosted_install_package`/`rejection_note`:
+//!    装配根改走 `pkgchan::gate_candidates(spec, ..)` / `rejection_note(spec, ..)` /
+//!    `gate_phrase(spec)`,三者同出一条 `pkgchan::package_dialect` 分派,本家这份
+//!    [`gate_releases`](crate::translucenttb::gate_releases) **有了消费点**;
+//!    裁决与理由见第二节末「方言闸裁决」(选分派、不删本家那份,且未登记的 id 一律拒)。
 //! 7. 【**未接** 2026-12-06】孤儿数据隔离(`pkgchan` 无此臂、`HostedCommand` 无此命令):
 //!    hanxi 的第六出口 `CleanMsixOrphan`(`msix_orphan.go:275-293`,改名隔离 + 三道闸)
 //!    在百工只有判据(`facts::isolate_gate`/`facts::orphan_verdict`),执行面(fs 清点/rename)
@@ -148,8 +158,10 @@ pub fn identity() -> PackageIdentity {
 /// 资产形状预筛 glob = 恒定资产名原文(无 `*`,`bg_artifact::spec::glob_match` 的
 /// "无星号 = 全等"档;大小写不敏感,与 hanxi `version/msix.go:70` 的 `EqualFold` 同向)。
 /// **只是预筛**:真正的入列资格在方言闸 [`crate::translucenttb::candidate`]
-/// (年份 tag ∧ 精确名 ∧ 尺寸 ∧ 摘要四重),引擎 `AssetRule::pick` 对本家恒裸名资产失效的
-/// 后果见文件头第二节缺口 4。
+/// (年份 tag ∧ 精确名 ∧ 尺寸 ∧ 摘要四重)。本家形制声明走
+/// `AssetRule::MsixConstAsset`(2026-12-06 批 B):引擎 `pick` 在该形制下把
+/// "版本必须在名里"换成"名与 pattern 逐字全等",原缺口 4 的展示层谎报已收口
+/// (改法与仍成立的防线见文件头第二节表格第 4 行)。
 fn asset_pattern() -> String {
     facts::MSIX_ASSET_NAME.to_string()
 }
@@ -171,8 +183,12 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         name: facts::REPO_NAME.into(),
     },
     // 形态 = MSIX(取舍裁决见文件头第一节);挑选规则的完整口径见 [`asset_pattern`] 与方言闸。
-    asset: AssetRule::Msix {
+    // **恒定资产名 + 两段年份 tag** 这两件形制声明在这里(不是引擎字面量):
+    // `MsixConstAsset` = 第二家实证形制(pattern 无 `*` ⇒ pick 的防线换成"名与声明逐字全等";
+    // `tag_segments = 2` ⇒ 缓存段名形状闸、装前/删前预检、回查用的四段包版本全由它派生)。
+    asset: AssetRule::MsixConstAsset {
         pattern: asset_pattern(),
+        tag_segments: facts::TAG_SEGMENTS,
     },
     // ================= 落位面:整栏留空,这是裁决不是遗漏 =================
     // 包渠道形态**没有便携落位**(原包整体缓存、从不解包到 versions/ 当便携跑):
@@ -228,7 +244,8 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         // `bundle.msixbundle`(同文件 `:91`、`:65-75`)∧ 声明尺寸>0(`:92`)
         // ∧ **摘要硬闸**(hanxi `version/remote.go:154-158`「sha256 缺失剔除是硬口径」
         // + `version/msix.go:7-9、95-98` 打包线同纪律)。
-        // 全部收在方言 [`crate::translucenttb::candidate`];装配根今天没分派(接线点 6)。
+        // 全部收在方言 [`crate::translucenttb::candidate`];装配根按方言分派调它
+        // (`pkgchan::package_dialect` → `gate_candidates`,接线点 6 已于 2026-12-06 批 B 接上)。
         radar: RadarPolicy::StableOnly,
         // tag 即版本号(两段年份号);**无 strip 位** —— 上游 tag 不带 `v` 前缀,
         // 包注册值的 `.0.0` 尾段是**另一回事**(归一在 mod.rs 的 registry_version/
@@ -270,11 +287,16 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
             // 作用面 = Version:删的是"某一个版本"的原包缓存,不指名就等于让装配根猜
             // (`pkgchan::remove_cache:1251-1269` 空宾语直接拒,与第一家同判据)。
             scope: ActionScope::Version,
-            // **Unwired(2026-12-06 实测,不是保守起见)**:动词臂与编排链在装配根**真在场**
-            // (`bootstrap.rs:384-390` + `pkgchan.rs:1249`),但本家版本段 `2026.4` 过不了
-            // `pkgchan.rs:1271-1284` 的四段形状闸(缺口 2),点了只能拿到"版本不合形"的拒语
-            // = 假入口。引擎形状闸改按 spec 派生那天,本行翻 Wired(带日期与实测)。
-            served: ActionSupport::Unwired,
+            // **Wired(2026-12-06 本批翻位,原判据实测记录见 git 历史与本文件头注)**:
+            // 动词臂与编排链在装配根在场(`bootstrap.rs` 的 `hosted_remove_cache_package`
+            // + `pkgchan::remove_cache`),挡路的第四段形状闸已按 spec 派生
+            // (`pkgchan::check_shape` → `packagecache::check_version_shape_with`
+            // 取 `AssetRule::MsixConstAsset.tag_segments = 2`),本家两段年份 tag 今天
+            // **真删得掉缓存目录**,不再是一句"版本不合形"的假入口。
+            // 未证实项照实登记:**真机段**(拿真包落一份缓存再删)按红线未跑,
+            // 离线判据 = `bg-app/tests/msix_orchestration.rs::second_family_*` 三条 +
+            // `bg-artifact` 的 `second_family_shape_commits_while_old_gates_stay_closed`。
+            served: ActionSupport::Wired,
         },
         ToolAction {
             // 宾语逐字取 hanxi 的 RPC 方法名 `CleanMsixOrphan`(`msix_orphan.go:275-280`),
@@ -330,8 +352,11 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         // **装后回查版本全等才算成功**(hanxi `service.go` InstallMsix 末段:回查
         // `normalizeMsixVersion(pkg.Version) != version` 即判失败)。本位 true 同时意味着
         // 降级不是"装上了另一版"的借口(装配根 `pkgchan.rs:812-830` 无显式意志即拒降级)。
-        // **本家附加条件**:回查比对必须过 `facts::REGISTRY_VERSION_SUFFIX` 归一,
-        // 否则永假(缺口 3),这就是本家"通用面还没通用"最硬的一条证据。
+        // **本家附加条件(2026-12-06 批 B 已接)**:回查的**期望值**必须是包注册形制
+        // —— 引擎 `PackageCache::plan_install` 经 `msix::package_version(tag, tag_segments)`
+        // 把两段 tag 补成 `2026.4.0.0`(`facts::REGISTRY_VERSION_SUFFIX` 同值互证)再传给
+        // `apppackage`;比较本身**仍是严格全等**(缺口 3 的改法与判据见第二节表格第 3 行)。
+        // 不做这一步就是"每次真装都被判回查不符"的永假档,所以本位 true 的前提是那条补齐。
         version_equal_gate: true,
         // **免提权**:当前用户级 `Add-AppxPackage`(hanxi `service.go` InstallMsix 原注
         // 「子进程非提权态:正常路径不可能出现 UAC,若系统仍回报需要提升的错误码,

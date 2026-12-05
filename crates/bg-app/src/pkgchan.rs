@@ -31,8 +31,9 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use bg_artifact::msix;
 use bg_artifact::packagecache::{self, ExpectedAsset, InstallPlan, PackageCache};
-use bg_artifact::spec::{InstalledProof, Spec};
+use bg_artifact::spec::{InstalledProof, MsixShape, Spec};
 use bg_modules::nanazip::{self, Gap, PackageStatus, Registration};
 use bg_rpc::Reply;
 use bg_win32::apppackage::{self, Package, UninstallOutcome};
@@ -135,6 +136,164 @@ pub fn identity_of(spec: &Spec) -> Option<bg_win32::apppackage::Identity> {
     msix_identity(spec).map(exec_identity)
 }
 
+// ── 形制闸参数(通用面对第二家真的通用的那一步)────────────────────────────
+//
+// 包渠道的四处"按第一家形制硬编"(精确名 / 版本段数 / 回查版本口径 / 挑包要求版本在名里)
+// 逐条取证见 `crates/bg-modules/src/translucenttb/spec.rs` 头注第二节。本节的职责是把
+// **形制从 spec 读出来**并交给引擎与话术,而不是在装配根再写一份字面量:
+// 段数与 pattern 的唯一来源是 `spec.asset.msix_shape()`(bg-artifact 侧),
+// 归一算法的唯一来源是 `bg_artifact::msix`(与引擎缓存层同一份,不分叉)。
+
+/// 本家缓存/装卸链的**形制声明**;非 MSIX 资产形制 → `None`
+/// (`None` 在这里不是"没数据",是"这条链不该走包渠道",调用方一律拒而不兜底)。
+pub fn pkg_shape(spec: &Spec) -> Option<MsixShape> {
+    spec.asset.msix_shape()
+}
+
+/// 按 spec 形制建缓存视图(通用面唯一入口;槽标识仍是缓存根)。
+///
+/// **为什么没有兜底档**:包渠道却拿不到形制 = spec 写坏了(资产变体与安装通道分叉)。
+/// 这时若回落到第一家的四段闸 + `NanaZip_` 精确名,机主拿到的是"版本不合形"这种
+/// **指错地方**的拒语(档案 #32:把不知道说成一条确定的失败也是谎报)。
+fn cache_for(spec: &Spec, versions_root: &Path) -> Result<PackageCache, String> {
+    let Some(shape) = pkg_shape(spec) else {
+        return Err(format!(
+            "{} 是包渠道形态但资产形制不是 MSIX,派生不出缓存段名与精确名",
+            spec.name_cn
+        ));
+    };
+    PackageCache::with_shape(versions_root, spec.id, shape).map_err(|e| e.to_string())
+}
+
+/// 下载落盘名 = **本家形制派生的精确资产名**(引擎 `PackageCache::commit` 的精确名闸
+/// 读的就是文件名)。第一家派生结果与 `msix::expected_asset_name` 逐字相同。
+pub fn expected_asset_name(spec: &Spec, version: &str) -> Option<String> {
+    pkg_shape(spec).and_then(|s| msix::expected_asset_name_from(&s.asset_pattern, version))
+}
+
+/// 装前/删前的版本形状预检(段数按 spec;拒语里的段数词也跟着形制,不写死"四段")。
+fn check_shape(spec: &Spec, version: &str) -> Result<(), String> {
+    let Some(shape) = pkg_shape(spec) else {
+        return Err(format!(
+            "{} 的资产形制不是 MSIX,无从确定版本段形状",
+            spec.name_cn
+        ));
+    };
+    packagecache::check_version_shape_with(version, shape.tag_segments).map_err(|e| e.to_string())
+}
+
+/// 账上版本 ↔ 包注册版本的**对账等号**(只在"两段发布号 vs 四段包版本"之间补零,
+/// 不是前缀匹配:2026.5 与 2026.4.0.0 仍判不等)。
+/// 部署链里的回查本身仍是严格全等 —— 期望值在 `PackageCache::plan_install` 处补齐形制。
+pub fn version_matches(registered: &str, wanted: &str) -> bool {
+    msix::same_package_version(registered, wanted)
+}
+
+/// 包渠道的**方言档**:`spec.id` → 哪一家的入列闸管这个模块。
+///
+/// 为什么这里必须按 id 分派(而 `is_package_channel` 那类判据坚持读 spec 不读名单):
+/// 入列闸读的是**本家的上游常量**(nanazip 的 `NanaZip_<tag>.msixbundle` + 四段 tag,
+/// translucenttb 的 `bundle.msixbundle` + 年份 tag + 声明尺寸闸),这些事实只有方言模块
+/// 自己知道,`Spec` 里没有等价表达 —— 拿形制去猜方言,等于把三家塞进同一条闸。
+/// 所以这是**唯一的 id→方言名单处**(档案 #2 要防的是同一事实两处表达,本表只有一处)。
+///
+/// **缺行即拒,不兜底**:没登记方言的包渠道模块一律 `None` ⇒ 装配根拒得明白,
+/// 绝不"先拿第一家的闸试试"——那正是本次要拆掉的那条硬编(第三家 eartrumpet 进册时,
+/// 症状会是"候选全被挡光"却没有人知道为什么)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PkgDialect {
+    Nanazip,
+    Translucenttb,
+}
+
+pub fn package_dialect(spec: &Spec) -> Option<PkgDialect> {
+    match spec.id {
+        "nanazip" => Some(PkgDialect::Nanazip),
+        "translucenttb" => Some(PkgDialect::Translucenttb),
+        _ => None,
+    }
+}
+
+/// 入列闸分派(候选形状两家共用 `bg_modules::nanazip::Candidate`,translucenttb re-export
+/// 同一份 —— 第二套 Candidate 字段 = 第二套入列语义,档案 #2)。
+pub fn gate_candidates(
+    spec: &Spec,
+    list: &[bg_artifact::fetch::Release],
+) -> Result<Vec<bg_modules::nanazip::Candidate>, String> {
+    match package_dialect(spec) {
+        Some(PkgDialect::Nanazip) => Ok(bg_modules::nanazip::gate_releases(list)),
+        Some(PkgDialect::Translucenttb) => Ok(bg_modules::translucenttb::gate_releases(list)),
+        None => Err(format!(
+            "{} 没有登记的包渠道方言闸(已知:{} / {});不拿别家的入列形制筛本家的候选",
+            spec.name_cn, "nanazip", "translucenttb"
+        )),
+    }
+}
+
+/// 本家入列闸的**口径描述**(拒语要用它点名挡了哪几重,不抄别家的字面量)。
+pub fn gate_phrase(spec: &Spec) -> String {
+    match package_dialect(spec) {
+        Some(PkgDialect::Nanazip) => {
+            "非 Draft ∧ 非 Prerelease ∧ 四段 tag ∧ 精确名 NanaZip_<tag>.msixbundle ∧ sha256 合规"
+                .to_string()
+        }
+        Some(PkgDialect::Translucenttb) => {
+            "非 Draft ∧ 非 Prerelease ∧ 年份 tag `YYYY.N`(两段)∧ 精确名 bundle.msixbundle ∧ \
+             声明尺寸>0 ∧ sha256 合规"
+                .to_string()
+        }
+        None => format!("{} 未登记包渠道方言闸", spec.id),
+    }
+}
+
+/// 入列被拒的**人话**原因(闸序与判据单源在方言,这里只翻档位;档案 #2)。
+/// 与 [`gate_candidates`] 同一条分派:同一个模块的拒语与候选集出自同一方言,不许错位。
+pub fn rejection_note(spec: &Spec, release: &bg_artifact::fetch::Release) -> String {
+    match package_dialect(spec) {
+        Some(PkgDialect::Nanazip) => match bg_modules::nanazip::stable_candidate(release) {
+            // 已合格 = 版本串写法不同(如 tag 带前缀),如实说
+            Ok(_) => "该版本已过入列闸,但列表里没有同名条目".to_string(),
+            Err(bg_modules::nanazip::Rejection::Draft) => "上游标记为草稿(Draft)".to_string(),
+            Err(bg_modules::nanazip::Rejection::Prerelease) => {
+                "上游标记为预发布(Prerelease),stable-only 闸出局".to_string()
+            }
+            Err(bg_modules::nanazip::Rejection::TagShape) => {
+                "tag 不是四段版本号(`^\\d+\\.\\d+\\.\\d+\\.\\d+$`)".to_string()
+            }
+            Err(bg_modules::nanazip::Rejection::MissingAsset) => {
+                "缺精确名 `NanaZip_<tag>.msixbundle` 资产(`.xml`/`_Binaries.zip`/`NanaZipPreview_*` 不算)".to_string()
+            }
+            Err(bg_modules::nanazip::Rejection::Digest) => {
+                "GitHub 资产缺合规 sha256 摘要 —— 无摘要不入列(宁缺毋假)".to_string()
+            }
+        },
+        Some(PkgDialect::Translucenttb) => {
+            match bg_modules::translucenttb::candidate(release) {
+                Ok(_) => "该版本已过入列闸,但列表里没有同名条目".to_string(),
+                Err(bg_modules::translucenttb::Rejection::Draft) => {
+                    "上游标记为草稿(Draft)".to_string()
+                }
+                Err(bg_modules::translucenttb::Rejection::Prerelease) => {
+                    "上游标记为预发布(Prerelease),stable-only 闸出局".to_string()
+                }
+                Err(bg_modules::translucenttb::Rejection::TagShape) => {
+                    "tag 不是年份两段号(`^\\d{4}\\.\\d+$`,上游 remote.go:49-50)".to_string()
+                }
+                Err(bg_modules::translucenttb::Rejection::MissingAsset) => {
+                    "缺精确名 `bundle.msixbundle` 资产(便携 zip/`.appinstaller`/`winui-*.appx`/`vclibs-*.appx` 不算)".to_string()
+                }
+                Err(bg_modules::translucenttb::Rejection::ZeroSize) => {
+                    "资产声明字节缺失或非正 —— 下载层无从设上限,宁缺毋假".to_string()
+                }
+                Err(bg_modules::translucenttb::Rejection::Digest) => {
+                    "GitHub 资产缺合规 sha256 摘要 —— 无摘要不入列(宁缺毋假)".to_string()
+                }
+            }
+        }
+        None => gate_phrase(spec),
+    }
+}
+
 /// 一次总览要用的包渠道本地事实(两轴 + 话术)。
 pub struct Facts {
     /// 已注册版本(0 或 1 条)—— **只有查询成功才可能是空**
@@ -181,10 +340,11 @@ pub async fn local_facts(
         // `nanazip::cache(...)`:第二家包渠道模块(translucenttb,D36)一接进来就会把包
         // 缓存与**写槽**全落进 nanazip 的根下 —— 槽标识就是缓存根(见 `system_packages` 头注),
         // 后果是两家互相挡路、删缓存删到别人家。通用面不许走某一家方言。
-        PackageCache::new(&versions_root, spec.id)
-            .and_then(|c| c.list_cached(&msix_id))
-            .map(|list| list.into_iter().map(|c| c.version).collect::<Vec<_>>())
-            .map_err(|e| e.to_string())
+        cache_for(spec, &versions_root).and_then(|c| {
+            c.list_cached(&msix_id)
+                .map(|list| list.into_iter().map(|p| p.version).collect::<Vec<_>>())
+                .map_err(|e| e.to_string())
+        })
     });
     // 注册轴:同一时刻并发跑(两条 IO 互不依赖,串行就是白等一个子进程)
     let query_job = tokio::task::spawn_blocking(move || probe.query(&id));
@@ -402,8 +562,9 @@ pub fn system_packages(spec: &'static Spec, versions_root: PathBuf) -> Arc<dyn P
 
 impl SystemPackages {
     fn view(&self) -> Result<PackageCache, String> {
-        // 通用面**不走某一家方言**:缓存根按本模块 spec.id 派生(见 `local_facts` 里同一条注释)。
-        PackageCache::new(&self.versions_root, self.spec.id).map_err(|e| e.to_string())
+        // 通用面**不走某一家方言**:缓存根按本模块 spec.id 派生(见 `local_facts` 里同一条注释),
+        // 形状闸段数与精确名派生按本模块 **asset 形制声明**派生(见 [`cache_for`])。
+        cache_for(self.spec, &self.versions_root)
     }
     fn missing_identity() -> String {
         "包渠道 spec 缺 Msix 身份,无从操作包".to_string()
@@ -642,7 +803,8 @@ pub fn guard_channel(
 fn install_state(snap: Option<&bg_win32::apppackage::Package>, want: &str) -> &'static str {
     match snap {
         None => "not-installed",
-        Some(p) if p.version == want => "installed",
+        // 形制归一对账(两段发布号 vs 四段包注册值);**不是**前缀匹配
+        Some(p) if version_matches(&p.version, want) => "installed",
         Some(_) => "registered-other",
     }
 }
@@ -760,8 +922,9 @@ pub fn preflight_install(
             format!("包身份不合法(注入面闸):{e}"),
         ));
     }
-    // 版本形状:引擎 commit 也会查,装配根先查一次,拒语就能落在"版本"而不是"缓存"档
-    if let Err(e) = bg_artifact::packagecache::check_version_shape(version) {
+    // 版本形状:引擎 commit 也会查,装配根先查一次,拒语就能落在"版本"而不是"缓存"档。
+    // 段数按 **spec 形制**取(第一家四段、第二家两段),不是写死的四段。
+    if let Err(e) = check_shape(spec, version) {
         return Err(install_fail(
             "version-shape",
             version,
@@ -804,7 +967,7 @@ pub fn preflight_install(
         cached: Vec::new(),
     };
     if let Some(pkg) = &snap {
-        if pkg.version == version {
+        if version_matches(&pkg.version, version) {
             return Ok(Preflight::Already {
                 version: pkg.version.clone(),
                 package_full_name: pkg.package_full_name.clone(),
@@ -1110,7 +1273,7 @@ pub fn uninstall(spec: &Spec, ops: &dyn PackageOps, want_version: &str) -> Reply
     if let Err(msg) = guard_channel(pkg, ChannelIntent::Unregister) {
         return uninstall_fail("channel", want, "untouched", root, msg);
     }
-    if pkg.version != want {
+    if !version_matches(&pkg.version, want) {
         return with_registered(
             uninstall_fail(
                 "version",
@@ -1269,9 +1432,11 @@ pub fn remove_cache(spec: &Spec, ops: &dyn PackageOps, version: &str) -> Reply {
     }
     // 版本段形状闸:引擎 remove_cached 内部同款,装配根先查 ⇒ 带路径分隔的串直接落在
     // "版本不合形"档,而不是落到目录操作上
-    if let Err(e) = bg_artifact::packagecache::check_version_shape(want) {
+    if let Err(e) = check_shape(spec, want) {
+        let segs =
+            pkg_shape(spec).map_or_else(String::new, |s| msix::segments_word(s.tag_segments));
         let msg = format!(
-            "{} 版本 {want} 不合形(缓存目录段要求四段纯数字),拒绝删缓存:{e}",
+            "{} 版本 {want} 不合形(缓存目录段要求{segs}纯数字),拒绝删缓存:{e}",
             spec.name_cn
         );
         return Reply(serde_json::json!({

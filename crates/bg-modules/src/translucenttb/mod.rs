@@ -108,11 +108,13 @@ pub fn candidate(r: &Release) -> Result<Candidate, Rejection> {
 
 /// 版本表入列集(只过滤不改序;降序由 `fetch::sort_releases` 负责)。
 ///
-/// **未接状态如实登记**:装配根今天对所有包渠道一律调
-/// `bg_modules::nanazip::gate_releases`(`bg-app/src/bootstrap.rs:2002、2212`),
-/// 那份闸按四段 tag + `NanaZip_*` 精确名筛,会把本家**全部**候选挡光。
-/// 这份闸有实现、零消费点 ⇒ 主会话二选一:按 `spec.id` 分派方言闸,或把它删掉;
-/// 长期并存就是档案 #2 点名的第二份口径。
+/// **消费点(2026-12-06 批 B 起)**:装配根按方言分派调这里 ——
+/// `bg-app/src/pkgchan.rs::package_dialect` → `gate_candidates`(唯一 id→方言 名单处,
+/// 未登记的包渠道 id 一律拒,不兜底走第一家那把尺)。
+/// 改分派之前这里"有实现、零消费点",而 `bootstrap.rs` 对所有包渠道一律调
+/// `bg_modules::nanazip::gate_releases`(四段 tag + `NanaZip_*`),会把本家**全部**候选挡光。
+/// 两份闸现在各管各家、由同一条分派对账(不是档案 #2 的"同一事实两处表达":
+/// 本家闸比第一家多一重"声明尺寸>0",删任何一边都是少一重判据)。
 pub fn gate_releases(list: &[Release]) -> Vec<Candidate> {
     list.iter().filter_map(|r| candidate(r).ok()).collect()
 }
@@ -128,11 +130,24 @@ pub fn registry_version(tag: &str) -> Option<String> {
     facts::is_year_tag(tag).then(|| format!("{}{}", tag.trim(), facts::REGISTRY_VERSION_SUFFIX))
 }
 
-/// 部署后回查的**等价判定**:百工的 `apppackage` 回查是**区分大小写的字符串全等**
-/// (`crates/bg-win32/src/apppackage.rs:550` 脚本侧 `-cne`、`:1113` Rust 侧 `!=`),
-/// 而本家账上存的是两段发布号 ⇒ 必须在此处归一后再比,否则 `version_equal_gate`
-/// 永假(每次真装都会被判"回查版本不符")。hanxi 侧同一条由 `normalizeMsixVersion`
-/// 双向收口(`service.go` queryMsixState / InstallMsix 回查两处)。
+/// 在册版本 ↔ 发布号的**等价判定(本方言的展示/对账口径)**。
+///
+/// 百工的 `apppackage` 回查是**区分大小写的字符串全等**(`bg-win32/src/apppackage.rs:550`
+/// 脚本侧 `-cne`、`:1113` Rust 侧 `!=`),而本家账上存两段发布号 ⇒ 不归一就永假。
+/// hanxi 侧同一条由 `normalizeMsixVersion` 双向收口(`service.go` queryMsixState /
+/// InstallMsix 回查两处,`models.go:33-34` 把包版本归到发布号两段)。
+///
+/// **2026-12-06 批 B 的分工**(两处口径不重复、各管一件事,档案 #2 的对账由测试钉):
+/// - **装链的成功判定**不用本函数:引擎在 `PackageCache::plan_install` 里用
+///   `bg_artifact::msix::package_version(tag, tag_segments)` 把**期望值**补成四段,
+///   再交给 `apppackage` 严格全等 —— 比本函数**更严**(见下条),因为回查问的是
+///   "装上的包是不是那一版",不是"像不像那一版";
+/// - 本函数答的是"系统里在册的 `2026.4.0.0` 对应版本表里哪一行 `2026.4`"
+///   (= hanxi `models.go:33-34` 的列表比较口径),装配根的版本表/雷达用得上它。
+/// - 两口径对**上游真实形制**(`.0.0` 补齐)给出同一个答案;唯一分叉是
+///   `2026.4.1.0` 这类"前两段相同、后两段非零"的包:本函数判等(截两段),
+///   引擎判不等(整四段全等)。分叉是**故意取严**,判据见
+///   `crates/bg-modules/tests/translucenttb_spec.rs::registry_normalization_agrees_with_the_engine_gate`。
 pub fn registered_equals_release(package_version: &str, tag: &str) -> bool {
     let tag = tag.trim();
     let got = package_version.trim();

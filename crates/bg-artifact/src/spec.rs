@@ -120,9 +120,30 @@ pub enum AssetRule {
     Nsis {
         pattern: String,
     },
-    /// MSIX:nanazip(D5)
+    /// MSIX:nanazip(D5)。**第一家的实证形制**:tag 四段数字 + 资产名里**带版本号**
+    /// (`NanaZip_<tag>.msixbundle`,hanxi `remote.go:172`)。
     Msix {
         pattern: String,
+    },
+    /// MSIX 第二形制:translucenttb(D36/D52)。两件被第一家写进引擎字面量的事,
+    /// 在这里**说成声明**:
+    /// - **恒定资产名**:`pattern` 不含 `*`(本家 `bundle.msixbundle`,hanxi
+    ///   `version/msix.go:36-40` 精确匹配),名字里没有版本位可核对 ⇒
+    ///   [`AssetRule::pick`] 的"版本必须出现在名里"这一重防线**换形制**为
+    ///   "资产名必须与 pattern 全等"(无星号 = 全等档,见 [`glob_match`]):
+    ///   精确名本身就是防线,不是把闸摘掉;
+    /// - **tag 段数**:`tag_segments` 声明上游 tag 的十进制段数(本家 2 = `YYYY.N`,
+    ///   hanxi `version/remote.go:49-50`)。缓存目录段名、装前/删前的形状预检、
+    ///   以及回查用的四段包版本(`msix::package_version`)全部由它派生。
+    ///
+    /// **为什么不往 [`AssetRule::Msix`] 上加字段**:那是第一家 spec 逐字构造的变体
+    /// (`crates/bg-modules/src/nanazip/spec.rs:154`),加字段等于逼第一家去填一个它不需要的
+    /// 新位;任务口径要求"新增声明位的**默认值 = 现状**、第一家不填就零差异",
+    /// 新开变体才是"不填"的机械形。第二家的两处缺口后果与取证见
+    /// `crates/bg-modules/src/translucenttb/spec.rs` 头注第二节。
+    MsixConstAsset {
+        pattern: String,
+        tag_segments: usize,
     },
     /// 只有安装器:装完即走(eartrumpet 直装渠道 ~400 行方言的入口)。
     /// 同族实证:douzy 只有 NSIS 安装版无便携 zip,百工侧止步于"下载+校验+拉起向导"
@@ -142,30 +163,75 @@ impl AssetRule {
             | AssetRule::Msi { pattern }
             | AssetRule::Nsis { pattern }
             | AssetRule::Msix { pattern }
+            | AssetRule::MsixConstAsset { pattern, .. }
             | AssetRule::InstallerOnly { pattern } => pattern,
         }
     }
 
     /// 从 release 资产挑下载目标:glob 匹配 + 版本号必须出现在名字里(防下错通道)。
+    ///
+    /// **唯一的形制例外**:[`AssetRule::MsixConstAsset`] 的上游资产名恒定不含版本号
+    /// (translucenttb 的 `bundle.msixbundle`),名字里没有版本位可核对,这一重防线
+    /// 在该形制下换成"**资产名必须与 pattern 全等**"(无星号 glob = 全等档):
+    /// 同一 release 里并列的便携 zip、`.appinstaller`、`winui-*.appx`、`*.appxsym`
+    /// 依旧一条都挑不中(`crates/bg-modules/tests/translucenttb_spec.rs` 逐条钉),
+    /// 所以这不是把闸摘掉,而是把闸挪到"名必须逐字等于声明名"这一条上。
+    /// 第一家(`Msix`)与所有解包形态**一个字都没改**:版本串不在名里照样挑不中
+    /// (`bg-artifact/src/spec.rs` 的 `pick_requires_version_in_name` +
+    /// `bg-modules/tests/piik_spec.rs::bare_asset_name_defeats_pick_but_not_the_glob`
+    /// 仍是红的对偶——piik 的裸名要它自己那批去声明位上翻)。
     pub fn pick<'a>(
         &self,
         assets: &'a [super::fetch::Asset],
         version: &str,
     ) -> Option<&'a super::fetch::Asset> {
-        let pat = match self {
-            AssetRule::PortableZip { pattern }
-            | AssetRule::Portable7z { pattern }
-            | AssetRule::PortableRar5 { pattern }
-            | AssetRule::Msi { pattern }
-            | AssetRule::Nsis { pattern }
-            | AssetRule::Msix { pattern }
-            | AssetRule::InstallerOnly { pattern } => pattern,
-        };
+        let pat = self.pattern();
+        let const_asset = matches!(self, AssetRule::MsixConstAsset { .. });
         let ver = version.trim_start_matches('v').to_lowercase();
         assets.iter().find(|a| {
-            glob_match(pat, &a.name) && (ver.is_empty() || a.name.to_lowercase().contains(&ver))
+            glob_match(pat, &a.name)
+                && (const_asset || ver.is_empty() || a.name.to_lowercase().contains(&ver))
         })
     }
+
+    /// **包渠道形制的唯一取法**(缓存段名形状 + 精确名派生 + 回查版本补齐三件套的输入)。
+    /// 非 MSIX 资产形制 → `None`:通用面**不许拿第一家的四段/`NanaZip_` 去兜底** ——
+    /// 拿别人的形制装自己的包,拒语会说成"版本不合形"这种指错地方的谎话。
+    ///
+    /// 第一家(`Msix`)不填任何新位 ⇒ `tag_segments = 4` = 现状;第二家填 2。
+    pub fn msix_shape(&self) -> Option<MsixShape> {
+        match self {
+            AssetRule::Msix { pattern } => Some(MsixShape {
+                tag_segments: crate::msix::PACKAGE_VERSION_SEGMENTS,
+                asset_pattern: pattern.clone(),
+            }),
+            AssetRule::MsixConstAsset {
+                pattern,
+                tag_segments,
+            } => (1..=crate::msix::PACKAGE_VERSION_SEGMENTS)
+                .contains(tag_segments)
+                .then(|| MsixShape {
+                    tag_segments: *tag_segments,
+                    asset_pattern: pattern.clone(),
+                }),
+            _ => None,
+        }
+    }
+}
+
+/// 包渠道(MSIX)的**形制闸参数**:缓存目录段名的形状、精确资产名的派生、
+/// 部署回查用的包版本段数,三处全部从这一份取,不再在引擎里写某一家的字面量。
+///
+/// 来源唯一:[`AssetRule::msix_shape`]。装配根把它交给 `PackageCache::with_shape`,
+/// 缓存层与编排段共用同一份形制(两处各推一次 = 档案 #2 的第二份账形状)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MsixShape {
+    /// 上游 tag 的十进制段数(第一家 = 4;第二家 = 2)。
+    /// 取值范围 `1..=msix::PACKAGE_VERSION_SEGMENTS`,越界的声明位派生不出包版本。
+    pub tag_segments: usize,
+    /// 资产名 glob pattern(`*` = 版本位;无 `*` = 恒定名,见
+    /// [`crate::msix::expected_asset_name_from`]）。
+    pub asset_pattern: String,
 }
 
 /// 大小写不敏感 glob:`*` 任意串,其余字面。星号切段:首段前缀锚定、
@@ -1525,6 +1591,116 @@ mod tests {
         assert!(
             rule.pick(&assets, "9.9.9").is_none(),
             "版本号不在名字 = 不选"
+        );
+    }
+
+    /// 恒定资产名形制(translucenttb):glob 全等就是防线,pick 不再要求版本在名里;
+    /// 而带版本位的形制(第一家)仍要求 —— 两条一起钉,免得"为第二家开的口子"漏到第一家。
+    #[test]
+    fn const_asset_name_form_picks_without_version_in_name() {
+        let mk = |n: &str| super::super::fetch::Asset {
+            name: n.into(),
+            url: String::new(),
+            browser: None,
+            size: None,
+            digest: None,
+        };
+        let assets = vec![
+            mk("bundle.msixbundle"),
+            mk("TranslucentTB-portable-x64.zip"),
+            mk("TranslucentTB.appinstaller"),
+            mk("winui-x64.appx"),
+        ];
+        let const_rule = AssetRule::MsixConstAsset {
+            pattern: "bundle.msixbundle".into(),
+            tag_segments: 2,
+        };
+        assert_eq!(
+            const_rule.pick(&assets, "2026.4").map(|a| a.name.as_str()),
+            Some("bundle.msixbundle"),
+            "恒定名形制:名不含版本也要挑得中(否则版本表整表谎报「无匹配资产」)"
+        );
+        // 精确名这条防线仍然成立:同 release 的旁系件一条都不许命中
+        for foreign in [
+            "TranslucentTB-portable-x64.zip",
+            "TranslucentTB.appinstaller",
+            "winui-x64.appx",
+        ] {
+            let only = vec![mk(foreign)];
+            assert!(
+                const_rule.pick(&only, "2026.4").is_none(),
+                "{foreign} 不该命中",
+            );
+        }
+        // 版本位形制(第一家)一个字没动:名字不含版本就是挑不中
+        let ver_rule = AssetRule::Msix {
+            pattern: "NanaZip_*.msixbundle".into(),
+        };
+        assert!(
+            ver_rule.pick(&assets, "3.1.1422.0").is_none(),
+            "第一家的形制:恒定名 bundle.msixbundle 不许被 Msix 变体挑中"
+        );
+        assert_eq!(
+            ver_rule
+                .pick(&[mk("NanaZip_3.1.1422.0.msixbundle")], "3.1.1422.0")
+                .map(|a| a.name.as_str()),
+            Some("NanaZip_3.1.1422.0.msixbundle")
+        );
+        assert!(
+            ver_rule
+                .pick(&[mk("NanaZip_9.9.9.9.msixbundle")], "3.1.1422.0")
+                .is_none(),
+            "带版本位的形制仍要核对版本在名里(防下错通道)"
+        );
+    }
+
+    /// 形制取数:第一家不填新位 = 四段 + 原 pattern;第二家按声明;非 MSIX 一律 None。
+    #[test]
+    fn msix_shape_derives_from_asset_rule() {
+        assert_eq!(
+            AssetRule::Msix {
+                pattern: "NanaZip_*.msixbundle".into()
+            }
+            .msix_shape(),
+            Some(MsixShape {
+                tag_segments: 4,
+                asset_pattern: "NanaZip_*.msixbundle".into()
+            })
+        );
+        assert_eq!(
+            AssetRule::MsixConstAsset {
+                pattern: "bundle.msixbundle".into(),
+                tag_segments: 2
+            }
+            .msix_shape(),
+            Some(MsixShape {
+                tag_segments: 2,
+                asset_pattern: "bundle.msixbundle".into()
+            })
+        );
+        // 段数声明到四段之外 = 派生不出包版本 ⇒ 没有形制(装配根据此拒,不猜)
+        assert_eq!(
+            AssetRule::MsixConstAsset {
+                pattern: "bundle.msixbundle".into(),
+                tag_segments: 5
+            }
+            .msix_shape(),
+            None
+        );
+        assert_eq!(
+            AssetRule::MsixConstAsset {
+                pattern: "bundle.msixbundle".into(),
+                tag_segments: 0
+            }
+            .msix_shape(),
+            None
+        );
+        assert_eq!(
+            AssetRule::PortableZip {
+                pattern: "*.zip".into()
+            }
+            .msix_shape(),
+            None
         );
     }
 

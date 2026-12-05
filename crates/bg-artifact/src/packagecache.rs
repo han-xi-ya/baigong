@@ -454,20 +454,31 @@ pub trait Unregister {
 
 /// 版本段形状闸 `^\d+\.\d+\.\d+\.\d+$`(hanxi remote.go:33 stableVersionRe;
 /// manager.go:127-129 「版本号先过 stableVersionRe 白名单,杜绝路径注入」)。
-/// **不复用 msix::cache_dir_name**:它对不合形版本是「洗字符」(sanitize),
-/// 而缓存层按任务口径要「拒」(reject)——`..`/绝对路径/盘符/斜杠任何形态
-/// 都拼不进目录名。msix.rs 的 is_stable_version 是私有函数,msix.rs 在他人手里,
-/// 故此处自带同款纯函数(重复是有意为之,口径单一事实源见本注释)。
+///
+/// **这一条 = 第一家(nanazip)的形制**,给"没有 spec 形制在手"的调用方兜底用
+/// (`PackageCache::new` 的旧构造、`bg-modules/src/nanazip/mod.rs:101`)。
+/// 通用面(缓存视图按 spec 建、装配根的装前/删前预检)走
+/// [`check_version_shape_with`],段数从 `spec::MsixShape::tag_segments` 派生 ——
+/// translucenttb 的 tag 是 `YYYY.N` 两段(hanxi `version/remote.go:49-50`),
+/// 拿四段闸去量它会把整条版本线挡光(缺口 2,见
+/// `crates/bg-modules/src/translucenttb/spec.rs` 头注第二节)。
 pub fn check_version_shape(version: &str) -> Result<()> {
-    let mut segs = 0usize;
-    for seg in version.split('.') {
-        if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(Error::Tx(format!("非法版本号(非四段纯数字): {version:?}")));
-        }
-        segs += 1;
-    }
-    if segs != 4 {
-        return Err(Error::Tx(format!("非法版本号(非四段纯数字): {version:?}")));
+    check_version_shape_with(version, msix::PACKAGE_VERSION_SEGMENTS)
+}
+
+/// 形状闸的**段数派生版**。判据本身一字没松:每段必须非空且全是十进制数字,
+/// 段数必须**恰好**等于声明值 —— 两段家族不会因为"改成宽松"就允许 `1.2.3.4.5`,
+/// 更不会允许 `..`、绝对路径、盘符、斜杠任何形态进目录名(路径注入防线原样成立)。
+///
+/// 不复用 `msix::cache_dir_name`:它对不合形版本是「洗字符」(sanitize),
+/// 而缓存层按任务口径要「拒」(reject)。判定循环单源在
+/// [`msix::is_numeric_version_shape`](本层不再自带第二份同款函数)。
+pub fn check_version_shape_with(version: &str, segments: usize) -> Result<()> {
+    if !msix::is_numeric_version_shape(version, segments) {
+        return Err(Error::Tx(format!(
+            "非法版本号(非{}纯数字): {version:?}",
+            msix::segments_word(segments)
+        )));
     }
     Ok(())
 }
@@ -824,16 +835,48 @@ pub fn verify_bundle_chain(
     version: &str,
     identity: &PackageIdentity,
 ) -> Result<BundleIdentity> {
-    check_version_shape(version)?;
+    verify_bundle_chain_shape(
+        bundle,
+        version,
+        version,
+        identity,
+        msix::PACKAGE_VERSION_SEGMENTS,
+    )
+}
+
+/// 形制派生版的**双层核验全链**(判据与 [`verify_bundle_chain`] 逐条相同,只是两个
+/// 版本口径按声明分开):
+/// - `version`:缓存目录段名 = 上游 tag 原值(第二段家族的账上就存这个,版本表直显它);
+/// - `pkg_version`:Bundle 清单 `Identity@Version` 的期望值 = `msix::package_version(version, tag_segments)`
+///   (translucenttb 的 `2026.4` 在清单里写作 `2026.4.0.0`,实测三渠道互证,见
+///   `bg-modules/src/translucenttb/facts.rs::REGISTRY_VERSION_SUFFIX` 注)；
+/// - `tag_segments`:`version` 自己要过的形状闸段数。
+///
+/// 第一家两者同值、段数同为 4 ⇒ 逐字等价于旧行为(含错误文案)。
+/// **身份钉死这条防线没有被放宽**:清单版本仍然必须与期望值严格全等,
+/// 归一只发生在"期望值怎么算"这一步。
+pub fn verify_bundle_chain_shape(
+    bundle: &Path,
+    version: &str,
+    pkg_version: &str,
+    identity: &PackageIdentity,
+    tag_segments: usize,
+) -> Result<BundleIdentity> {
+    check_version_shape_with(version, tag_segments)?;
     let bi = msix::inspect_bundle(bundle)?;
     // —— 外层身份钉死(bundle.go:92-95)——
     if bi.name != identity.package_name
         || bi.publisher != identity.publisher
-        || bi.version != version
+        || bi.version != pkg_version
     {
         return Err(Error::Tx(format!(
             "Bundle 身份不匹配: {} {} {}(期望 {} {} {})",
-            bi.name, bi.publisher, bi.version, identity.package_name, identity.publisher, version
+            bi.name,
+            bi.publisher,
+            bi.version,
+            identity.package_name,
+            identity.publisher,
+            pkg_version
         )));
     }
     if !bi.app_ids.iter().any(|a| a == &identity.main_app_id) {
@@ -880,7 +923,9 @@ pub fn verify_bundle_chain(
             .get(&key)
             .ok_or_else(|| Error::Tx(format!("Bundle 缺少内部包 {}", pkg.filename)))?;
         let inner_bytes = read_zip_capped(&mut ar, idx, MAX_INNER_ENTRY_SIZE, &pkg.filename)?;
-        verify_inner_package(&inner_bytes, &pkg.filename, arch, version, identity)?;
+        // 内层清单版本同样是**包注册形制**(外层/内层同源同值),所以比对用的是
+        // `pkg_version` 而不是缓存段名 `version`(第一家两者同值 ⇒ 零变化)。
+        verify_inner_package(&inner_bytes, &pkg.filename, arch, pkg_version, identity)?;
     }
     // —— 架构闸前置(bundle.go:121-123;判定口径见 msix::matches_local_arch,
     // hanxi 打印 runtime.GOARCH,此处打 std::env::consts::ARCH,同语义跨平台)——
@@ -1005,6 +1050,9 @@ pub struct PackageCache {
     root: PathBuf,
     /// 本缓存根的共享单槽(同根同槽,见 [`Slot::shared_for`])
     slot: Arc<Slot>,
+    /// 本缓存根的**形制闸参数**(`None` = 第一家旧构造:四段 tag + `NanaZip_*` 精确名;
+    /// `Some` = 由 spec 声明派生,见 [`PackageCache::with_shape`])
+    shape: Option<crate::spec::MsixShape>,
 }
 
 impl Clone for PackageCache {
@@ -1016,6 +1064,7 @@ impl Clone for PackageCache {
         Self {
             root: self.root.clone(),
             slot: Arc::clone(&self.slot),
+            shape: self.shape.clone(),
         }
     }
 }
@@ -1033,11 +1082,79 @@ pub struct ExpectedAsset {
 impl PackageCache {
     /// root = versions_dir/<module>/packages(hanxi manager.go:31 以 versions 根
     /// 派生 cacheRoot;nanazip 的 module = spec.id = "nanazip")。
+    ///
+    /// **旧构造 = 第一家形制**(四段 tag + `NanaZip_<ver>.msixbundle` 精确名),
+    /// 行为与本文件改造前逐字相同。装配根**不该**再用它:包渠道的形制由 spec 声明,
+    /// 请用 [`PackageCache::with_shape`](拿 `spec.asset.msix_shape()`),否则第二家
+    /// 包渠道会在自己家门口拿到"版本不合形/资产名不符"这种指错地方的拒语。
     pub fn new(versions_dir: &Path, module: &str) -> Result<Self> {
         check_segment(module, "模块目录段")?;
         let root = versions_dir.join(module).join("packages");
         let slot = Slot::shared_for(&root);
-        Ok(Self { root, slot })
+        Ok(Self {
+            root,
+            slot,
+            shape: None,
+        })
+    }
+
+    /// **按 spec 声明的形制**建缓存视图(通用面入口):同一根、同一把槽(槽标识仍是
+    /// 缓存根,见 [`Slot::shared_for`]),只是形状闸段数与精确名派生换了来源。
+    /// 第一家填的形制(`Msix`,四段 + 带版本位的 pattern)派生出的段名/精确名/包版本
+    /// 与 [`PackageCache::new`] 逐字相同 ⇒ 零差异(判据:
+    /// `bg-app/tests/msix_orchestration.rs::asset_name_follows_each_families_shape`)。
+    pub fn with_shape(
+        versions_dir: &Path,
+        module: &str,
+        shape: crate::spec::MsixShape,
+    ) -> Result<Self> {
+        let mut me = Self::new(versions_dir, module)?;
+        me.shape = Some(shape);
+        Ok(me)
+    }
+
+    /// 本缓存根的 tag 段数(未声明形制 = 现状四段)。
+    fn tag_segments(&self) -> usize {
+        self.shape
+            .as_ref()
+            .map_or(msix::PACKAGE_VERSION_SEGMENTS, |s| s.tag_segments)
+    }
+
+    /// 本缓存根的版本形状闸(路径注入防线;段数按声明)。
+    fn check_shape(&self, version: &str) -> Result<()> {
+        check_version_shape_with(version, self.tag_segments())
+    }
+
+    /// 期望资产名(精确名闸读的就是它)。
+    /// - 未声明形制 → 旧口径 `msix::expected_asset_name`(第一家,原样);
+    /// - 已声明 → 从 `spec` 的 pattern 派生;派生不出唯一名(两个以上 `*`)= **拒**,
+    ///   不许拿猜出来的文件名去过闸。
+    fn expected_asset(&self, version: &str) -> Result<String> {
+        match &self.shape {
+            None => Ok(msix::expected_asset_name(version)),
+            Some(s) => msix::expected_asset_name_from(&s.asset_pattern, version).ok_or_else(|| {
+                Error::Tx(format!(
+                    "资产形制声明不合用:pattern {:?} 有多个 `*`,派生不出唯一精确名(拒收,不猜名)",
+                    s.asset_pattern
+                ))
+            }),
+        }
+    }
+
+    /// 账上 tag → 包注册/清单里的四段版本(第一家同值;第二段家族右侧补零)。
+    fn package_version(&self, version: &str) -> String {
+        msix::package_version(version, self.tag_segments())
+    }
+
+    /// 双层核验全链的形制档:缓存段名过本根的形状闸,Bundle 清单版本过**补齐后的**期望值。
+    fn verify_bundle(
+        &self,
+        bundle: &Path,
+        version: &str,
+        identity: &PackageIdentity,
+    ) -> Result<BundleIdentity> {
+        let pkg_version = self.package_version(version);
+        verify_bundle_chain_shape(bundle, version, &pkg_version, identity, self.tag_segments())
     }
 
     /// 缓存根(只读展示用;UI 的「删缓存」按钮旁该告诉用户包躺在哪)。
@@ -1065,7 +1182,7 @@ impl PackageCache {
     }
 
     fn version_dir(&self, version: &str) -> Result<PathBuf> {
-        check_version_shape(version)?;
+        self.check_shape(version)?;
         Ok(self.root.join(version))
     }
 
@@ -1075,7 +1192,7 @@ impl PackageCache {
     /// 组合足以让并发/先后 attempt 互不撞名(缓存层并发已被单槽租约串行化,
     /// 后缀只防同进程重试残留)。
     fn staging_dir(&self, version: &str) -> Result<PathBuf> {
-        check_version_shape(version)?;
+        self.check_shape(version)?;
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -1092,9 +1209,12 @@ impl PackageCache {
     ///
     /// 1. 版本形状闸(路径注入防线,manager.go:127-129);
     /// 2. sha256 形状闸(remote.go:29,34;非法摘要不进缓存);
-    /// 3. 资产名必须等于 `msix::expected_asset_name(version)`
+    /// 3. 资产名必须等于**本根形制派生出的精确名**([`PackageCache::expected_asset`]:
+    ///    旧构造走 `msix::expected_asset_name(version)`,按 spec 建的根走
+    ///    `msix::expected_asset_name_from(pattern, version)`)
     ///    (remote.go:172-178「精确名匹配」,`.xml`/`_Binaries.zip`/`NanaZipPreview_*`
-    ///    等旁系资产到这一步就断);
+    ///    等旁系资产到这一步就断;translucenttb 的恒定名 `bundle.msixbundle` 则要求
+    ///    **逐字等于声明名**,同一 release 并列的便携 zip/`.appinstaller`/`*.appx` 照样断);
     /// 4. staging `.installing-<ver>-*` 落子副本(源文件**不动**,成功后也不删——
     ///    与 hanxi 直接下到 staging 的差异:我们的下载端是 fetch 的通用
     ///    `.part`→rename,不能强求它下进缓存 staging);
@@ -1123,9 +1243,9 @@ impl PackageCache {
                 if lease.is_read_only() { "(只读)" } else { "" }
             )));
         }
-        check_version_shape(version)?;
+        self.check_shape(version)?;
         let sha = check_sha256_shape(&expect.sha256)?;
-        let asset = msix::expected_asset_name(version);
+        let asset = self.expected_asset(version)?;
         let src_name = source
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -1174,7 +1294,7 @@ impl PackageCache {
             }
             // verify-bundle:双层核验全链(manager.go:165-167)
             lease.check_live()?;
-            let bi = verify_bundle_chain(&staged_bundle, version, identity)?;
+            let bi = self.verify_bundle(&staged_bundle, version, identity)?;
             // meta.json 进 staging,路径字段写 final(hanxi manager.go:177-183)
             let final_dir = absolute_lexical(&self.version_dir(version)?);
             let meta = CachedPackage {
@@ -1223,7 +1343,7 @@ impl PackageCache {
         };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if !e.path().is_dir() || check_version_shape(&name).is_err() {
+            if !e.path().is_dir() || self.check_shape(&name).is_err() {
                 continue;
             }
             // 静默跳过失败条目:原因留在本层不外溢(manager.go:48-51)
@@ -1314,7 +1434,7 @@ impl PackageCache {
                 got,
             });
         }
-        let bi = verify_bundle_chain(&clean_path, version, identity)?;
+        let bi = self.verify_bundle(&clean_path, version, identity)?;
         cached.architectures = bi.architectures;
         cached.path = clean_path;
         cached.dir = clean_dir;
@@ -1338,7 +1458,7 @@ impl PackageCache {
             package_family: identity.package_family.clone(),
             publisher: identity.publisher.clone(),
             app_id: identity.main_app_id.clone(),
-            expected_version: version.to_string(),
+            expected_version: self.package_version(version),
             allow_downgrade,
             architectures: cached.architectures.clone(),
             verification_mode: cached.verification_mode.clone(),
@@ -2306,6 +2426,153 @@ mod tests {
         assert_eq!(v["architectures"][0].as_str().unwrap(), "x64");
         assert_eq!(v["verificationMode"].as_str().unwrap(), VERIFICATION_MODE);
         assert!(v["cachedAt"].as_str().unwrap().ends_with('Z'));
+        drop(lease);
+    }
+
+    /// **第二家形制的缓存根**:恒定资产名 `bundle.msixbundle` + 两段 tag `2026.4`
+    /// + 清单里的四段版本 `2026.4.0.0`。钉四件事:
+    ///
+    /// - ① 本家装得进、列得出、删得掉(缺口 1+2 打通的正向证据);
+    /// - ② 计划里的回查期望值补齐成包注册形制(缺口 3 的引擎侧半步);
+    /// - ③ 第一家旧根对同一串**仍然拒**(形状闸与精确名闸两道都在,通用面没把它们放宽);
+    /// - ④ 本家根对别家文件名、对不合形的四段串、对清单版本不补齐的包**全部拒**
+    ///   (归一只发生在取数,不发生在比较)。
+    #[test]
+    fn second_family_shape_commits_while_old_gates_stay_closed() {
+        use crate::spec::MsixShape;
+        const TTB_NAME: &str = "28017CharlesMilette.TranslucentTB";
+        const TTB_PUB: &str = "CN=04797BBC-C7BB-462F-9B66-331C81E27C0E";
+        const TTB_APP: &str = "TranslucentTB";
+        const TTB_TAG: &str = "2026.4";
+        const TTB_PKG: &str = "2026.4.0.0";
+        fn ttb_id() -> PackageIdentity {
+            PackageIdentity {
+                package_name: TTB_NAME.into(),
+                package_family: format!("{TTB_NAME}_v826wp6bftszj"),
+                publisher: TTB_PUB.into(),
+                main_app_id: TTB_APP.into(),
+            }
+        }
+        fn shape() -> MsixShape {
+            MsixShape {
+                tag_segments: 2,
+                asset_pattern: "bundle.msixbundle".into(),
+            }
+        }
+        /// 造一个本家形制的真 bundle(外层清单 + 内层 msix 都写四段包版本)。
+        /// `pkg_ver` 故意可传:传 tag 原值就能验"清单版本仍按全等钉死"。
+        fn ttb_bundle(dir: &Path, file: &str, pkg_ver: &str) -> PathBuf {
+            let inner = zip_bytes(&[
+                (
+                    "AppxManifest.xml",
+                    app_manifest("x64", &[TTB_APP], TTB_NAME, TTB_PUB, pkg_ver).as_bytes(),
+                ),
+                (
+                    "Assets/Assets.zip",
+                    b"PAYLOAD-MARKER-TTB0000000000000000000000000",
+                ),
+            ]);
+            let outer_manifest = format!(
+                "<?xml version=\"1.0\"?>\n<Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\"><Identity Name=\"{TTB_NAME}\" Publisher=\"{TTB_PUB}\" Version=\"{pkg_ver}\" /><Packages><Package Type=\"application\" ARCH=\"x64\" URI=\"AppPackage-x64.msix\" /></Packages><Applications><Application Id=\"{TTB_APP}\" /></Applications></Package>"
+            );
+            let outer = zip_bytes(&[
+                (
+                    "AppxMetadata/AppxBundleManifest.xml",
+                    outer_manifest.as_bytes(),
+                ),
+                ("AppPackage-x64.msix", &inner),
+            ]);
+            let p = dir.join(file);
+            std::fs::write(&p, outer).unwrap();
+            p
+        }
+
+        // ── ①② 本家形制的根 ──────────────────────────────────────────────
+        let s = Scratch::new("ttbshape");
+        let c = PackageCache::with_shape(s.path(), "translucenttb", shape()).unwrap();
+        let b = ttb_bundle(s.path(), "bundle.msixbundle", TTB_PKG);
+        let lease = c.lease(OpKind::Install).unwrap();
+        let m = c
+            .commit(TTB_TAG, &b, &expect_of(&b), &ttb_id(), &lease)
+            .unwrap();
+        assert_eq!(m.version, TTB_TAG, "账上存上游 tag 原值(版本表直显它)");
+        assert!(
+            m.path.ends_with("bundle.msixbundle"),
+            "落盘名 = 本家恒定资产名:{}",
+            m.path.display()
+        );
+        drop(lease);
+        let plan = c.plan_install(TTB_TAG, &ttb_id(), false).unwrap();
+        assert_eq!(
+            plan.expected_version, TTB_PKG,
+            "回查期望值必须是包注册形制(否则 version_equal_gate 永假)"
+        );
+        let listed: Vec<String> = c
+            .list_cached(&ttb_id())
+            .unwrap()
+            .into_iter()
+            .map(|x| x.version)
+            .collect();
+        assert_eq!(listed, vec![TTB_TAG.to_string()], "缓存轴不再静默跳过");
+        assert!(c.remove_cached(TTB_TAG).unwrap(), "删缓存过同款形状闸");
+        assert!(c.list_cached(&ttb_id()).unwrap().is_empty());
+
+        // ── ③ 第一家旧根:同一串照样两道都挡 ────────────────────────────
+        let o = Scratch::new("ttbonlegacy");
+        let legacy = PackageCache::new(o.path(), "nanazip").unwrap();
+        let bad = ttb_bundle(o.path(), "bundle.msixbundle", TTB_PKG);
+        let lease = legacy.lease(OpKind::Install).unwrap();
+        let e = legacy
+            .commit(TTB_TAG, &bad, &expect_of(&bad), &identity(), &lease)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("四段"), "第一家根仍按四段拒:{e}");
+        // 四段版本号 + 本家文件名 ⇒ 形状过了但精确名必须拒(精确名闸没被摘掉)
+        let e = legacy
+            .commit(VER, &bad, &expect_of(&bad), &identity(), &lease)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("精确名闸"), "第一家根仍吃精确名:{e}");
+        assert!(e.contains(msix::expected_asset_name(VER).as_str()));
+        drop(lease);
+        assert!(legacy.list_cached(&identity()).unwrap().is_empty());
+
+        // ── ④ 本家根的反向档:别家名 / 四段串 / 清单版本不补齐 ──────────
+        let n = Scratch::new("ttbguards");
+        let c2 = PackageCache::with_shape(n.path(), "translucenttb", shape()).unwrap();
+        let lease = c2.lease(OpKind::Install).unwrap();
+        // 别家文件名(内容是合格的 TTB 包)也必须拒
+        let foreign = ttb_bundle(n.path(), "NanaZip_2026.4.msixbundle", TTB_PKG);
+        let e = c2
+            .commit(TTB_TAG, &foreign, &expect_of(&foreign), &ttb_id(), &lease)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("精确名闸"), "{e}");
+        // 四段串塞进两段家族的形状闸:仍拒(段数按声明,不是"看着像就收")
+        let ok = ttb_bundle(n.path(), "bundle.msixbundle", TTB_PKG);
+        let e = c2
+            .commit(TTB_PKG, &ok, &expect_of(&ok), &ttb_id(), &lease)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("两段"), "{e}");
+        for evil in ["../x", "2026", "2026.4.5", "2026.4-rc", "2026.04"] {
+            assert!(
+                c2.commit(evil, &ok, &expect_of(&ok), &ttb_id(), &lease)
+                    .is_err(),
+                "{evil:?} 不该过两段形状闸"
+            );
+        }
+        // 清单版本写成**另一个合格四段号**(`2026.4.1.0` ≠ 补齐出来的 `2026.4.0.0`)
+        // ⇒ 身份钉死这条防线照样拒它:归一只改"期望值怎么算",不改"必须逐字全等"。
+        // (写成两段号会更早被 `inspect_bundle` 自己的四段闸挡下,那条同样有测试覆盖。)
+        // 文件名仍须是本家精确名,所以这份夹具放在另一个临时目录里(同目录会撞名)。
+        let n2 = Scratch::new("ttbsloppy");
+        let sloppy = ttb_bundle(n2.path(), "bundle.msixbundle", "2026.4.1.0");
+        let e = c2
+            .commit(TTB_TAG, &sloppy, &expect_of(&sloppy), &ttb_id(), &lease)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("Bundle 身份不匹配"), "{e}");
         drop(lease);
     }
 }
