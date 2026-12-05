@@ -13,7 +13,7 @@
 //    焦点环配色与按钮同一档(浅 α.8 / 深 α.65,hanxi tokens.css:121/286)。
 //    缺 Theme.focus_ring token,已上报主会话;这里先按同一式子合成,不是魔法数。
 import { Theme } from "../theme.slint";
-import { Glyphs } from "button.slint";
+import { IconLookup } from "button.slint";
 import { NavPhotos } from "app-icons.slint";
 import { VersionBadge, FormChip } from "badges.slint";
 
@@ -121,7 +121,7 @@ export component ModuleCardRow inherits Rectangle {
                     height: Theme.btn_icon_size;
                     viewbox-x: 0; viewbox-y: 0;
                     viewbox-width: 16; viewbox-height: 16;
-                    commands: Glyphs.commands(Glyphs.by_name(root.card.icon));
+                    commands: IconLookup.commands(root.card.icon); // 与侧栏同一份查找规则(button.slint::IconLookup)
                     stroke: Theme.text_2;
                     stroke-width: Theme.btn_icon_stroke;
                     stroke-line-cap: round;
@@ -182,3 +182,4 @@ export component ModuleCardRow inherits Rectangle {
         }
     }
 }
+

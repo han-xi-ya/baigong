@@ -28,9 +28,10 @@ export { NavWords } from "components/navrail.slint";
 export { Glyphs, BtnGlyph } from "components/button.slint";
 // NavPhotos 再导出:C13-N9 回归闸要调 photo() 验入库轨像素命中/未命中为像(app-icons.slint)。
 export { NavPhotos } from "components/app-icons.slint";
-// GroupGlyphs 再导出:N8 尾巴的回归闸要直接调 has()/commands() 验六枚组头图柄在册
-// (path 表单源仍是 navrail.slint,这里只为 Rust 侧可调用 —— 与 NavWords/NavPhotos 同口径)。
-export { GroupGlyphs } from "components/navrail.slint";
+// GroupGlyphs/IconLookup 再导出:N8 尾巴的回归闸要直接调 has()/commands() 验六枚组头图柄
+// 在册,并验「侧栏与卡片走同一份查找规则」(path 表单源在 button.slint,这里只为 Rust 侧
+// 可调用 —— 与 NavWords/NavPhotos 同口径)。
+export { GroupGlyphs, IconLookup } from "components/button.slint";
 // S1/S2 spike 件(判据用;产品件波 1 另立)
 export { WheelWindow, ImeProbe } from "spike.slint";
 
@@ -398,3 +399,4 @@ export component AppWindow inherits Window {
         }
     }
 }
+

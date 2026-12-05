@@ -214,6 +214,14 @@
 | 数字单源 | `docs/FACTS.md` 第 11 个数 `mem-budget-mib = 120`（值在 `xtask::perf::MEM_BUDGET_MIB`） | `gate(facts): OK (11 个数字单源全对)` |
 | 本批合计 | —— | `cargo xtask check` **EXIT=0**：**620 passed / 0 failed / 25 ignored**；闸门六道（方向/unsafe/方言/体积/release档/数字）+ 手动 `perf` |
 
+### 2.5.15 2026-12-06 夜间批 11 收尾 · 图柄查找规则收口成一个函数（主会话自做，机主截图前抓到的分叉）
+
+| 面 | 落点 | 实测证据 |
+|---|---|---|
+| 分叉怎么来的 | 今晚把组头六枚名放行进 `ICON_ATLAS` 后，`nav_icon("openidea")` 从 `box` 升到 `code`。侧栏 `RailRow` 写的是**两级分派**（先 `GroupGlyphs` 后 `Glyphs`），首页 `module-card` 写的是**单级**（只 `Glyphs`）—— 同一个模块在同一屏两张脸：组头尖括号、卡片通用盒 | 截图对比：`target/navB-groups.png`（浅色，OpenIDEA 卡片 = 盒）与 `target/navC-groups-dark.png`（深色同样 = 盒；顺带证明六枚组头在深色下都可辨、主题持久化回执"主题已保存，重启后仍然有效"也在帧里） |
+| 收口 | `GroupGlyphs` 从 `navrail.slint` **搬进** `button.slint`（表内容与口径一字未改），新增 `export global IconLookup.commands(name)` = 唯一分派规则；`RailRow` 与 `module-card` 都改调它；`main.slint` 再导出改源并带上 `IconLookup` | 修后截图 `target/navD-card-fixed.png`：OpenIDEA 卡片与开发者工具组头**同一枚**尖括号。判据补进 `ui_navigation::group_glyph_scenarios` 第④段：池内名经 `IconLookup` 与直接查池结果必须相等、非池名必须等于 `Glyphs` 档、陌生名必须落 generic box 不为空 |
+| 为什么值得单独记一节 | 这是"同一规则写两遍"的**现行案例**：两处都当时正确，改动其中一处依赖的事实（一个解析值升进池子）后立刻分叉，而且**没有任何测试会红** —— 直到有人看图。与档案 #2 同族 | `cargo test -p bg-app --test ui_navigation` 绿；`cargo xtask check` **EXIT=0，620 passed / 0 failed / 25 ignored** |
+
 ## 3. 既有 spike 的证据级别
 
 | 验证项 | 仓内记录 | 可以复用的结论 | 不能据此签收的部分 |

@@ -1769,4 +1769,35 @@ fn group_glyph_scenarios() {
         let g = groups.row_data(i).expect("行必在");
         assert!(!g.icon.is_empty(), "组 {} 的 icon 空 = 缺图空白格", g.key);
     }
+    // ④ 查找规则**只有一份**(2026-12-06 收口)。侧栏 RailRow 与首页 module-card 都调
+    //   `IconLookup.commands(name)`;它内部分两级:池内名走 GroupGlyphs,其余走 Glyphs。
+    //   为什么要单独钉:分派规则一旦在两处各写一遍,就会在"某个解析值新升进池子"那一刻
+    //   分叉 —— 实测踩过:openidea 的 nav_icon 从 box 升到 code 之后,组头是尖括号、
+    //   首页卡片还是通用盒(证据 target/navB-groups.png)。下面三条把规则本身钉死。
+    let lk = ui.win.global::<ui_lib::IconLookup>();
+    let gl = ui.win.global::<ui_lib::Glyphs>();
+    for meta in bg_modules::registry::GROUP_META {
+        assert_eq!(
+            lk.invoke_commands(meta.icon.into()),
+            gg.invoke_commands(meta.icon.into()),
+            "池内名 {:?} 经 IconLookup 与直接查池结果不同 = 两级分派被改动过",
+            meta.icon
+        );
+        assert!(
+            !lk.invoke_commands(meta.icon.into()).is_empty(),
+            "IconLookup 对在册名 {:?} 给出空 path(渲染即空气)",
+            meta.icon
+        );
+    }
+    // 非池名必须原样落到通用矢量档,且 box 回落永不为空
+    assert_eq!(
+        lk.invoke_commands("refresh".into()),
+        gl.invoke_commands(gl.invoke_by_name("refresh".into())),
+        "非池名没走 Glyphs 档"
+    );
+    assert_eq!(
+        lk.invoke_commands("whoever".into()),
+        gl.invoke_commands(ui_lib::BtnGlyph::Box),
+        "陌生名必须落 generic box,不许空白"
+    );
 }
