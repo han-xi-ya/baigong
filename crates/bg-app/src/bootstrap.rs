@@ -370,17 +370,29 @@ async fn dispatch_hosted(
         HostedCommand::Activate if package => {
             crate::pkgchan::activate(spec, crate::pkgchan::system_probe()).await
         }
-        // 安装 / 卸载 / 启动 / 停止:包渠道的装卸链**还没接线**(D39 只做了只读那半)。
-        // 在这里就拒,不落到 Tree/Guard 拿空 exe 目录做无意义动作;拒语点名"哪一半没接",
-        // 机主才知道是没做而不是坏了(档案 #32:不许把未实现当成功)。
-        HostedCommand::Install { .. }
-        | HostedCommand::Uninstall { .. }
-        | HostedCommand::Start
-        | HostedCommand::Stop
-            if package =>
-        {
+        // 包渠道的四个动词分档(2026-12-06 装卸半步开工):
+        // 安装 / 卸载 / 删缓存:包渠道走**包注册 + 原包缓存**那条链(编排单源在 `pkgchan`,
+        // 引擎侧 packagecache::lease→commit→plan_install→deploy + apppackage::install_with)。
+        // 启动 / 停止仍然拒:包渠道零托管进程,没有可启停的对象(档案 #32:不拿空 exe
+        // 目录去 Guard 上做无意义动作;拒语点名"哪一半没有")。
+        HostedCommand::Install { version } if package => {
+            hosted_install_package(core, request_id, &tree, spec, version.clone()).await
+        }
+        HostedCommand::Uninstall { version } if package => {
+            hosted_uninstall_package(core, &tree, spec, version).await
+        }
+        // 第四个动词:**删缓存**。宾语必填(空串在 `pkgchan::remove_cache` 里拒),
+        // 且与卸载互不代做 —— 这里只调删缓存那条链,不碰注册。
+        HostedCommand::RemoveCache { version } if package => {
+            hosted_remove_cache_package(core, &tree, spec, version).await
+        }
+        HostedCommand::Start | HostedCommand::Stop if package => {
             crate::pkgchan::refuse(spec, hosted_call_name(call))
         }
+        HostedCommand::RemoveCache { .. } => Reply::err(
+            "删除安装包缓存只对包渠道形态(MSIX)有意义:解包形态的缓存就是落位目录,请用「卸载」"
+                .to_string(),
+        ),
         HostedCommand::Install { version } => {
             hosted_install(core, request_id, &tree, spec, version.clone()).await
         }
@@ -398,6 +410,8 @@ fn hosted_call_name(call: &HostedCommand) -> &'static str {
         HostedCommand::ListRemote => "远端版本列表",
         HostedCommand::Install { .. } => "安装",
         HostedCommand::Uninstall { .. } => "卸载",
+        // 与泵侧 `action_name` 同一句话(「删除安装包缓存」),两处字面不许各写一遍
+        HostedCommand::RemoveCache { .. } => "删除安装包缓存",
         HostedCommand::Start => "启动",
         HostedCommand::Stop => "停止",
         HostedCommand::Activate => "激活",
@@ -525,6 +539,15 @@ async fn hosted_action(
     // 不接管 = 原样落 `Module::rpc`,由方言层给"给人看的中文"拒语,不假成功。
     if !crate::host_view::serviceable(spec, method) {
         return None;
+    }
+    // ── 包渠道形态(MSIX)的动作分叉:**算 exe_dir 之前**就要走 ──
+    // 这条形态的本地轴不在目录树里。不先分叉会怎样:
+    // - `open_dir` 拿"落位目录读不出来"当原因报错(它本来就没有落位目录),而真相是缓存根;
+    // - `set_active` 去写一个没人读的 active.txt 指针(在册版本一字未变);
+    // - `uninstall` 去删一个不存在的版本目录,还回执"已卸载"。
+    // 三条都是假动作,所以判据必须在源头分叉,不在下游打补丁(档案 #32)。
+    if crate::pkgchan::is_package_channel(spec) {
+        return hosted_action_package(core, tree, spec, method, args).await;
     }
     // 落位根:未装 = Ok(None);树判读失败 = Err(两种事实不许共用一句"请先下载")
     let exe_dir: Option<std::path::PathBuf> = match tree.current_exe_dir() {
@@ -680,6 +703,57 @@ async fn hosted_action(
             let action = spec.actions.iter().find(|a| a.id == method)?;
             Some(win_command_flow(core, exe_dir, spec, action, cmd).await)
         }
+    }
+}
+
+/// 包渠道形态的**动作通道**分叉(`Command::Module` 这条路,与 `dispatch_hosted` 的
+/// 类型化命令共用同一批编排函数,判据不分叉)。
+///
+/// 只有四个动词有实现;其余一律 `None` = 不归引擎管,原样落方言层拒语(宁拒不假)。
+async fn hosted_action_package(
+    core: &Arc<Core>,
+    tree: &Tree<'_>,
+    spec: &'static bg_artifact::spec::Spec,
+    method: &str,
+    args: &serde_json::Value,
+) -> Option<Reply> {
+    match method {
+        // 「打开目录」在这条形态指**安装包缓存根**:部署面在
+        // `C:\Program Files\WindowsApps`(系统地盘,红线只读,也压根不该给用户当"安装目录"开),
+        // 而 `versions/nanazip/<ver>/` 这种落位目录**不存在**。指缓存根才是用户能自己去查的那一处。
+        "open_dir" => {
+            // `spawn_blocking` 要 'static:克隆 Arc 进闭包(缓存视图在 blocking 线程现造,
+            // 与 `local_facts` 同一形制 —— 不在 async worker 上做磁盘/外壳调用)
+            let core = core.clone();
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    crate::pkgchan::open_cache_dir(
+                        &*crate::pkgchan::system_packages(spec, core.versions_root.clone()),
+                        crate::pkgchan::system_reveal(),
+                    )
+                })
+                .await
+                .unwrap_or_else(|e| Reply::err(format!("打开缓存目录任务崩溃:{e}"))),
+            )
+        }
+        // 包渠道没有"当前使用版本"指针:真相是包注册。拒,并说清为什么(见 pkgchan 文档)。
+        "set_active" => Some(crate::pkgchan::refuse_set_active(spec)),
+        "uninstall" => {
+            let Some(_permit) = HostedPermit::acquire(core, spec.id) else {
+                return Some(busy_note(spec.name_cn));
+            };
+            // 无宾语不猜:空版本直接进 `pkgchan::uninstall`,它按"必须指名版本"拒
+            let version = arg_version(args).unwrap_or_default();
+            Some(hosted_uninstall_package(core, tree, spec, &version).await)
+        }
+        "packages.remove_cache" => {
+            let Some(_permit) = HostedPermit::acquire(core, spec.id) else {
+                return Some(busy_note(spec.name_cn));
+            };
+            let version = arg_version(args).unwrap_or_default();
+            Some(hosted_remove_cache_package(core, tree, spec, &version).await)
+        }
+        _ => None,
     }
 }
 
@@ -1858,6 +1932,291 @@ async fn hosted_install(
     }))
 }
 
+// ══ 包渠道(MSIX)的装卸半步:装配段(网络 + 下载)+ 编排段(pkgchan)══════════
+//
+// 分工(与 `install_by_channel` 那一节的形态分叉同构,但**账本不同**):包渠道零落位目录、
+// 零 `meta.json` 版本账,已装真相是包注册,所以这里**不进 Tree 的事务**,只借它的目录名
+// 做体积失效。判据(装后回查、渠道红线、档位话术)全部在 `crate::pkgchan`,本节的三条
+// 装配段负责网络那半:候选闸 → 受理闸(先闸后花钱)→ 下原包 → 交编排段。
+
+/// 包渠道安装链。顺序刻意是 **候选闸 → 渠道红线 → 下载**:
+/// 机主机器上的 NanaZip 就是商店版(D36 实测 `SignatureKind=Store`),`Add-AppxPackage`
+/// 顶上去会动到他日用的那份 —— 先拒掉才谈得上"一分钱流量都不消耗"
+/// (顺序判据同 B8 磁盘预检:不足时开链前就拒)。
+async fn hosted_install_package(
+    core: &Arc<Core>,
+    request_id: u64,
+    tree: &Tree<'_>,
+    spec: &'static bg_artifact::spec::Spec,
+    version: Option<String>,
+) -> Reply {
+    // D33:取消位在入口就登记(远端一次往返要几百毫秒~几秒,晚登记期间点「取消」
+    // 会打到一张空表上,那正是这条判据要禁的假回执)
+    let ticket = crate::installctl::begin(spec.id);
+    let cancel = ticket.cancel.clone();
+    let ops = crate::pkgchan::system_packages(spec, core.versions_root.clone());
+    let want_label = version.as_deref().unwrap_or("最新").to_string();
+    if cancel.is_cancelled() {
+        return Reply::err(format!(
+            "{}安装 {want_label}(未开始下载)",
+            bg_artifact::Error::CANCELLED_PREFIX
+        ));
+    }
+    let list = match fetch::releases(&spec.source).await {
+        Ok(l) => l,
+        Err(e) => return Reply::err(e),
+    };
+    // 入列闸单源在方言:非 Draft ∧ 非 Prerelease ∧ 四段 tag ∧ 精确名 ∧ GitHub sha256 合规
+    let candidates = bg_modules::nanazip::gate_releases(&list);
+    let cand = match version.as_deref() {
+        Some(v) => match candidates.iter().find(|c| c.version == v).cloned() {
+            Some(c) => Some(c),
+            None => {
+                // 指名那一版被闸掉 ⇒ 说清是哪一重挡的。**不许"退而装最新"**:那是换宾语
+                let why = list
+                    .iter()
+                    .find(|r| r.version == v || r.tag == v)
+                    .map(rejection_note)
+                    .unwrap_or_else(|| "远端列表里没有这一版".to_string());
+                return Reply::err(format!("{} 版本 {v} 不可装:{why}", spec.name_cn));
+            }
+        },
+        None => candidates.first().cloned(),
+    };
+    let Some(cand) = cand else {
+        return Reply::err(format!(
+            "{} 远端没有可装的 stable 版本(候选全被入列闸挡下:非 Draft ∧ 非 Prerelease ∧ \
+             四段 tag ∧ 精确名 NanaZip_<tag>.msixbundle ∧ sha256 合规)",
+            spec.name_cn
+        ));
+    };
+    let url = list
+        .iter()
+        .find(|r| r.version == cand.version || r.tag == cand.version)
+        .and_then(|r| r.assets.iter().find(|a| a.name == cand.asset))
+        .and_then(|a| {
+            a.browser
+                .clone()
+                .filter(|b| !b.trim().is_empty())
+                .or_else(|| Some(a.url.clone()))
+        })
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty());
+    // D45:引擎定出来的版本号回灌给界面(「装最新」档提交时界面手里没有版本号,
+    // 版本行标不出「下载中」也就没有那颗取消钮)
+    core.router.emit(Event::InstallTarget {
+        request_id,
+        module: spec.id.to_string(),
+        version: cand.version.clone(),
+    });
+    // 受理闸(§4.6 双闸的第一道;编排段里还有部署前竞态复查询那一读)
+    match crate::pkgchan::preflight_install(spec, &*ops, &cand.version) {
+        Err(r) => return r,
+        Ok(crate::pkgchan::Preflight::Already {
+            version,
+            package_full_name,
+        }) => {
+            return crate::pkgchan::already_installed_reply(
+                spec,
+                &crate::pkgchan::cache_root_of(&*ops),
+                &version,
+                &package_full_name,
+            )
+        }
+        Ok(crate::pkgchan::Preflight::Proceed) => {}
+    }
+    let Some(url) = url else {
+        return Reply::err(format!(
+            "{} {} 的可下载直链取不到(候选有资产名却没有 url,不拿猜出来的地址去下载)",
+            spec.name_cn, cand.version
+        ));
+    };
+    let dir = core.versions_root.join(".downloads").join(spec.id);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return Reply::err(format!("下载目录: {e}"));
+    }
+    // 落盘名必须是资产原名:引擎 `PackageCache::commit` 的精确名闸读的就是文件名
+    // (`remote.go:172-178`「NanaZip_<tag>.msixbundle」)。便携通道那套
+    // `模块__版本__资产名` 前缀对包渠道无意义 —— 它不进 versions/<module>/<ver> 落位。
+    let name = bg_artifact::msix::expected_asset_name(&cand.version);
+    let dest = dir.join(&name);
+    sweep_package_scratch(&dir, &name);
+    // 磁盘预检(同 B8):包渠道只缓存原包、不解包落位,但预算仍按"包 + 落位"算,
+    // 宁可保守 —— 部署栈自己还要在 WindowsApps 里放一份展开件(装配根看不到那本账)
+    let free = bg_win32::volume::free_bytes(&dir).ok();
+    let disk = fetch::DiskBudget::for_download(free, cand.size.unwrap_or(0));
+    let opts = fetch::DownloadOpts {
+        disk,
+        ..Default::default()
+    };
+    let router = core.router.clone();
+    let module = spec.id.to_string();
+    let cancel_dl = cancel.clone();
+    let sha = cand.sha256.clone();
+    let tmp = dest.clone();
+    let size_hint = cand.size;
+    let dl = tokio::task::spawn_blocking(move || {
+        fetch::download_blocking(
+            &url,
+            Some(sha.as_str()),
+            &tmp,
+            &cancel_dl,
+            &opts,
+            |done, total| {
+                router.emit_buffered(Event::Progress {
+                    request_id,
+                    task: format!("{module}:install"),
+                    module: module.clone(),
+                    done,
+                    total,
+                    desc: format!("下载 {name}"),
+                });
+            },
+        )
+    })
+    .await;
+    let dl = match dl {
+        Ok(r) => r,
+        Err(e) => Err(bg_artifact::Error::Tx(format!("blocking join: {e}"))),
+    };
+    let expect_size = match size_hint {
+        // 上游声明值优先(信任根的第一半);没声明就按落盘实测 —— 引擎的 size 闸
+        // 退化成"与下载器一致",而 sha256 仍是硬闸。**不许拿 0 去比**:那会把"上游
+        // 没填 size 字段"说成"下载坏了",是档案 #32 那一族假账。
+        Some(0) | None => std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0),
+        Some(n) => n,
+    };
+    if let Err(e) = dl {
+        let _ = std::fs::remove_file(&dest);
+        return Reply::err(match &e {
+            bg_artifact::Error::Cancelled => format!(
+                "{}安装 {}(未写入缓存)",
+                bg_artifact::Error::CANCELLED_PREFIX,
+                cand.version
+            ),
+            other => format!("下载失败: {other}"),
+        });
+    }
+    // 编排段:缓存提交(原样,不改写不重打包)→ 部署 → **装后回查包注册**
+    let ops2 = ops.clone();
+    let cancel2 = cancel.clone();
+    let ver = cand.version.clone();
+    let sha2 = cand.sha256.clone();
+    let dest2 = dest.clone();
+    let ran = tokio::task::spawn_blocking(move || {
+        crate::pkgchan::install_from_bundle(
+            spec,
+            &*ops2,
+            &ver,
+            &dest2,
+            expect_size,
+            &sha2,
+            &cancel2,
+        )
+    })
+    .await;
+    // 缓存层已经把原包**复制**进可信缓存(原子提交),下载位到此无用;失败路径同样删,
+    // 免得每装失败一次就在 `.downloads` 里留一份几百 MB 的裸包
+    let _ = std::fs::remove_file(&dest);
+    let reply = match ran {
+        Ok(r) => r,
+        Err(e) => Reply::err(format!("安装任务崩溃:{e}")),
+    };
+    if !reply.is_err() {
+        crate::sizes::invalidate(&tree.module_dir());
+    }
+    reply
+}
+
+/// 包渠道卸载:**仅回收当前用户的包注册**,缓存保留(hanxi `service.go:166,348`)。
+/// 回执必须点名缓存路径 —— 判据与话术单源在 `pkgchan::uninstall`,这里只跑线程形状。
+async fn hosted_uninstall_package(
+    core: &Arc<Core>,
+    tree: &Tree<'_>,
+    spec: &'static bg_artifact::spec::Spec,
+    version: &str,
+) -> Reply {
+    let ops = crate::pkgchan::system_packages(spec, core.versions_root.clone());
+    let want = version.to_string();
+    let ran =
+        tokio::task::spawn_blocking(move || crate::pkgchan::uninstall(spec, &*ops, &want)).await;
+    let reply = match ran {
+        Ok(r) => r,
+        Err(e) => Reply::err(format!("卸载任务崩溃:{e}")),
+    };
+    // 注册轴变了(缓存没变),总览与徽标都要重读;体积账只在缓存真被删过时才作废,
+    // 这里统一失效一次:卸载后 WindowsApps 那份展开件消失,是机主看得见的磁盘事实
+    crate::sizes::invalidate(&tree.module_dir());
+    reply
+}
+
+/// 包渠道**删缓存**:第四个动词,与卸载互不代做(红线)。
+/// 只删 `versions/<module>/packages/<ver>/`,**不碰包注册** —— 这条链上没有查询/注销调用。
+async fn hosted_remove_cache_package(
+    core: &Arc<Core>,
+    tree: &Tree<'_>,
+    spec: &'static bg_artifact::spec::Spec,
+    version: &str,
+) -> Reply {
+    let ops = crate::pkgchan::system_packages(spec, core.versions_root.clone());
+    let want = version.to_string();
+    let ran =
+        tokio::task::spawn_blocking(move || crate::pkgchan::remove_cache(spec, &*ops, &want)).await;
+    let reply = match ran {
+        Ok(r) => r,
+        Err(e) => Reply::err(format!("删缓存任务崩溃:{e}")),
+    };
+    // 改了磁盘事实(MUTATING_ACTIONS 已登记 `packages.remove_cache`):缓存目录变小,
+    // 失效点唯一在这里,两条入口(类型化命令 / 动作通道)共用
+    if !reply.is_err() {
+        crate::sizes::invalidate(&tree.module_dir());
+    }
+    reply
+}
+
+/// 入列被拒的**人话**原因(闸序与判据单源在方言 `stable_candidate`,这里只翻档位,
+/// 不重抄第二条判据:档案 #2)。
+fn rejection_note(release: &bg_artifact::fetch::Release) -> String {
+    match bg_modules::nanazip::stable_candidate(release) {
+        // 已合格 = 版本串写法不同(如 tag 带前缀),如实说
+        Ok(_) => "该版本已过入列闸,但列表里没有同名条目".to_string(),
+        Err(bg_modules::nanazip::Rejection::Draft) => "上游标记为草稿(Draft)".to_string(),
+        Err(bg_modules::nanazip::Rejection::Prerelease) => {
+            "上游标记为预发布(Prerelease),stable-only 闸出局".to_string()
+        }
+        Err(bg_modules::nanazip::Rejection::TagShape) => {
+            "tag 不是四段版本号(`^\\d+\\.\\d+\\.\\d+\\.\\d+$`)".to_string()
+        }
+        Err(bg_modules::nanazip::Rejection::MissingAsset) => {
+            "缺精确名 `NanaZip_<tag>.msixbundle` 资产(`.xml`/`_Binaries.zip`/`NanaZipPreview_*` 不算)".to_string()
+        }
+        Err(bg_modules::nanazip::Rejection::Digest) => {
+            "GitHub 资产缺合规 sha256 摘要 —— 无摘要不入列(宁缺毋假)".to_string()
+        }
+    }
+}
+
+/// 包渠道下载位的**同版本外**残件清理:`.downloads/<module>/` 下只留本次目标那一个文件名。
+/// 与 [`sweep_other_versions`] 同一判据(引擎只管自己那一份,跨版本的账只有装配根认得),
+/// 但包渠道的落盘名是资产原名(B8 续传按 dest 记账,名字稳定才可认领)。
+fn sweep_package_scratch(dir: &std::path::Path, keep: &str) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        if e.file_name().to_string_lossy() == keep {
+            continue;
+        }
+        let p = e.path();
+        // `.part` / `.resume.json` 半件账同样清:它们跟着 dest 走,版本换了就是废账
+        let _ = if p.is_dir() {
+            std::fs::remove_dir_all(&p)
+        } else {
+            std::fs::remove_file(&p)
+        };
+    }
+}
+
 // ══ 非解包形态的安装通路(MSI 管理提取 / NSIS 静默 / 裸 EXE 交付)═════════════
 //
 // 判据本体在 `bg_win32::{msiexec, nsis}`(定形 argv、原始命令行 `/S /D=`、退出码分族、
@@ -2215,20 +2574,63 @@ fn install_bare_exe(
         .ok_or_else(|| bg_artifact::Error::Tx(format!("资产名不能用作落盘文件名: {asset_name:?}")))?
         .to_string_lossy()
         .into_owned();
-    // 布局锚点必须认得这枚交付件:`installed_dirs()` 按目录名认「已装」,而
-    // `current_version()`/`set_active` 判「这一版可用」用的是 `layout.anchor`。
-    // 两者判据不同 = 一个引擎里两套真相,所以这里要求锚点**就是**交付文件名(大小写不限):
-    // 上游若逐版改名,spec 侧要么钉一个稳定交付名,要么把 anchor 填成本次的文件名。
+    // 布局锚点必须认得**落盘名**:`installed_dirs()` 按目录名认「已装」,而
+    // `current_version()`/`set_active` 判「这一版可用」用的是 `layout.anchor`
+    // (判据内核 `tree::has_anchor` 精确比文件名,没有 glob 回退 ⇒ 认不出就是没装)。
     if spec.layout.anchor.trim().is_empty() {
         return Err(bg_artifact::Error::Tx(
             "裸 EXE 形态要靠 layout.anchor 认「这一版可用」,锚点为空 ⇒ 落位后当前版本指针永远不认它 —— 宁拒不记".into(),
         ));
     }
-    if !file.eq_ignore_ascii_case(&spec.layout.anchor) {
+    // 落盘名 = `spec.process.exe`(与版本无关的**定名**);没声明定名才退回资产原名。
+    // 实证 hanxi `internal/modules/rufus/version/manager.go:21`「落盘定名(与版本无关)」与
+    // :231/:381:逐版改名的上游资产(rufus-<X.Y>p.exe)无论是下载还是导入本地,都直接落成
+    // `staging/rufus.exe`,账本 Entry(:275/:396)与寻径(:109/:304)三处都只认这个定名。
+    // 本仓 PortableZip 通路的账本 exe 同样取 `spec.process.exe`(见 `install_by_channel` 分支)。
+    // 为什么不能按"资产原名"落位:上游交付名逐版变(4.9→4.16 每版一枚),原名落位会让
+    // layout.anchor(已装真相)、meta.exe(账本)、`Tree::current_exe()`(= 版本目录 +
+    // process.exe,启动面)三处判据当场分家 ⇒ 任何"逐版改名的裸 EXE"家在这个引擎上都装不上。
+    // 那是引擎缺口,不是定名洁癖;补法是**按定名落位**,而不是放宽锚点判据。
+    let stable = spec.process.exe.trim();
+    let landed = if stable.is_empty() {
+        file.clone()
+    } else {
+        // 定名也只许是一枚裸文件名:spec 写成 `sub\tool.exe` 或 `C:x.exe` 就是把落位写出
+        // 托管根,与上面那道资产名取末段的闸同一条边界纪律(宁拒不猜,不替 spec 擦屁股)。
+        match Path::new(stable).file_name().filter(|n| !n.is_empty() && *n == stable) {
+            Some(name) => name.to_string_lossy().into_owned(),
+            None => {
+                return Err(bg_artifact::Error::Tx(format!(
+                    "spec.process.exe {stable:?} 不是一枚裸文件名(带路径或为空):裸 EXE 通路按定名落位,不接受带目录的定名 —— 宁拒不猜"
+                )))
+            }
+        }
+    };
+    if !landed.eq_ignore_ascii_case(&spec.layout.anchor) {
         return Err(bg_artifact::Error::Tx(format!(
-            "交付包名 {file:?} 与布局锚点 {:?} 不符:落位后「当前版本」指针认不出它 —— 请让上游每版用同一交付名,或把 layout.anchor 填成本次的交付文件名",
+            "裸 EXE 落盘名 {landed:?}(本次交付资产名 {file:?})与布局锚点 {:?} 不符:落位后「已装真相 / 账本 exe / 启动路径」三处会各说一套 —— 请把 spec.process.exe 与 layout.anchor 填成同一枚与版本无关的落盘定名(上游逐版改名时,别拿交付名当定名)",
             spec.layout.anchor
         )));
+    }
+    // 交付名仍要**同族**:改造前"资产名 == 锚点"顺带钉住了扩展名(.exe),按定名落位不能再
+    // 把它丢了 —— 否则 `rufus-4.16.zip` 也会被改名成 `rufus.exe` 装上(MZ 魔数那道闸是字节层
+    // 兜底,名字层这道是同一件事的名义档:容器冒充可执行体,当场出局,不等落盘)。
+    if !landed.eq_ignore_ascii_case(&file) {
+        let ext = |name: &str| {
+            Path::new(name)
+                .extension()
+                .map(|e| e.to_string_lossy().into_owned())
+        };
+        let same_family = match (ext(&file), ext(&landed)) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(&b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_family {
+            return Err(bg_artifact::Error::Tx(format!(
+            "交付资产名 {file:?} 与落盘定名 {landed:?} 扩展名不同族:裸 EXE 通路只改名、不把容器(zip/安装包)洗成可执行体 —— 宁拒不猜"
+        )));
+        }
     }
     let scratch = channel_scratch(tree, spec, version, "exe")?;
     let staging = scratch.join("payload");
@@ -2241,7 +2643,7 @@ fn install_bare_exe(
         &scratch,
         &staging,
         AfterExec::Abandon,
-        &[&file],
+        &[landed.as_str()],
         |staging| {
             cancel.check()?;
             if ch.require_pe_magic && !has_pe_magic(package)? {
@@ -2250,10 +2652,11 @@ fn install_bare_exe(
                     package.display()
                 )));
             }
-            let target = staging.join(&file);
+            let target = staging.join(&landed);
             require_within(&scratch, &target)?;
-            // 安装包**原名**落位:这一形态交付的就是安装包本身(向导由用户手点,launch_args
-            // 属启动面,与账本无关)。
+            // 按**定名**落位,字节一字不改:这一形态交付的就是那枚可执行体本身(向导由用户
+            // 手点的形态 launch_args 属启动面,与账本无关)。上游每版同名时定名 == 资产原名,
+            // 与改造前逐字等价;只有逐版改名的家(实证 hanxi manager.go:231)才靠这条走得通。
             std::fs::copy(package, &target).map_err(|e| bg_artifact::Error::Io {
                 path: target.clone(),
                 source: e,

@@ -31,7 +31,12 @@ fn dispatch_roundtrip_offline() {
     let mut sub = router.subscribe();
 
     rt.block_on(async {
-        // Catalog:四骨架模块全量,JSON 数组非空
+        // Catalog:已注册骨架模块全量,JSON 数组非空。
+        // 下面钉的 **6** 从哪儿来:单源 = `crates/bg-modules/src/lib.rs` 的方言注册行
+        // (`pub mod <name>;` 六条,每目录内一次 `register_module!`),与 xtask dialect 闸同一口径;
+        // 本测试不抄第二份模块名单。2026-12-04 nanazip 进编译(D39 只读半步)把这个数 4 → 5,
+        // 2026-12-06 rufus 进编译(裸 EXE 交付形态)再 5 → 6 ——
+        // 此后注册表增减条目必须同步改这里:钉死总数才能当场发现"某模块掉了注册"。
         bootstrap::dispatch(&core, Command::Catalog).await;
         let ev = recv(&mut sub).await;
         let Event::Reply { channel, json } = ev else {
@@ -41,8 +46,8 @@ fn dispatch_roundtrip_offline() {
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(
             v.as_array().unwrap().len(),
-            5,
-            "已注册模块数(含包渠道形态 nanazip)"
+            6,
+            "已注册模块数(含包渠道形态 nanazip 与裸 EXE 形态 rufus)"
         );
 
         // Search:别名"内网穿透"命中 frpc(拼音/中文面)

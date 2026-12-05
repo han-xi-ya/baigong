@@ -17,6 +17,12 @@
 //! 真机验证纪律（TASKS-NANAZIP §0）：本模块的单元测试一律纯本地
 //! （脚本字符串构造 / Base64 / 参数拒绝面 / HResult 映射 / JSON 帧 / 身份比对），
 //! 不起 powershell、不动系统包；真机用例只允许 `#[ignore]` 且需机主点头。
+//!
+//! 2026-12-06 包渠道开工新增（**只读数据面,零行为变更**）：`Package.signature_kind`
+//! 与脚本 `Convert-Package` 的 `signatureKind` 一行。为什么进得来：本任务的安全闸
+//! （「商店版一律不代卸/不覆写」）必须有渠道判据，而 §9.3/§10 实测系统侧只有
+//! `SignatureKind` 这一条真判据；它只是把快照里**已有**的字段多读一个,
+//! 命令构造、参数校验、错误分类、超时谱、槽位互斥**一字未动**。
 
 #[cfg(windows)]
 use std::io::Read;
@@ -135,11 +141,57 @@ pub struct Package {
     pub architecture: String,
     pub install_location: String,
     pub status: String,
+    /// **签名种类**(`Get-AppxPackage` 的 `SignatureKind`):渠道归属唯一可用的系统侧字段。
+    ///
+    /// 百工新增(2026-12-06,机主批准包渠道开工):TASKS-NANAZIP §9.3/§10 实测
+    /// `InstallLocation`/`PackageFamilyName`/包目录结构/`Status|IsBundle|Architecture`
+    /// **全部分不出**商店装与下包装,`winget list` 的 Source 列是**假信号**(D40 明令禁止
+    /// 当渠道判据);唯一真判据就是这条 `SignatureKind`——机主机器上
+    /// `40174MouriNaruto.NanaZip` 7.0.1882.0 与 TranslucentTB 实测均为 `Store`。
+    ///
+    /// 取值口径:字符串原文(`Store` / `Developer` / `Microsoft` / …),
+    /// 枚举在 PS 侧 `[string]` 化。**空串 = 没读到**(旧脚本回包、字段缺失、
+    /// 序列化丢字段),消费方**不许**把空当"不是商店版",只能当"渠道未知"。
+    pub signature_kind: String,
     pub is_framework: bool,
     pub is_resource_package: bool,
 }
 
 impl Package {
+    /// 微软商店签名的字面值(`PackageSignatureKind.Store`)。
+    /// 大小写按 PS 原文,比较一律走下面三个谓词的忽略大小写档。
+    pub const SIGNATURE_STORE: &'static str = "Store";
+    /// 直装 / sideload 签名的字面值(`PackageSignatureKind.Developer`)。
+    ///
+    /// **2026-12-06 真机取证钉死的取值谱**(`RealPackageGate`,机主在场):
+    /// | 包 | SignatureKind |
+    /// |---|---|
+    /// | 直装 sideload 包(EarTrumpet 2.3.0.20,自己下的 appxbundle) | `Developer` |
+    /// | 商店包(NanaZip 7.0.1882.0、TranslucentTB 2026.4.0.0) | `Store` |
+    ///
+    /// ⇒ **只有 `Developer` 是"百工自己装得进来的形状"**,其余值(含 `Pseudo`/
+    /// `Microsoft`/空)一律按"渠道未知"拒手,不许当 Developer 放行。
+    pub const SIGNATURE_SIDELOAD: &'static str = "Developer";
+
+    /// **商店版判据**:安全闸的拒卸/拒覆写条件之一(TASKS-NANAZIP §8.2 第 5 项红线)。
+    pub fn is_store_signature(&self) -> bool {
+        self.signature_kind
+            .eq_ignore_ascii_case(Self::SIGNATURE_STORE)
+    }
+
+    /// **直装判据**(白名单唯一放行档):见 [`Package::SIGNATURE_SIDELOAD`] 的实测谱。
+    pub fn is_sideload_signature(&self) -> bool {
+        self.signature_kind
+            .eq_ignore_ascii_case(Self::SIGNATURE_SIDELOAD)
+    }
+
+    /// 渠道是否**未知**:空串/纯空白都算未知。未知不等于"可以放心动手"——
+    /// 商店版漏判的代价是卸掉机主日用的那个包,所以消费方对 `is_store_signature()`
+    /// 与"非 Developer"两档都要拒手(宁拒不猜,与档案 #32 同一条)。
+    pub fn signature_kind_unknown(&self) -> bool {
+        self.signature_kind.trim().is_empty()
+    }
+
     /// 身份三元组全等比对（区分大小写——脚本侧用 `-ceq`，
     /// hanxi `apppackage_script.go:46-49`）。framework/资源包已由脚本过滤，
     /// 此处是 Rust 侧第二道闸。
@@ -375,6 +427,9 @@ function Convert-Package($package) {
         architecture = [string]$package.Architecture
         installLocation = [string]$package.InstallLocation
         status = [string]$package.Status
+        # 渠道判据(百工新增 2026-12-06):商店版与下包装在 InstallLocation/PFN 上同形,
+        # 只有这条分得开(TASKS-NANAZIP §9.3/§10、D40);安全闸「商店版不代卸/不覆写」读它。
+        signatureKind = [string]$package.SignatureKind
         isFramework = [bool]$package.IsFramework
         isResourcePackage = [bool]$package.IsResourcePackage
     }

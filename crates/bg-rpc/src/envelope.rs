@@ -68,6 +68,21 @@ pub enum HostedCommand {
     Uninstall {
         version: String,
     },
+    /// **删除安装包缓存**(包渠道形态独有的第四个动词,与 `Uninstall` 两个动作两套文案)。
+    ///
+    /// 出处:hanxi `nanazip/service.go:207` 的 `RemoveCachedPackage` —— 通用装卸动词里
+    /// 没有对应物,故在此单列一个**类型化**变体,不塞 stringly `arg`
+    /// (与 `Uninstall{version}` 同形:宾语必须在场)。
+    ///
+    /// 语义边界(红线,`TASKS-NANAZIP §1/§7` 判据 5、`DECISIONS.md` D36/D40):
+    /// - 只删 `versions/<module>/packages/<version>/` 那一份**原包缓存**,整目录 RemoveAll;
+    /// - **绝不碰包注册** —— 系统里装没装、卸没卸不受影响,也不许"顺手"替用户卸载;
+    ///   反向同理:`Uninstall` 绝不顺手删缓存(hanxi `service.go:166,348` 卸载后缓存保留);
+    /// - `version` 是必填宾语:空串一律拒(删全部 = 猜宾语 = 假成功同族),幂等档由
+    ///   执行面回 `false`(本来就没有那一份)而不是报删掉了。
+    RemoveCache {
+        version: String,
+    },
     Start,
     Stop,
     Activate,
