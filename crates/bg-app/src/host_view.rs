@@ -2677,6 +2677,19 @@ mod nav_presentation_tests {
         // 泵不再截第二次(D32 纪律,判据在 bg-modules/src/registry.rs 的 description 字段 doc)。
         description: "收纳批量卸载工具 Bulk Crap Uninstaller",
     };
+    const CCSWITCH: CatalogEntry = CatalogEntry {
+        id: "ccswitch",
+        name_cn: "CC Switch",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        // 分组三处同词:hanxi catalog.go:58 + navigation.ts:232 + module.go:45
+        category: "developer",
+        // 单源 = hanxi catalog.go:57 按 registry 的裁剪口径预裁(「：」后丢弃;
+        // 斜杠是原句并列不是分隔符,保留)。
+        description: "收纳 Claude Code / Codex 多供应商切换工具 CC Switch",
+    };
     const HEUKMS: CatalogEntry = CatalogEntry {
         id: "heukms",
         name_cn: "HEU KMS",
@@ -2699,7 +2712,7 @@ mod nav_presentation_tests {
     };
     fn full() -> Vec<&'static CatalogEntry> {
         vec![
-            &FRPC, &FLCLASH, &AIRSNIP, &OPENIDEA, &NANAZIP, &RUFUS, &BCU, &HEUKMS, &TOYS,
+            &FRPC, &FLCLASH, &AIRSNIP, &OPENIDEA, &NANAZIP, &RUFUS, &BCU, &CCSWITCH, &HEUKMS, &TOYS,
         ]
     }
     fn item(id: &str, status: &str) -> UiNavItem {
@@ -2811,7 +2824,7 @@ mod nav_presentation_tests {
         assert_eq!(by("network"), ["flclash", "frpc"]);
         assert_eq!(by("system"), ["bcu", "nanazip", "rufus"], "hidden 不进六组");
         assert_eq!(by("desktop"), ["airsnip"]);
-        assert_eq!(by("developer"), ["openidea"]);
+        assert_eq!(by("developer"), ["ccswitch", "openidea"]);
         assert_eq!(by("efficiency"), Vec::<String>::new(), "空组在场且计数 0");
         let mut other = by("other");
         other.sort();

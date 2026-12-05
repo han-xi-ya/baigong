@@ -16,6 +16,9 @@ pub mod trait_;
 pub mod airsnip;
 // bcu = 双层锚点(外层启动器/内层 win-x64 真身)+ 提权未接线首家:判据与实测缺口单源在 `bcu/spec.rs` 头注。
 pub mod bcu;
+// ccswitch = 便携 zip + 单实例信使唤窗首家(D52 批 B,2026-12-06):切换供应商不内嵌,
+// 逐字段取证与引擎缺口清单见 `ccswitch/spec.rs` 头注;唤窗/数据目录两颗钮今天 Unwired。
+pub mod ccswitch;
 pub mod flclash;
 pub mod frpc;
 // nanazip = 包渠道形态(MSIX)首家:2026-12-04 D39「只读半步」进编译(注册查询/三态/激活/雷达),
@@ -26,7 +29,7 @@ pub mod openidea;
 // install_bare_exe 通路落位;逐字段取证与引擎缺口清单见 `rufus/spec.rs` 头注。
 pub mod rufus;
 
-// **上面五条 `pub mod <方言>;` 就是"已注册骨架模块"的唯一真相**:
+// **上面八条 `pub mod <方言>;`(2026-12-06 批 B:rufus/bcu/ccswitch 进册,计数注释别再留化石) 就是"已注册骨架模块"的唯一真相**:
 // - `cargo xtask gate` 的 dialect 闸按它区分"注册中超预算 = 硬失败"与"未注册超预算 = 黄线";
 // - 每目录内的 `crate::register_module!` 决定 Catalog 条数(linkme 库存量),两边必须同数;
 // - `bg-app/tests/dispatch_offline.rs` 钉的骨架模块数即此处条数(测试里不许抄第二份名单)。

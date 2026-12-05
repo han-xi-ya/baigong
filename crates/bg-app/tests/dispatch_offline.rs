@@ -46,8 +46,8 @@ fn dispatch_roundtrip_offline() {
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(
             v.as_array().unwrap().len(),
-            7,
-            "已注册模块数(含包渠道形态 nanazip、裸 EXE 形态 rufus、双层锚点形态 bcu)"
+            8,
+            "已注册模块数(含包渠道 nanazip、裸 EXE rufus、双层锚点 bcu、便携 zip + 阈值空闲档 ccswitch)"
         );
 
         // Search:别名"内网穿透"命中 frpc(拼音/中文面)

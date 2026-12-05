@@ -1679,13 +1679,14 @@ fn terminate_button_reaches_all_declaring_modules() {
             );
         }
     }
-    // 在册的七个托管模块里,六个解包/裸 EXE/双层锚点形态(airsnip/openidea/frpc/flclash/rufus/bcu)
-    // 都该走到"声明了"这一支;第七个 nanazip 是包渠道形态(零托管进程、无外部实例分档),
+    // 在册的八个托管模块里,七个解包/裸 EXE/双层锚点/便携 zip 形态
+    // (airsnip/openidea/frpc/flclash/rufus/bcu/ccswitch)都该走到"声明了"这一支;
+    // 第八个 nanazip 是包渠道形态(零托管进程、无外部实例分档),
     // 落在 silent 那一支 —— 数量变了说明模块表动了,这条闸的覆盖面要跟着人核对,不许静默缩水
-    // (2026-12-06 批 B:rufus 进册 5→6、bcu 进册 6→7;核对口径同 `terminate_action.rs`)
+    // (2026-12-06 批 B:rufus 5→6、bcu 6→7、ccswitch 7→8;核对口径同 `terminate_action.rs`)
     assert_eq!(
         declaring + silent,
-        7,
+        8,
         "在册托管模块数变了(现判出 {declaring} 个有钮 + {silent} 个无钮):按边表核对新模块的分档"
     );
     assert!(
