@@ -177,7 +177,11 @@ pub async fn local_facts(
     };
     let id = exec_identity(&msix_id);
     let cache_job = tokio::task::spawn_blocking(move || {
-        nanazip::cache(&versions_root)
+        // 缓存根按**本模块 id** 派生(`versions/<id>/packages`)。这里以前写死
+        // `nanazip::cache(...)`:第二家包渠道模块(translucenttb,D36)一接进来就会把包
+        // 缓存与**写槽**全落进 nanazip 的根下 —— 槽标识就是缓存根(见 `system_packages` 头注),
+        // 后果是两家互相挡路、删缓存删到别人家。通用面不许走某一家方言。
+        PackageCache::new(&versions_root, spec.id)
             .and_then(|c| c.list_cached(&msix_id))
             .map(|list| list.into_iter().map(|c| c.version).collect::<Vec<_>>())
             .map_err(|e| e.to_string())
@@ -398,7 +402,8 @@ pub fn system_packages(spec: &'static Spec, versions_root: PathBuf) -> Arc<dyn P
 
 impl SystemPackages {
     fn view(&self) -> Result<PackageCache, String> {
-        nanazip::cache(&self.versions_root).map_err(|e| e.to_string())
+        // 通用面**不走某一家方言**:缓存根按本模块 spec.id 派生(见 `local_facts` 里同一条注释)。
+        PackageCache::new(&self.versions_root, self.spec.id).map_err(|e| e.to_string())
     }
     fn missing_identity() -> String {
         "包渠道 spec 缺 Msix 身份,无从操作包".to_string()
@@ -422,7 +427,11 @@ impl PackageOps for SystemPackages {
     fn remove_cached(&self, version: &str) -> Result<bool, String> {
         // 引擎自抢 RemoveCache 写槽:任何装/卸在途即拒(hanxi service.go:208-221),
         // 且**只做 RemoveAll**,不会顺带走注册面 —— 红线由这一层的类型边界兜住。
-        nanazip::remove_cached(&self.view()?, version).map_err(|e| e.to_string())
+        // 直调 `PackageCache::remove_cached`(原先经 `nanazip::remove_cached` 一层纯转发,
+        // 那是"通用面走某一家方言"的第二个点;转发本身零语义,删掉它不改变行为)。
+        self.view()?
+            .remove_cached(version)
+            .map_err(|e| e.to_string())
     }
 
     fn begin(&self, kind: WriteKind) -> Result<Box<dyn PackageWrite>, String> {

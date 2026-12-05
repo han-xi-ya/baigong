@@ -25,9 +25,12 @@
 //!    `HostedCommand::Uninstall` 分叉到 `lease(Uninstall) → PackageCache::unregister`,
 //!    `Unregister` 适配器映射 `apppackage::uninstall`(**绝不在这里删缓存**)。
 //! 2. **【已接·2026-12-06 批 A】** `bg_app::bootstrap::hosted_action` —— `open_dir` 对包渠道要揭示
-//!    `bg_modules::nanazip::cache(root)?.root()`(落位目录根本不存在);`set_active` 不适用
+//!    **按本模块 id 派生**的缓存根 `versions/<spec.id>/packages`(`pkgchan::cache_root_of`;
+//!    落位目录根本不存在);`set_active` 不适用
 //!    (无 active 指针,真相在系统注册);`create_shortcut` 必须缺席(`shortcut_name` 空串);
-//!    新动词 `packages.remove_cache`(`Spec::actions` 已声明)→ `nanazip::remove_cached`。
+//!    新动词 `packages.remove_cache`(`Spec::actions` 已声明)→ 引擎
+//!    `PackageCache::remove_cached`(**2026-12-06 起不再经 `nanazip::cache`/`remove_cached` 转发**,
+//!    理由见 `mod.rs` 那段注:通用面挂在某一家方言上会让第二家包渠道模块把缓存与写槽落错根)。
 //! 3. **【已接 2026-12-04】** `bg_app::bootstrap::hosted_call` 的 `Start`/`Stop`/`Activate` 分支 —— `hosts_process=false`
 //!    时 Start/Stop 一律拒(现分支 `with_guard` 会拿空 exe 去 spawn);`Activate` 改调
 //!    `bg_win32::apppackage::activate`(`bg_modules::nanazip::activation` 给同一命令形状,
@@ -252,8 +255,9 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // packagecache + apppackage 通道,见方言头注的接线点清单),
     // **只有「删除安装包缓存」是包渠道独有的第四个动词**——hanxi `service.go:207`
     // 的 `RemoveCachedPackage` 在通用命令枚举里没有对应物,故在此声明。
-    // 执行体是引擎 `PackageCache::remove_cached`(经方言
-    // [`crate::nanazip::remove_cached`] 转出),同步返回 bool ⇒ 判据取 SyncReceipt
+    // 执行体是引擎 `PackageCache::remove_cached`(缓存根按本模块 id 派生;
+    // 2026-12-06 起不再经方言层 `nanazip::remove_cached` 转发 —— 那层是零语义纯转发),
+    // 同步返回 bool ⇒ 判据取 SyncReceipt
     // (回执可回读就不许写"无法确认送达",见 `ProofClass::SyncReceipt` 文档)。
     // **注**:本目录直到 2026-12-04「只读半步」才进编译(`lib.rs` 注册),此前少写字段
     // 没人发现 —— 那条"未注册目录超预算"的黄线背后就是这个:没进编译的代码不是代码。

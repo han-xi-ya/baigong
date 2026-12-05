@@ -11,25 +11,21 @@
 //! **三态判定链拆在 `status.rs`**(2026-12-04 收方言预算:拆的是文件不是判据,类型/话术/闸序
 //! 一字未改,`mod.rs` re-export 后装配根与测试的引用面不变;本文件 305 → 232 行)。
 //! **不覆写 `rpc`**:差异全是数据(Spec 直读)或纯函数(装配根直调),无 RPC 投影的行为面;
-//! `Spec::actions` 的 `packages.remove_cache` 由装配根在 `hosted_action_package` 截获并调
-//! [`remove_cached`] —— **2026-12-06 批 A 已接**(`pkgchan::SystemPackages::remove_cached` 是这里
-//! 的唯一装配根调用点,`pkgchan::remove_cache` 负责档位与话术;闸 `bg-app/tests/msix_orchestration.rs`)。
-//! ⚠ 留一条待办:这条**通用**操作今天住在 nanazip 方言里,第二家包渠道模块(eartrumpet/TTB)
-//! 接进来时要把它提到装配根或 bg-artifact,否则"通用面走某一家方言"就是形态与代码分家。
+//! `Spec::actions` 的 `packages.remove_cache` 由装配根在 `hosted_action_package` 截获,
+//! 执行面是引擎 `bg_artifact::packagecache::PackageCache::remove_cached`
+//! (**2026-12-06 起不再经本方言转发**,见下方"删掉三个纯转发"的注);
+//! 档位与话术在 `pkgchan::remove_cache`,闸在 `bg-app/tests/msix_orchestration.rs`。
 
 pub mod spec;
 pub mod status;
 
 pub use status::{Gap, PackageStatus, Registration, TriState};
 
-use std::path::Path;
-
 use async_trait::async_trait;
 use bg_artifact::fetch::Release;
-use bg_artifact::packagecache::{self, InstallPlan, PackageCache};
+use bg_artifact::packagecache;
 use bg_artifact::spec::{PackageIdentity, Residue, Spec};
 use bg_artifact::versioncmp::Version;
-use bg_artifact::Result as ArtifactResult;
 
 use crate::trait_::{Module, ModuleKind, UpdateInfo};
 
@@ -38,20 +34,12 @@ pub fn spec() -> &'static Spec {
     &spec::SPEC
 }
 
-/// 可信缓存视图(`versions/nanazip/packages/`,hanxi manager.go:31)。零 IO:只派生路径与槽。
-pub fn cache(versions_root: &Path) -> ArtifactResult<PackageCache> {
-    PackageCache::new(versions_root, spec().id)
-}
-/// 部署计划:复验全链(含**前置架构闸** `msix::matches_local_arch`,§3)通过后一次给全部事实。
-/// 缓存轴 = `PackageCache::list_cached(&spec::identity())`;租约/复核/装后回查全在引擎四件里。
-pub fn plan(c: &PackageCache, version: &str, allow_downgrade: bool) -> ArtifactResult<InstallPlan> {
-    c.plan_install(version, &spec::identity(), allow_downgrade)
-}
-/// **删缓存**(与卸载无关的第二动作,两钮两文案,§7 判据 5):互斥与幂等全在引擎——抢写槽、
-/// 任何包操作在途即拒(hanxi service.go:208-221),`Ok(false)` = 本来就没有。
-pub fn remove_cached(c: &PackageCache, version: &str) -> ArtifactResult<bool> {
-    c.remove_cached(version)
-}
+// **2026-12-06 删掉三个纯转发**(`cache` / `plan` / `remove_cached`):它们零语义
+// (`PackageCache::new(root, spec().id)` 与两行方法转发),却把**通用面**挂在某一家方言上 ——
+// 装配根的 `pkgchan::SystemPackages` 原先经它们取缓存视图,第二家包渠道模块(translucenttb,
+// D36)一接入就会把包缓存与写槽全落进 `versions/nanazip/packages/`(槽标识 = 缓存根)。
+// 现在装配根直接按 `spec.id` 派生(`PackageCache::new(&root, spec.id)`),这一家不再替通用面代言。
+// 留在本方言里的只有**本家特有**的两件:卸载文案与 AUMID 激活闸。
 /// 卸载动作的文案(必须与删缓存不同)。残留档被改动时照实吐待复核字面,不硬凑谎话。
 pub fn uninstall_copy() -> String {
     match spec().install_channel.residue() {
