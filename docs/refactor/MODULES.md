@@ -149,3 +149,11 @@
 | MSIX 批次（**2026-12-06 已开工**，D52 批准） | nanazip（D35）、eartrumpet、translucenttb（D36） | 包渠道安装/激活/卸载/缓存分离、三态文案、雷达改从包注册查询；TTB 另含框架包依赖检测与孤儿数据四条判据 | 迁移执行、MCP、商店版管理（只检测不接管）、把上游 bundle 打进发布物 | D5、D35、D36；TTB 还欠「先选便携还是 MSIX」这一道取舍 | MsixWiring（装配根接线，在飞）+ RealPackageGate（真部署用例，**已交并绿**）+ UpstreamEvidence（上游取证，**已交**） | **装卸半步开工**：真装链实机跑通（EarTrumpet 装→回查全等→卸，零残留，`00217c9`）；渠道判据立住（`SignatureKind` Store/Developer，见 TASKS-NANAZIP §10.5）；删缓存动词泵侧两处已接（`pump.rs:1137-1141`、`:1441-1443`）；**仍欠**：能力位显示面与「删除缓存」按钮、`DeferRegistrationWhenPackagesAreInUse`、取消通道、AUMID 激活真机验证 |
 
 后续模型应先读对应模块行、任务卡和验收组，再核对旧源码。spec-draft 中“照抄即可”、全部同构、业务名称及协议摘要都可能过时；必须以准确来源与批准语义实现。
+
+### 6.1 批次排序的当场实测（2026-12-06，主会话；**引这段前先重跑**，见踩坑档案 #41）
+
+| 项 | 实测读数 | 对排期的影响 |
+|---|---|---|
+| frpc 多项目 | hanxi 侧 `internal/modules/frpc/` 仅 `store.go`+`service.go`+`instance/*.go` 就 **1659 行**（不含 `version/`）；百工侧方言 `bg-modules/src/frpc/mod.rs:33` 的 `projects.list` 是**桩**（返回 `{projects: [], wired: false}`），且**全仓无消费点**（`grep projects.list crates/bg-app ui` 零命中） | 批 D 的 XL 件，**今晚不开**：一个夜里做不完 store+instance+配置生成三件，硬做只会留半截桩。桩本身没上屏 ⇒ 不构成谎报，但台账不许写"已接" |
+| 提权通路 | `bg_win32::elevate` 的 `run_elevated`/`is_elevated` 产品侧**零消费点**（2026-12-06 复核） | rufus/bcu 这类"管理员才动得了"的模块，能力位必须留 `Unwired` 直到装配根接上；先接通路再接模块，否则屏上会出现按下去没反应的钮 |
+| 页签件（N5） | `tab-strip.slint` 已交付并带 `TabStripProbe` 验收件，**产品路径无人实例化**（组件文件自述：`:279`） | frpc 多项目是它的第一个消费方 ⇒ 页签件在 frpc 之前仍是"已实施、无消费点"，不许按完成算 |
