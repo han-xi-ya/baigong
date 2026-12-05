@@ -66,6 +66,8 @@ export component SettingsView inherits Rectangle {
     callback back();
     callback theme(mode: string);
     callback open-data-dir();
+    // C15 只读预检：发现候选根 → 盘点 → 预检，三步全只读（搬家要机主批准，这里不动数据）
+    callback migration-preflight();
     // 「恢复询问」:清掉「以后这个模块不再问」名单(存储见 state/app.json 的 terminate_no_ask)
     callback reset-terminate();
     callback check-self-update();
@@ -142,10 +144,32 @@ export component SettingsView inherits Rectangle {
                     enabled-state: !SettingsState.busy;
                     clicked => { root.open-data-dir(); }
                 }
+                // C15 只读预检：按钮动词开头 + 说清对象，并把"只读"写在脸上
+                // （机主第一次看到"迁移"字样时必须知道点它不会动任何数据）。
+                BaigongButton {
+                    text: "只读预检";
+                    tone: BtnTone.secondary;
+                    enabled-state: !SettingsState.busy;
+                    clicked => { root.migration-preflight(); }
+                }
                 // TODO(ReleaseTableView): 需要 SettingsState.data_dir(path)——
                 // state.slint 只有 message/busy/theme 三样,拿不到目录本身,
                 // 所以这里宁可空着:只给「打开」,不把路径编出来。
                 Rectangle { horizontal-stretch: 1; }
+            }
+            // 预检结果的一行话（装配根下发；没跑过 = 空串 → 整段不渲染，不留空框）
+            if SettingsState.preflight-headline != "": HorizontalLayout {
+                vertical-stretch: 0;
+                spacing: Theme.gap_sm;
+                Text {
+                    text: SettingsState.preflight-headline;
+                    color: Theme.text_2;
+                    font-size: Theme.font_sm;
+                    vertical-alignment: center;
+                    min-width: 0px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
             }
         }
 

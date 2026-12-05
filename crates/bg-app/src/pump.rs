@@ -1058,6 +1058,18 @@ pub fn wire_commands(win: &AppWindow, core: &Core, models: &UiModels) {
                 s.set_self_check_failed(false);
                 send_platform(&win, &models, Command::CheckSelfUpdate, "检查更新");
             }
+            "migration-preflight" => {
+                let s = win.global::<SettingsState>();
+                s.set_busy(true);
+                s.set_message("正在只读预检（只看不写：发现候选根 → 盘点 → 预检）…".into());
+                s.set_message_failed(false);
+                send_platform(
+                    &win,
+                    &models,
+                    Command::MigrationPreflight,
+                    "只读预检",
+                );
+            }
             // B12:开关落盘(arg 只接受 on/off,别的值一律拒,不猜)
             "notify-toggle" => {
                 let on = match parse_switch_arg(arg.as_str()) {
@@ -1992,6 +2004,37 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                         ),
                         false,
                     ),
+                }
+            }
+            // C15 只读预检的回执：屏上一行话 + 明细；全量清单已在装配根落
+            // `state/migration-preflight.json`，这里只把"去哪儿看全的"说出来。
+            // 失败一律红字如实报（预检本身只读，失败不会留下半套副作用，但也不能说成通过）。
+            "migration-preflight" => {
+                let value = serde_json::from_str::<serde_json::Value>(&json)
+                    .unwrap_or(serde_json::Value::Null);
+                let s = win.global::<SettingsState>();
+                s.set_busy(false);
+                match value.get("error").and_then(|v| v.as_str()) {
+                    Some(error) => {
+                        s.set_preflight_headline("".into());
+                        settings_message(win, &format!("只读预检没跑成：{error}"), true);
+                    }
+                    None => {
+                        let headline = value
+                            .get("headline")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("预检跑完了，但报告没给出一行话");
+                        s.set_preflight_headline(headline.into());
+                        settings_message(
+                            win,
+                            &format!(
+                                "只读预检完成：{}（全量清单已落 {}）",
+                                headline,
+                                value.get("saved").and_then(|v| v.as_str()).unwrap_or("")
+                            ),
+                            false,
+                        );
+                    }
                 }
             }
             // 取消命令的回执(D33)。channel 带模块名(与 `module:<id>` 同一手法),因为

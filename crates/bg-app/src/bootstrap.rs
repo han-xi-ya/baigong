@@ -172,6 +172,51 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) {
         }
         // 检查百工自身有没有新版(C14)。六档判定与话术单源在 `selfupdate`,这里只投递。
         Command::CheckSelfUpdate => Reply::ok(&crate::selfupdate::check().await.to_json()),
+        // C15 只读预检（`bg_kernel::preflight` 落地件）。三步全只读，但**盘点要遍历目录树**，
+        // 不能占 dispatch 线程 → `spawn_blocking`（与 observe_sizes / terminate_flow 同形制）。
+        // 产出两件：一行话 + 明细行进回执（屏上用），机器可读清单落
+        // `state/migration-preflight.json`（搬家那半条要机主批准，这里不猜、不写别处）。
+        Command::MigrationPreflight => {
+            let state = core.state_root.clone();
+            let ran = tokio::task::spawn_blocking(move || {
+                use bg_kernel::preflight as pf;
+                let req = match pf::PreflightRequest::new(&bg_kernel::PRODUCT) {
+                    Ok(r) => r,
+                    Err(e) => return Err(format!("预检请求建不起来: {e}")),
+                };
+                let report = pf::run(&req, &pf::Live, &pf::Probe::new());
+                let headline = report.headline();
+                let lines = report.human_lines();
+                let body = match report.to_json() {
+                    Ok(j) => j,
+                    Err(e) => return Err(format!("机器可读清单编不出来: {e}")),
+                };
+                let value: serde_json::Value = match serde_json::from_str(&body) {
+                    Ok(v) => v,
+                    Err(e) => return Err(format!("清单回读失败: {e}")),
+                };
+                let path = state.join("migration-preflight.json");
+                if let Err(e) = bg_kernel::jsonstore::save_json(
+                    &path,
+                    &serde_json::json!({ "headline": headline, "lines": lines, "report": value }),
+                ) {
+                    return Err(format!("报告落盘失败: {e}"));
+                }
+                Ok((headline, lines, path))
+            })
+            .await;
+            match ran {
+                Err(e) => Reply::err(format!("预检任务没跑成: {e}")),
+                Ok(Err(msg)) => Reply::err(msg),
+                Ok(Ok((headline, lines, path))) => Reply::ok(&serde_json::json!({
+                    "headline": headline,
+                    "lines": lines,
+                    // 屏上给机主一个"去哪儿看全的"的出口；路径是装配根自己的 state 根，
+                    // 不是外部世界字符串，不需要再过脱敏闸（同一口径见 data-dir）
+                    "saved": path.to_string_lossy(),
+                })),
+            }
+        }
         // 长任务通知开关(B12):落盘失败**如实报**,界面那档不回滚(与主题同一口径)
         Command::SetNotifyTerminal { on } => {
             match crate::settings::set_notify_terminal(&core.state_root, on) {
@@ -2635,6 +2680,7 @@ fn channel_of(cmd: &Command) -> String {
         Command::OpenDataDir => "data-dir".into(),
         Command::CancelInstall { module } => format!("cancel:{module}"),
         Command::CheckSelfUpdate => "selfupdate".into(),
+        Command::MigrationPreflight => "migration-preflight".into(),
         Command::SetNotifyTerminal { .. } => "notify".into(),
         Command::SetAutostart { .. } => "autostart".into(),
         Command::Hosted { .. } => unreachable!("hosted requests have typed replies"),

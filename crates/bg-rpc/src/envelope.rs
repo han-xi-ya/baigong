@@ -24,6 +24,11 @@ pub enum Command {
     CancelInstall { module: String },
     /// 检查百工自身有没有新版(C14;设置页「关于与更新」那一组)。
     CheckSelfUpdate,
+    /// 数据迁移**只读预检**(C15 半条;设置页「数据目录」那一组)。
+    /// 三步全只读:发现候选根 → 盘点 → 预检;搬家/转换/提交/回退**不在这一条**,
+    /// 要机主批准(DECISIONS D1/§DATA_MIGRATION §4)。回执带一行话 + 明细行,
+    /// 机器可读清单由装配根落 `state/migration-preflight.json`。
+    MigrationPreflight,
     /// 开/关「长任务完成时发系统通知」(B12;落 `state/app.json`)。
     SetNotifyTerminal { on: bool },
     /// 开/关开机自启(A7;HKCU `...\Run` 只写自己那一个值名,不碰 HKLM)。

@@ -202,6 +202,9 @@ export global SettingsState {
     // 空串 = 一个都没记 → 那一组整件不渲染(不留空框,档案 #25)。
     // 存储真相在 `state/app.json` 的 `terminate_no_ask`(存 module id),这里只是显示档。
     in property <string> terminate-no-ask: "";
+    // C15 只读预检的一行话（装配根算好下发；空串 = 还没跑过 → 那一行整段不渲染，
+    // 与 terminate-no-ask 同一缺席口径，档案 #25）。全量明细在 state/migration-preflight.json。
+    in property <string> preflight-headline: "";
 
     // ── C14 自身版本可见面(单源 `bg_kernel::VERSION` + build.rs 注入的 VERSION_INFO)──
     // 屏上这几行**全部来自下发**:Slint 侧不许出现第二个版本字面量(档案 #2 同族)。

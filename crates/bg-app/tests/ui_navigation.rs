@@ -1150,6 +1150,9 @@ fn main() {
     // ── N8 尾巴:组头六枚矢量图柄收编闸(单源对账 + 不空白链,见函数头注)──
     group_glyph_scenarios();
 
+    // ── C15 只读预检的界面链（按钮 → 命令 → 回执一行话）──
+    migration_preflight_scenarios();
+
     println!(
         "ui_navigation: routing, theme persistence, search, clipboard feedback, \
          correlated actions, duplicate suppression, failures, confirmation, \
@@ -1799,5 +1802,78 @@ fn group_glyph_scenarios() {
         lk.invoke_commands("whoever".into()),
         gl.invoke_commands(ui_lib::BtnGlyph::Box),
         "陌生名必须落 generic box,不许空白"
+    );
+}
+
+/// C15 只读预检的**界面链**：设置页那颗「只读预检」必须把命令投出去，回执必须把
+/// 装配根算好的一行话落到设置页（空串时那一行整段不渲染，与 terminate-no-ask 同口径）。
+///
+/// 这里**不跑真预检**（那要探环境/注册表/目录，是非确定性的）：装配根侧的只读性、
+/// 不扫盘、不谎报由 `crates/bg-kernel/tests/preflight.rs` 13 条钉住；本条只管投递与上屏。
+fn migration_preflight_scenarios() {
+    let mut ui = Ui::new(16);
+    ui.command("open", "airsnip", "");
+    let overview = ui.take(HostedCommand::Overview);
+    ui.overview(&overview, "1.1.1", "stopped");
+    ui.command("settings", "", "");
+
+    // 出厂态：没跑过 = 空串（屏上那一行不出场）
+    assert_eq!(
+        ui.win.global::<SettingsState>().get_preflight_headline(),
+        "",
+        "没跑过预检时不许有残留话术"
+    );
+
+    // ① 点按钮 → 必须投出 MigrationPreflight（不是别的命令，也不多投）
+    ui.command("migration-preflight", "", "");
+    match ui.take_platform() {
+        Command::MigrationPreflight => {}
+        other => panic!("「只读预检」必须投 Command::MigrationPreflight，实测 {other:?}"),
+    }
+    assert!(
+        ui.settings_busy(),
+        "投递后设置页必须进忙态（不许点了没反应）"
+    );
+    assert!(ui.commands.try_recv().is_err(), "一次点击只许发一条命令");
+
+    // ② 成功回执：一行话落 preflight-headline，回执条说清"全量清单在哪"
+    ui.platform_reply(
+        "migration-preflight",
+        serde_json::json!({
+            "headline": "发现 1 个源根 · 注意 2 条 · 预检 带注意放行",
+            "lines": ["发现:探了 3 个约定位置,存在有效候选 1 个", "预检·磁盘余量:未知"],
+            "saved": "C:\\bgtest\\state\\migration-preflight.json",
+        }),
+    );
+    assert_eq!(
+        ui.win.global::<SettingsState>().get_preflight_headline(),
+        "发现 1 个源根 · 注意 2 条 · 预检 带注意放行",
+        "一行话必须原样上屏（装配根算好的句子不许在 UI 侧再拼）"
+    );
+    let msg = ui.settings_message();
+    assert!(
+        msg.contains("只读预检完成") && msg.contains("migration-preflight.json"),
+        "回执条要带「去哪儿看全的」，实测：{msg}"
+    );
+    assert!(!ui.settings_busy(), "回执后必须解除忙态");
+
+    // ③ 失败回执：红字如实报，headline 清空（不许留上一次的结果冒充跑过）
+    ui.platform_reply(
+        "migration-preflight",
+        serde_json::json!({ "error": "报告落盘失败: io 权限不足" }),
+    );
+    assert_eq!(
+        ui.win.global::<SettingsState>().get_preflight_headline(),
+        "",
+        "失败后不许留着上次的成功话术"
+    );
+    let msg = ui.settings_message();
+    assert!(
+        msg.contains("只读预检没跑成") && msg.contains("权限不足"),
+        "失败必须点名原因，实测：{msg}"
+    );
+    assert!(
+        ui.commands.try_recv().is_err(),
+        "预检链全程一条命令都不该多投"
     );
 }
