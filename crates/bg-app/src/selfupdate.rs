@@ -25,13 +25,15 @@ use bg_artifact::versioncmp::Version;
 ///
 /// 百工不是注册表里的模块,没有 `Spec::repo_url` 可借,这条常量就是它的那一份:
 /// [`bg_artifact::fetch`] 的 `Source::Github` 与 [`repo_page`] / Release 页链接全部由它派生,
-/// 别处再出现一个仓库字面量即违反单源(判据:`grep -rn "bd-dxg/baigong" crates` 只该命中
+/// 别处再出现一个仓库字面量即违反单源(判据:`grep -rn "han-xi-ya/baigong" crates` 只该命中
 /// 本节评论,代码里只有 [`SELF_REPO`] 的 owner/name 二元组;托管侧 airsnip 的
 /// `bd-dxg/airsnip` 是另一家仓库,不在本条约束内)。
 ///
 /// **未决(需机主核对)**:本机 `git remote -v` 为空、文档未写发布仓(实测 2026-12-05),
 /// 值按同族品牌推定。要改只改这一行,链上其余各处自动跟上。
-pub const SELF_REPO: (&str, &str) = ("bd-dxg", "baigong");
+/// 发布仓 owner/name。**2026-12-05 机主给定**(DECISIONS D49):`han-xi-ya/baigong`。
+/// 此前这里是推定值 `bd-dxg/baigong`,自检实测恒落 `unreachable`(仓不存在)—— 已作废。
+pub const SELF_REPO: (&str, &str) = ("han-xi-ya", "baigong");
 
 /// 当前版本(单源 = `Cargo.toml [workspace.package] version`,经 [`bg_kernel::VERSION`] 投影)。
 pub fn current_version() -> &'static str {

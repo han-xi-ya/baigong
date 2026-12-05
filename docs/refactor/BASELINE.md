@@ -123,7 +123,7 @@
 | 版本单源 | `bg-kernel/src/lib.rs` 加 `pub const VERSION: &str = env!("CARGO_PKG_VERSION")`（家仍在 `Cargo.toml [workspace.package]`，这里是投影；消费面四个） | `version_has_a_single_source`（VERSION 不再是 CARGO_PKG_VERSION 的投影 = 有人抄了第二份号；UA 同源） |
 | 判新链 | 新增 `crates/bg-app/src/selfupdate.rs`（272 行）：`check()` 唯一联网入口、`classify()` 纯判据、**六档** `Status`（`up_to_date / update_available / update_no_asset / empty_release / unreachable / indeterminate`）、`self_version_json()`（设置页一行）、`repo_page()` 派生 | 复用 `fetch::releases` / `gate_releases` / `versioncmp::Version` / `releaseinfo::release_url`，**不另写 HTTP**；12 条离线闸（零网络零时钟），含 `same_or_older_is_uptodate`（`v` 前缀、`1.2==1.2.0==1.2.0.0` 补零噪声、`1.10>1.9` 不许按字符串比）、`unreachable_and_empty_are_distinct_and_never_claim_latest`（**不可达 ≠ 空列表**，两者 `has_update` 必须是 `null` 而不是 `false` —— 档案 #18 本体）、`unparsable_data_is_indeterminate_not_uptodate`、`release_page_link_never_guesses`（空 tag 不出链接）、`every_status_has_its_own_wording`（六档话术互不相同） |
 
-**两条待办（不在本节承诺内）**：① `SELF_REPO = ("bd-dxg", "baigong")` 是**推定值** —— 本机 `git remote -v` 为空、文档从没写过发布仓。真仓不对时自检永远落 `unreachable`（它不会谎报"已是最新"，这点已钉死），**要改只改这一行**。② 版本号仍是 `0.0.1`，`check()` 永远同版：T25 打 tag 前必须有人真去改 `[workspace.package] version`，否则这条链看起来在跑、其实一步都没走。
+**两条待办（不在本节承诺内）**：① ~~`SELF_REPO` 是推定值~~ **2026-12-05 已定案：`han-xi-ya/baigong`（D49）**，git 远端 `origin` 同址；改的确实只有一行常量，API 源与网页链接自动跟上。② 版本号仍是 `0.0.1`，`check()` 永远同版：T25 打 tag 前必须有人真去改 `[workspace.package] version`，否则这条链看起来在跑、其实一步都没走。
 
 ### 2.5.7 2026-12-05 夜间批 4 · N4 数据半 + B12 开关 + C14 界面接线 + N8 补口 + 取证钩子（主会话自做）
 
