@@ -206,6 +206,28 @@ hanxi 自己的办法很老实话：**把当时实装观察到的商店 PFN 记�
 
 **对 D38 的影响：无。** 推荐 MSIX 形态的依据是"现在在册的就是 MSIX 包"（`Get-AppxPackage` 直接证实），与**谁装的它**无关。
 
+## 10.5 渠道判据第三试：**成了**（2026-12-06 真机取证；**§9.3 与 §10 的"做不到"就此作废**）
+
+§9.3 列的四条旁证确实都不作数，但当时**没试 `SignatureKind`**。2026-12-06 真部署用例把它撞出来了：
+
+| 包 | 装机方式 | `SignatureKind` |
+|---|---|---|
+| NanaZip 7.0.1882.0 | 商店 | **`Store`** |
+| TranslucentTB 2026.4.0.0 | 商店 | **`Store`** |
+| EarTrumpet 2.3.0.20 | 直装（`Add-AppxPackage` 吃 appinstaller 清单） | **`Developer`** |
+
+原文：`cargo test -p bg-win32 --test apppackage_real -- --ignored --nocapture` → `test result: ok. 1 passed; finished in 28.96s`（连跑三次全绿，可重复；机主零残留：`Get-AppxPackage -Name '*EarTrumpet*'` 0 条、`%LOCALAPPDATA%\Packages\*EarTrumpet*` 0 个、临时目录已删）。
+
+**结论与用法**：
+- `Store` ⇒ **百工绝不代卸**（商店版归商店管）；`Developer` ⇒ 才是百工自己装的形状，可管；其它值（`Pseudo`/读不到）⇒ **拒并说"渠道未知"**，不许当 Developer 放行。
+- 这条判据让 §9.5b 装卸半步第一次有了一条**可实机验证的安全闸**，不再是纸上判据。
+- **仍未定**：7.0.1882.0 当年到底谁装的（`Store` 只说明"现在在册的这个是商店签名链路的包"，不证明安装动作由商店触发）。渠道问题到此可以停止取证，成本转给产品：按 `SignatureKind` 分叉即可。
+
+**顺带纠正两条事实**（同一轮真机撞出来的）：
+1. **EarTrumpet 的真渠道不是 GitHub 资产**：它的 GitHub releases 只有 2015-2016 共 7 条且**零资产**；真包走 `https://install.eartrumpet.app/master/EarTrumpet.Package.appinstaller`（清单 MainBundle → `..._2.3.0.20_x86.appxbundle`；**x64 变体实测 HTTP 404**）。与 D36 的 appinstaller 清单通道一致 ⇒ 包渠道链必须能吃"清单 → bundle"这一形制，不许只按 `.msixbundle` 资产名写死。
+2. **直装身份 ≠ 商店身份**：EarTrumpet 直装用 `CN=File-New-Project`（Family `40459File-New-Project.EarTrumpet_725pr5jq8wr8a`），商店版用 `CN=6099D0EF-…`，**同机可共存** ⇒ 接管/去重逻辑**不能只按 Name 认包**，必须用 PackageFamilyName。
+3. 机主 `AppModelUnlock` 无值（**开发者模式没开**），直装照样成功 ⇒ 产品侧不必也不应放宽机主策略。
+
 ## 11. 只读半步已实施（2026-12-04，D39 → 已落地）
 
 **做了什么**（全部有闸，`cargo xtask check` exit=0）：
