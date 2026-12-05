@@ -4,10 +4,11 @@
 //! 现状统计:35 托管里约 12 个需要非空方言(ARCHITECTURE §3)。
 //! 方言预算 ≤300 行由 `cargo xtask check` 的 dialect 闸门机械保证。
 //!
-//! 样例形态(三类各一;snipaste 已砍 D12,零方言样例看 airsnip 的 spec):
+//! 样例形态(四类各一;snipaste 已砍 D12,零方言样例看 airsnip 的 spec):
 //! - **[`airsnip`]** —— 托管 + WM_COMMAND 信使方言;
 //! - **[`openidea`]** —— 双通道 + COPYDATA 信使;
-//! - **[`frpc`]** —— Hosted 版本面 + 方言 rpc。
+//! - **[`frpc`]** —— Hosted 版本面 + 方言 rpc;
+//! - **[`nanazip`]** —— 包渠道形态(MSIX):已装真相 = 包注册查询,零进程托管,装卸/删缓存独立两动作。
 
 pub mod registry;
 pub mod trait_;
@@ -15,9 +16,18 @@ pub mod trait_;
 pub mod airsnip;
 pub mod flclash;
 pub mod frpc;
+// nanazip = 包渠道形态(MSIX)首家:2026-12-04 D39「只读半步」进编译(注册查询/三态/激活/雷达),
+// 装卸与删缓存链 2026-12-06 仍未接线,进度与逐条判据单源在 `nanazip/spec.rs` 头注的接线点清单。
 pub mod nanazip;
 pub mod openidea;
+// rufus = 裸 EXE 交付形态首家(D52 批 B,2026-12-06):单文件便携 exe 经装配根
+// install_bare_exe 通路落位;逐字段取证与引擎缺口清单见 `rufus/spec.rs` 头注。
+pub mod rufus;
 
+// **上面五条 `pub mod <方言>;` 就是"已注册骨架模块"的唯一真相**:
+// - `cargo xtask gate` 的 dialect 闸按它区分"注册中超预算 = 硬失败"与"未注册超预算 = 黄线";
+// - 每目录内的 `crate::register_module!` 决定 Catalog 条数(linkme 库存量),两边必须同数;
+// - `bg-app/tests/dispatch_offline.rs` 钉的骨架模块数即此处条数(测试里不许抄第二份名单)。
 // 其余 52 模块目录随波次批次在此追加 MODULES.md 对应清单。
 
 pub use registry::{CatalogEntry, KindTag, Registration, Registry, REGISTRY_PLANNED};

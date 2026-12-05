@@ -28,8 +28,9 @@ use bg_modules::Registry;
 const TERMINATE_ID: &str = "terminate_external";
 /// 本轮新加声明的三个模块(airsnip 的那条是上一轮加的,文件在禁改清单里,本轮只复用不改写)。
 const THIS_ROUND: &[&str] = &["openidea", "frpc", "flclash"];
-/// 编译在册的全部托管模块(= `crates/bg-modules/src/lib.rs` 的 mod 列表)。
-const ALL_COMPILED: &[&str] = &["airsnip", "openidea", "frpc", "flclash"];
+/// 在册的**解包/裸 EXE 形态**托管模块(= `crates/bg-modules/src/lib.rs` 的 mod 列表**去掉包渠道那家**:
+/// nanazip 走包注册查询、零进程托管,永远不该有这颗钮,所以它只算下面 `registry.len()` 那条的 +1)。
+const ALL_COMPILED: &[&str] = &["airsnip", "openidea", "frpc", "flclash", "rufus"];
 
 fn spec(id: &str) -> Spec {
     Registry::from_inventory()
@@ -92,11 +93,11 @@ fn terminate_button_is_declared_exactly_where_external_instances_are_tracked() {
         );
         declared += usize::from(has);
     }
-    // 形同虚设的两种情况一起拦住:一条都没扫到 / 在册四个没全上
+    // 形同虚设的两种情况一起拦住:一条都没扫到 / 在册五个没全上
     assert_eq!(
         declared,
         ALL_COMPILED.len(),
-        "在册四个托管模块判据全过 ⇒ 都该有这颗钮(实得 {declared})"
+        "在册五个解包/裸 EXE 托管模块判据全过 ⇒ 都该有这颗钮(实得 {declared})"
     );
 }
 
@@ -164,7 +165,7 @@ fn nanazip_is_registered_but_declares_no_terminate_button() {
         s.actions.iter().all(|a| a.id != TERMINATE_ID),
         "既然判据说不要,声明面就不许出现这条动作"
     );
-    // 在册模块数 = 四个解包形态(都该有钮)+ 一个包渠道(不该有)
+    // 在册模块数 = 五个解包/裸 EXE 形态(都该有钮)+ 一个包渠道(nanazip,不该有)
     assert_eq!(
         registry.len(),
         ALL_COMPILED.len() + 1,
