@@ -9,27 +9,39 @@
 //!
 //! ## 需要 bg-app 配合的接线点(逐函数;bg-modules 不链接 bg-win32,执行归装配根)
 //!
-//! 1. `bg_app::bootstrap::hosted_call` —— `HostedCommand::Install` 按
+//! **进度口径(2026-12-06 逐条查装配根消费点得出,不凭印象。D35/D36 已批准开工,本清单
+//! 不是"待批准"的自述)**:已接 = 3/4/5/6;未接 = 1(装/卸,`hosted_call` 仍走
+//! `pkgchan::refuse` 给拒语)与 2(`packages.remove_cache` 在 bg-app 零调用点)——
+//! **装配根装卸链接线进行中**。每接完一条就把对应标记改口(带实测日期);
+//! 反向也一样:没接上不许先写已接。
+//!
+//! 1. **【未接·进行中】** `bg_app::bootstrap::hosted_call` —— `HostedCommand::Install` 按
 //!    `spec.install_channel.proof() == InstalledProof::PackageRegistration` 分叉到包渠道链:
 //!    `PackageCache::lease(Install) → fetch 下载 → commit(expect=size+sha256)→ plan_install
 //!    → PackageCache::deploy`,其中 `packagecache::Deployer` 适配器映射
 //!    `bg_win32::apppackage::install_with`(装后回查在引擎里已硬闸);
 //!    `HostedCommand::Uninstall` 分叉到 `lease(Uninstall) → PackageCache::unregister`,
 //!    `Unregister` 适配器映射 `apppackage::uninstall`(**绝不在这里删缓存**)。
-//! 2. `bg_app::bootstrap::hosted_action` —— `open_dir` 对包渠道要揭示
+//! 2. **【未接·进行中】** `bg_app::bootstrap::hosted_action` —— `open_dir` 对包渠道要揭示
 //!    `bg_modules::nanazip::cache(root)?.root()`(落位目录根本不存在);`set_active` 不适用
 //!    (无 active 指针,真相在系统注册);`create_shortcut` 必须缺席(`shortcut_name` 空串);
 //!    新动词 `packages.remove_cache`(`Spec::actions` 已声明)→ `nanazip::remove_cached`。
-//! 3. `bg_app::bootstrap::hosted_call` 的 `Start`/`Stop`/`Activate` 分支 —— `hosts_process=false`
+//! 3. **【已接 2026-12-04】** `bg_app::bootstrap::hosted_call` 的 `Start`/`Stop`/`Activate` 分支 —— `hosts_process=false`
 //!    时 Start/Stop 一律拒(现分支 `with_guard` 会拿空 exe 去 spawn);`Activate` 改调
 //!    `bg_win32::apppackage::activate`(`bg_modules::nanazip::activation` 给同一命令形状,
 //!    并给出注入面校验),先 query 确认在册再激活。
-//! 4. `bg_app::radar::check_one` —— 已装版本必须取包注册查询而不是 `Tree::list()`
+//! 4. **【已接 2026-12-06,落点与本条略有差异】** `bg_app::radar::check_one` —— 已装版本必须取包注册查询而不是 `Tree::list()`
 //!    (包渠道在树里恒为空 ⇒ 雷达永哑),候选过滤接 `nanazip::gate_releases`、
 //!    点亮判定接 `nanazip::radar_hit`(通用 `pick_update` 只挡 prerelease 标志,挡不住
 //!    非四段 tag 与缺摘要)。
-//! 5. `crates/bg-app/tests/dispatch_offline.rs` —— 骨架模块数断言 4 → 5(本模块注册后)。
-//! 6. UI(ui-lib / bg-app host_view)—— 三态与两动作的文案单源在
+//!    **实测落点**:`radar::check_one` 拿 `pkgchan::registered_version` 当已装(查询失败按
+//!    "不知道"回 Err,不灭灯),候选 = 引擎 `fetch::gate_releases` + 方言 `stable_candidate`
+//!    逐条筛,点亮仍走通用 `pick_update`;方言的 `radar_hit` 与 `gate_releases` 目前**零装配根
+//!    消费点**——真接的时候要么用它们、要么删掉,不许留成第二份口径(档案 #2 同族)。
+//! 5. **【已接 2026-12-06】** `crates/bg-app/tests/dispatch_offline.rs` —— 骨架模块数断言 4 → 5
+//!    (本模块进 `lib.rs` 注册表后;那个数的**单源就是 `bg-modules/src/lib.rs` 的注册行**,
+//!    测试里只钉总数、不抄第二份名单 —— 注册表增减时这个数必须跟着动,漏改当场红)。
+//! 6. **【文案单源已接 2026-12-04】** UI(ui-lib / bg-app host_view)—— 三态与两动作的文案单源在
 //!    `nanazip::{TriState::phrase, PackageStatus::phrase, uninstall_copy, KILL_CHANNEL}`,
 //!    "已缓存未注册"必须显式说"没装进系统",卸载与删缓存是两个钮两种文案(§7 判据 5)。
 //!
@@ -61,14 +73,32 @@ pub const PACKAGE_FAMILY: &str = "40174MouriNaruto.NanaZip_gnj4mf6z9tkrc";
 /// `Identity@Publisher` = 证书 Subject CN(hanxi `models.go:8` + `version/bundle.go:15-17`)。
 /// 钉死的是**签名指纹**而非显示名:上游换签名密钥 = 换身份,核验链必须当场拒,
 /// 而不是"名字对得上就放行"。
+/// **现值复核(2026-12-06)**:本机在册的 `40174MouriNaruto.NanaZip 7.0.1882.0`
+/// (= 当日上游最新 stable tag,`Get-AppxPackage` 只读回查)Publisher 逐字为此值;
+/// 上游 GitHub 侧 2021-2023 的历史资产名 `40174MouriNaruto.NanaZip_<ver>_gnj4mf6z9tkrc.msixbundle`
+/// 带同一发布者哈希后缀,两侧互证。**注意档别**:这是 Store 签名包的清单身份,
+/// GitHub bundle 内的清单 Publisher 因不许落包**未逐字取证**(同一条哈希后缀即旁证)。
 pub const PUBLISHER: &str = "CN=E310A153-74A9-4D81-800B-857A8D58408A";
 /// 主程序 AppID(`models.go:9`)= AUMID 尾段;双层核验的内层闸也钉它
 /// (`bundle.go:174-177`:Applications 必含 `NanaZip.Modern`)。
+/// **现值复核(2026-12-06)**:当前包 `Get-AppxPackageManifest` 的 Applications 清单为
+/// `NanaZip.Modern` / `NanaZip.Console` / `NanaZip.Windows` 三项,主项仍是 `.Modern`;
+/// 故主 AUMID = `40174MouriNaruto.NanaZip_gnj4mf6z9tkrc!NanaZip.Modern`(与 [`identity`] 派生一致)。
 pub const MAIN_APP_ID: &str = "NanaZip.Modern";
 
 /// 资产名前缀(hanxi `version/remote.go:172` `wanted := "NanaZip_" + item.TagName +
 /// ".msixbundle"` 的字面头)。**唯一来源**:glob 预筛模式与下面的 [`identity`] 都从它派生,
 /// 精确名的执行判据仍是引擎 `bg_artifact::msix::expected_asset_name`(不在此复刻拼接)。
+///
+/// **上游复核(2026-12-06,`GET https://api.github.com/repos/M2Team/NanaZip/releases?per_page=100`
+/// —— 该仓库 release 总数 57 条,即全部发布史)**:20 个「四段数字 tag 且非 prerelease」的
+/// release 都有逐字为 `NanaZip_<tag>.msixbundle` 的资产(3.0.1000.0 → 7.0.1882.0 无一例外),
+/// **没有**单架构 `.msix` 件(全历史 0 条);形制变体只有 `NanaZipPreview_*`(19 条 msixbundle,
+/// preview 通道,自 7.0.1832.0 起与 stable 资产**并列挂在同一 stable release 上**)、
+/// `40174MouriNaruto.NanaZip_<ver>_gnj4mf6z9tkrc.msixbundle`(2021-10~2023-09 的历史形制,
+/// 含其 preview 变体共 19 条资产,所在 tag 一律非四段,形状闸已挡)、
+/// `NanaZipPackage_<ver>_x86_x64_arm64.msixbundle*`(Win10 预安装包)与 `MouriNaruto.cer`。
+/// ⇒ 本前缀不需扩成两形制;判据表 `tests/nanazip_upstream.rs`。
 pub const ASSET_PREFIX: &str = "NanaZip_";
 /// 包渠道资产后缀(引擎 `bg_win32::apppackage::validate_package_path` 同档:
 /// 只认 `.msixbundle`/`.appxbundle`,本模块按 hanxi 实证只用前者)。
@@ -125,6 +155,11 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // 百工 `tree.rs:141` 的非 zip 拒绝分支正是为它准备的)。
     // 已装真相是包注册查询(见 install_channel.proof),布局锚点被 bundle 身份核验**取代**
     // (外层 AppxBundleManifest.xml + 内层 AppxManifest.xml + AppID,§3),
+    // **双层形状的上游侧证据只到"扩展名 = bundle"这一层**(2026-12-06 复核:资产一律
+    // `.msixbundle`,无单架构 `.msix` 件;2021-2023 的 `NanaZipPackage_<ver>_x86_x64_arm64.msixbundle`
+    // 名里自报三架构)。**内层清单的架构集合未取证**——取证纪律不许落包,所以这里不声明
+    // "必含哪几个架构",架构闸只做可用性判定(`msix::matches_local_arch`:含 x64/amd64/
+    // x86_64/neutral 即放行;x64 与 arm64 并列时**不选档**,整包交给部署栈挑内层包)。
     // 所以这里的空不是"没填",而是"该形态下不存在这些事实"。
     layout: Layout {
         tree_prefix: String::new(),
@@ -178,6 +213,12 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         // - 第 2/3 闸在方言(prerelease 标志 + `packagecache::check_version_shape` 四段形状);
         // - **摘要硬闸**:候选资产的 GitHub `digest` 剥 `sha256:` 后必须过 `^[0-9a-f]{64}$`,
         //   缺失/非法 ⇒ **整版不入列**(hanxi remote.go:49-58,183-187 的「无摘要不入列」口径)。
+        //   **上游复核(2026-12-06)**:现役 stable 线的 GitHub `digest` 全在场,且与该 release
+        //   **正文**里成对出现的 `MSIX Package: NanaZip_<tag>.msixbundle` / `SHA-256: <hex>` 逐字
+        //   同值(两个互不为来源的通道给同一个数)⇒ 这条走的是**官方摘要**档,不是"网页随手一个数"。
+        //   该字段逐 release 齐有齐无(57 条里 23 有 / 34 无,自 2025-09 起铺开;stable 线上
+        //   3.0.1000.0 / 3.1.1080.0 / 5.0.1250.0~5.0.1263.0 共 5 条四段版本没有)⇒ 按本闸口径
+        //   整版不入列,**绝不拿别处读到的数补位放行**。
         //   它与 `releaseinfo::DigestGrade` 的「无摘要」降级展示档**不矛盾,而是分层**:
         //   硬闸管**入列资格**(能不能装),分级器管**逐资产展示**(旁系件 `.xml`/
         //   `_Binaries.zip`/`NanaZipPreview_*` 本就无强摘要,标「无摘要」是事实陈述而非放行)。
@@ -218,8 +259,9 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         id: "packages.remove_cache".into(),
         label: "删除安装包缓存".into(),
         proof_class: ProofClass::SyncReceipt,
-        // **Unwired(2026-12-04,D39 只读半步)**:执行体 `PackageCache::remove_cached`
-        // 在引擎里已就绪,但装配根那半条链(版本参数 + 与卸载的钮序)还没接。
+        // **Unwired(实测 2026-12-06:`bg_modules::nanazip::remove_cached` 在 bg-app 零调用点)**:
+        // 执行体 `PackageCache::remove_cached` 在引擎里已就绪;D35 已批准开工,装配根那半条链
+        // (版本参数 + 与卸载的钮序)**接线进行中,但没接上就不许先标 Wired** ——
         // 标 Wired 就是"明知未接线还摆一颗只能拿拒语的钮"—— 与档案 #32 同一条纪律;
         // 接线完成后改回 Wired 即回显,UI 侧零改动(`ActionSupport` 头注原话)。
         served: bg_artifact::spec::ActionSupport::Unwired,
@@ -285,8 +327,9 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // **false = 百工接雷达**。**这是百工新增,非移植**:hanxi nanazip 没接 `UpdateChecker`
     // (全目录 grep 零命中,自记为欠账:`PLAN_REMAINING_WORK.md:60,178,184`)。
     // 接的语义边界见 mod.rs 头注与 `radar_hit`(三重闸 + digest 硬闸在方言收口,
-    // 已装真相必须由装配根的包注册查询给出——引擎 `bg_app::radar::check_one` 现在拿
-    // `Tree::list()` 当已装,对包渠道必然为空,属待接线,见 mod.rs 接线点清单)。
+    // 已装真相必须由装配根的包注册查询给出——**这条已接**:实测 2026-12-06 `bg_app::radar::check_one`
+    // 对包渠道走 `pkgchan::registered_version` 而不是 `Tree::list()`(树里恒为空 ⇒ 雷达永哑),
+    // 查询失败按"不知道"回 Err,不拿灭灯冒充追平)。
     radar_opt_out: false,
     // **false 且理由要说准**:包渠道不存在"百工托管副本 vs 用户自装副本"两份数据——
     // 同一 PackageFamilyName 每用户只有一份注册,百工管的就是那一份(所以确认框必须讲清
