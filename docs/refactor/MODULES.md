@@ -217,3 +217,31 @@
 **子任务自查必须两份都跑**（下一批任务书已加这条）。
 ② description 裁剪口径会把长句裁到只剩几个字（mangodisk 裁完是 "MangoDisk 原版 GUI"），
 与 name_cn 高度相似 ⇒ 原有"说明不许复读名称"那条 `!= name_cn` 挡不住冒充，已补一条**形态闸**（必须含空格）。
+
+### 6.6 批 B 收口 + 批 C 前两家（2026-12-06 07:10 主会话实测；**在册 13 家，`grep -c '^pub mod ' lib.rs` 去 registry/trait_**）
+
+| 家 | 形态首家 | 入库 | 判据 | 今天能不能真装上 |
+|---|---|---|---|---|
+| rufus | 裸 EXE 逐版改名 | `81ff923` | 17 | **能**（定名落位通路当晚补通，`bare_exe_naming.rs` 12 条） |
+| bcu | 双层锚点 | `71d41ba` | 22 | 能（zip 线断在 v6.2，v6.3 起上游改发 `.7z` 而引擎不解 7z ⇒ 合格 release 恰 4 条） |
+| ccswitch | 便携 zip + 阈值空闲档 | `272cde2` | 19 | 能（真前置是 WebView2，便携包里没有 ⇒ 只在方言如实报缺口） |
+| mangodisk | 裸 EXE + 三枚三哈希 | `15c9489` | 17 | 能（挑错资产 = 装错东西，精确名闸是唯一防线） |
+| termora | 包装层固定名 | `c2326fc` | 22 | 能（`tree_prefix` 不许带下划线，否则远程链从第一天起全拒装） |
+| windterm | 便携 zip + 凭据红线 | `c2326fc` | 29 | **部分**：tag↔资产版本错位的 2.3.0/2.4.0/2.6.0 装不了（`AssetRule::pick` 单遍闸），2.5.0/2.7.0 能 |
+| quicklook | 命名管道 | `2649ef2` | 19 | 能装；**预览不该有钮**（机主按空格触发），管道原语实装但装配根零消费点 |
+| piik | headless 服务 | `6247453` | 17 | **不能远程装**（资产名恒裸名不带版本 ⇒ 选择核必回"无匹配资产"）；本地导入是唯一通路；v1.1.0~1.5.0 八版包带 `./` 条目会被 ZipSlip 拒 |
+
+**批 C 三家（quicklook/piik/papertodo）里前两家已交，papertodo 在飞**；
+`markeron` 仍**不许开工**（前置 A4 `msghost::encode_copydata` 未接线），`frpc 多项目`仍**不开**（hanxi 侧 1659 行）。
+
+**新立的前置批（translucenttb 装卸半步的开工条件，TtbWire 07:00 实测预警，四处 nanazip 硬编）**：
+
+| # | 落点 | 现状行为 | TTB 实际形制 | 后果 |
+|---|---|---|---|---|
+| 1 | `bg-artifact/src/msix.rs::expected_asset_name` | 写死 `NanaZip_<v>.msixbundle` | 恒为 `bundle.msixbundle` | 缓存层精确名闸直接拒收 |
+| 2 | `bg-artifact/src/packagecache.rs::check_version_shape` | 写死四段数字 | tag 两段 | 缓存目录段不合形 ⇒ 删缓存/安装都过不去 |
+| 3 | `bg-win32/apppackage` 装后回查 | 版本区分大小写全等 | 两段 tag | 回查判"不等"⇒ 按失败收敛（明明装上了） |
+| 4 | `bg-artifact/src/spec.rs::AssetRule::pick` | 要求版本出现在资产名里 | 资产名不带版本 | 远端列表"无匹配资产" |
+
+⇒ 四处都在引擎批，**今晚不修**（一小时做不完四件带闸的引擎改动，硬做只留半截）；
+TTB 本轮只交声明面 + 离线判据，两个动作一律 `Unwired` 并点名挡在哪一行。
