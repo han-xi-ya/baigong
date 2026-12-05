@@ -538,4 +538,5 @@ pub(crate) const ENTRY: CatalogEntry = CatalogEntry {
     aliases: &["airsnip", "jietu", "截图", "jieping"],
     hidden: false,
     category: "desktop",
+    description: "托管 1 MB 原生截图标注工具 AirSnip", // hanxi catalog.go:21 按 registry 口径预裁
 };

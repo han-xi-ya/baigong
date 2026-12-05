@@ -292,6 +292,10 @@ fn post_to_class(class: &str, msg: u32, api: &'static str) -> crate::Result<bool
 
 pub(crate) const TRAY_CLASS: &str = "BaigongTrayWnd";
 pub(crate) const TRAY_MSG: u32 = crate::WM_APP_BASE + 1;
+/// 本进程托盘图标的 uID。**必须单源**:`Shell_NotifyIconW` 按 `(hWnd, uID)` 找那条已挂的
+/// 图标,`NIM_ADD`/`NIM_DELETE`/`notify` 的气泡三处用的是同一个号 —— 各写一份字面量就是
+/// 档案 #2 那个病(托盘改了号,气泡全体静默失败,而两边单测都还绿)。
+pub const TRAY_UID: u32 = 1;
 /// 唤窗消息(第二实例 → 在场实例的托盘专属窗)。公开给判据用:
 /// 测试自建探针窗要断言"收到的正是这一条",而不是"收到了点什么"。
 pub const WAKE_MESSAGE: u32 = crate::WM_APP_BASE + 2;
@@ -444,7 +448,7 @@ fn run_pump_inner(ready_tx: std::sync::mpsc::Sender<crate::Result<u32>>) -> crat
         let mut nid = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
-            uID: 1,
+            uID: TRAY_UID,
             uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
             uCallbackMessage: TRAY_MSG,
             hIcon: hicon,
@@ -489,7 +493,7 @@ fn run_pump_inner(ready_tx: std::sync::mpsc::Sender<crate::Result<u32>>) -> crat
         let nid = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
-            uID: 1,
+            uID: TRAY_UID,
             ..Default::default()
         };
         let _ = Shell_NotifyIconW(NIM_DELETE, &nid);

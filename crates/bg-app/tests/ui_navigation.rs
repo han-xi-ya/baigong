@@ -282,11 +282,26 @@ impl Ui {
         self.platform_reply("module:airsnip", value);
     }
 
+    /// N8 之后导航是**两层结构**(组 → 行):测试侧只留一个摊平口,
+    /// 断言语义与旧的单表遍历**逐字等价**(判据不许随结构调整而改弱)。
+    fn nav_rows(&self) -> Vec<ui_lib::NavItem> {
+        let groups = self.win.get_nav_groups();
+        (0..groups.row_count())
+            .filter_map(|i| groups.row_data(i))
+            .flat_map(|g| {
+                g.items
+                    .as_any()
+                    .downcast_ref::<slint::VecModel<ui_lib::NavItem>>()
+                    .map(|rows| rows.iter().collect::<Vec<_>>())
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
     fn nav_update(&self, id: &str) -> bool {
-        let navs = self.win.get_nav_items();
-        (0..navs.row_count())
-            .find(|&i| navs.row_data(i).is_some_and(|n| n.id == id))
-            .and_then(|i| navs.row_data(i))
+        self.nav_rows()
+            .into_iter()
+            .find(|n| n.id == id)
             .is_some_and(|n| n.has_update)
     }
 
@@ -319,11 +334,11 @@ impl Ui {
     }
     /// 导航行 / 首页卡片的状态徽标(目录侧与页仓必须同源)。
     fn badge_status(&self, id: &str) -> (String, String) {
-        let navs = self.win.get_nav_items();
         let cards = self.win.get_cards();
-        let nav = (0..navs.row_count())
-            .find(|&i| navs.row_data(i).is_some_and(|n| n.id == id))
-            .and_then(|i| navs.row_data(i))
+        let nav = self
+            .nav_rows()
+            .into_iter()
+            .find(|n| n.id == id)
             .map(|n| n.status.to_string())
             .unwrap_or_default();
         let card = (0..cards.row_count())
@@ -495,11 +510,15 @@ fn main() {
     assert_eq!(ui.page(), Page::Home);
     let first = ui.open_airsnip();
     assert_eq!(ui.page(), Page::Hosted);
-    assert_eq!(ui.win.get_selected_nav(), 0);
+    assert_eq!(ui.win.get_selected_module().as_str(), "airsnip");
 
     ui.command("settings", "", "");
     assert_eq!(ui.page(), Page::Settings);
-    assert_eq!(ui.win.get_selected_nav(), -1, "settings owns no module row");
+    assert_eq!(
+        ui.win.get_selected_module().as_str(),
+        "",
+        "settings owns no module row"
+    );
     assert!(
         ui.commands.try_recv().is_err(),
         "routing is UI-side, not a backend command"
@@ -510,7 +529,7 @@ fn main() {
         Page::Hosted,
         "returning lands on the module we came from"
     );
-    assert_eq!(ui.win.get_selected_nav(), 0);
+    assert_eq!(ui.win.get_selected_module().as_str(), "airsnip");
 
     // ── N1(单向门修复):进模块后必须一步回工作台,且回再进不丢数据 ──
     ui.command("home", "", "");
@@ -520,8 +539,8 @@ fn main() {
         "home must be reachable from a module page"
     );
     assert_eq!(
-        ui.win.get_selected_nav(),
-        -1,
+        ui.win.get_selected_module().as_str(),
+        "",
         "no module row stays highlighted on home"
     );
     assert!(
@@ -530,7 +549,7 @@ fn main() {
     );
     ui.command("open", "airsnip", "");
     assert_eq!(ui.page(), Page::Hosted);
-    assert_eq!(ui.win.get_selected_nav(), 0);
+    assert_eq!(ui.win.get_selected_module().as_str(), "airsnip");
     assert!(
         ui.commands.try_recv().is_err(),
         "N2: re-entry must not refetch the overview"
@@ -1641,4 +1660,49 @@ fn terminate_button_reaches_all_declaring_modules() {
         declaring >= 3,
         "新三家的 terminate 声明有一个没进下发面(现 {declaring})"
     );
+
+    // ── N8 自动展开(2026-12-05 补):open 一个模块 → 它所在组展开、其余组一律不动;
+    // 无选中(首页/设置页)不自动展开任何组。判据在装配根 `group_key_of_module`,
+    // 这里验的是"屏上开合档 + 落盘档"两件一起对得上(只看内存会漏掉重启回灌那条腿)。──
+    {
+        let fresh = Ui::new(16);
+        let _ = std::fs::remove_file(fresh.state_root.join("app.json"));
+        let ui = Ui::new(16);
+        let open_flags = |u: &Ui| -> Vec<(String, bool)> {
+            let g = u.win.get_nav_groups();
+            (0..g.row_count())
+                .filter_map(|i| g.row_data(i))
+                .map(|x| (x.key.to_string(), x.open))
+                .collect()
+        };
+        let before = open_flags(&ui);
+        assert!(
+            before.iter().all(|(_, o)| !*o),
+            "无记忆时该全折叠(出厂态),实得 {before:?}"
+        );
+        ui.command("open", "airsnip", "");
+        let after = open_flags(&ui);
+        assert_eq!(
+            after.iter().find(|(k, _)| k == "desktop").map(|(_, o)| *o),
+            Some(true),
+            "airsnip 所在的「桌面增强」必须自动展开: {after:?}"
+        );
+        assert!(
+            after
+                .iter()
+                .filter(|(k, _)| k != "desktop")
+                .all(|(_, o)| !*o),
+            "其余组不许被一起展开: {after:?}"
+        );
+        let s = bg_app::settings::load(&ui.state_root);
+        assert_eq!(
+            s.nav_open_groups,
+            vec!["desktop".to_string()],
+            "自动展开必须落盘(否则重启后高亮又藏回折叠组里)"
+        );
+        ui.command("home", "", "");
+        assert_eq!(open_flags(&ui), after, "回首页不该改折叠档");
+        ui.command("settings", "", "");
+        assert_eq!(open_flags(&ui), after, "进设置页不该改折叠档");
+    }
 }

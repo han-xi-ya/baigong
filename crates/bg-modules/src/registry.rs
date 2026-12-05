@@ -12,7 +12,7 @@ pub const REGISTRY_PLANNED: u64 = 55;
 
 /// 目录条目(首页列表 + 搜索 + 导航元数据的单源)。
 /// 只序列化(UI 数据源);反序列化不存在——注册在编译期。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct CatalogEntry {
     pub id: &'static str,
     pub name_cn: &'static str,
@@ -25,6 +25,169 @@ pub struct CatalogEntry {
     pub hidden: bool,
     /// 模块中心分类(efficiency/desktop/network/developer/system/media)
     pub category: &'static str,
+    /// 一句话功能说明(D32 原文:悬停文案的单源;泵 → NavItem.description → NavTip)。
+    /// **裁剪口径(唯一成文处,UI 与泵一律不再截第二次)**:取材 hanxi
+    /// `internal/app/catalog.go` 的长 `Description`,取到最先出现的「。」/「；」/「：」
+    /// 为止(三字皆无则整句);**尾部**括号附注((）与全/半角)整段丢弃,句中属于
+    /// 身份构成的括号保留。登记时按此式预裁,值即成品。
+    /// 逐条取证(hanxi catalog.go 行号):airsnip :21 → "托管 1 MB 原生截图标注工具
+    /// AirSnip";flclash :165 → "收纳 Clash 系代理客户端 FlClash";frpc :177 →
+    /// 全句无分隔符直录;nanazip :321 → 全句直录;openidea :333 →
+    /// "收纳 OpenIDEA(Rust 内核、IntelliJ 风格 IDE)"(括号是身份,留)。
+    pub description: &'static str,
+}
+
+// Serialize 手写而非 derive:C13/N9 要在下发 JSON 里多带一枚计算键
+// `icon = icon_track(id)`(三轨口径,见下),而 **不许**把字段补进各模块
+// spec.rs 的 ENTRY 字面量(装配根文件本轮由主会话收口,五处 +1 行会撞车)。
+// 表住在 registry = 单源仍在目录侧;新增结构字段时 Wire 必须同步补键
+// (漏键 = 目录消费方拿到没有 icon 的旧形制,回归闸 catalog-serializes-icon 钉住)。
+impl serde::Serialize for CatalogEntry {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(serde::Serialize)]
+        struct Wire<'a> {
+            id: &'a str,
+            name_cn: &'a str,
+            kind: &'a KindTag,
+            wave: u8,
+            aliases: &'a [&'a str],
+            hidden: bool,
+            category: &'a str,
+            /// D32 悬停文案单源(与结构字段同值直发,不二次加工)
+            description: &'a str,
+            icon: &'static str,
+        }
+        Wire {
+            id: self.id,
+            name_cn: self.name_cn,
+            kind: &self.kind,
+            wave: self.wave,
+            aliases: self.aliases,
+            hidden: self.hidden,
+            category: self.category,
+            description: self.description,
+            icon: icon_track(self.id),
+        }
+        .serialize(s)
+    }
+}
+
+// ── N8 分组单源(D30'):六组键/中文题/顺序逐字对齐 hanxi
+//    `frontend/src/constants/navigation.ts:15-21`(GROUP_META;键集与
+//    `category` 词表本就同文,UI-NAV §8.2-1 实测)。落点选 registry.rs 而非
+//    新文件:组表是目录侧呈现元数据的同一族(ARCHITECTURE §2 doc_facts 单源),
+//    开第二个模块侧文件会让「模块归哪组」出现两处登记。 ──
+/// 一个导航分组(侧栏组头)的呈现档。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupMeta {
+    pub key: &'static str,
+    pub title: &'static str,
+    /// 一句话范畴(hanxi GROUP_META.desc;hover 组头时可选消费)
+    pub desc: &'static str,
+    /// hanxi 矢量图柄名(i: 轨;百工图柄池未收编这些名 → 解析后回 generic box)
+    pub icon: &'static str,
+    pub order: u8,
+}
+
+/// 六组固定表,**顺序即侧栏组序**(hanxi GROUP_META.order 1..6 原序)。
+pub const GROUP_META: &[GroupMeta] = &[
+    GroupMeta {
+        key: "network",
+        title: "网络与传输",
+        desc: "隧道 · 扫描 · 代理 · 远控",
+        icon: "globe",
+        order: 1,
+    },
+    GroupMeta {
+        key: "system",
+        title: "系统管理",
+        desc: "端口 · 清理 · 监控 · 系统盘",
+        icon: "cpu",
+        order: 2,
+    },
+    GroupMeta {
+        key: "desktop",
+        title: "桌面增强",
+        desc: "标注 · 解压 · 音量 · 快捷工具",
+        icon: "layout",
+        order: 3,
+    },
+    GroupMeta {
+        key: "efficiency",
+        title: "效率办公",
+        desc: "备忘 · 搜索 · 截图 · 待办",
+        icon: "check-square",
+        order: 4,
+    },
+    GroupMeta {
+        key: "media",
+        title: "媒体影音",
+        desc: "录屏 · 压图 · 下载",
+        icon: "film",
+        order: 5,
+    },
+    GroupMeta {
+        key: "developer",
+        title: "开发者工具",
+        desc: "编辑器 · 模型切换 · Agent · WSL",
+        icon: "code",
+        order: 6,
+    },
+];
+
+/// 「其它」伪组键:未登记 category 的兜底 + hidden 模块的收口
+/// (D30 更正:hidden 不再只靠搜索穿透;hanxi navGrouping.ts:23,57-60 同族判据)。
+pub const GROUP_OTHER: &str = "other";
+pub const GROUP_OTHER_TITLE: &str = "其它";
+
+/// category → 规范组键。六词表外的任何值(含空)→ `other` 兜底,
+/// **只进二级、不占六个栏位**(hanxi navGrouping.ts 判据,百工同款防漂)。
+pub fn group_key(category: &str) -> &'static str {
+    GROUP_META
+        .iter()
+        .find(|g| g.key == category)
+        .map(|g| g.key)
+        .unwrap_or(GROUP_OTHER)
+}
+
+/// 组键 → 中文题(other 有固定题;未知键回 other 档,与 group_key 同一判据链)。
+pub fn group_title(key: &str) -> &'static str {
+    GROUP_META
+        .iter()
+        .find(|g| g.key == key)
+        .map(|g| g.title)
+        .unwrap_or(GROUP_OTHER_TITLE)
+}
+
+// ── N9 图标三轨口径(D31 原文:DECISIONS.md §9;hanxi navigation.ts:256 注释口径逐字继承) ──
+//   `app:<id>`       入库 PNG 轨:像素编译期内嵌、随发布物分发。
+//   `i:<name>`       矢量在册轨:随 UI 编译的 path 表。
+//   `rt:<id>|<fb>`   运行期本机提取轨:只读机主已装官方 exe,结果仅存进程内存、不落盘。
+// **必须继承的许可红线(D31 原文)**:
+//   · rammap / recordly / openidea 三家的厂商图标**永不入库、不随发布物分发**
+//     (hanxi docs/THIRD_PARTY_NOTICES.md「运行期本机提取」节 +
+//      runtimeicon_service.go:6-9 原注);百工此轮**不实现** rt: 提取轨,
+//     按其声明的 `|<fb>` 回落档出货(接口形状已在:值带 rt: 前缀,解析留位)。
+//   · heukms 上游无 LICENSE 且主程序名带商标 → **刻意没有 app: 轨**(hanxi
+//     navigation.ts:296-298 原注),接入时同样回落 generic 徽标,绝不伪造「像」的图。
+//   · 入库四张(frpc/airsnip/flclash/nanazip)= hanxi 已随其发布物分发的官方图标
+//     同轨取材(许可口径照抄 hanxi;源文件 `internal/app/appicons/*.png`,
+//     48–64px,`file` 实测 frpc 48×48 / airsnip 64×64 / flclash 64×64 / nanazip 64×64)。
+/// 已登记模块的三轨值;未登记 id 回 `i:box`(= hanxi FALLBACK_MODULE_ICON 同档)。
+pub fn icon_track(id: &str) -> &'static str {
+    // 值对表:hanxi frontend/src/constants/navigation.ts MODULE_PRESENTATION
+    // (frpc :258 / airsnip :271 / nanazip :272 / flclash :275 / openidea :269)。
+    // app: 的 <id> 即入库 PNG 档名(ui_lib/slint/assets/apps/<id>.png,
+    // 编译期内嵌见该目录的 app-icons 表);红线三家与 heukms 永不进 app: 臂。
+    match id {
+        "frpc" => "app:frpc",
+        "airsnip" => "app:airsnip",
+        "flclash" => "app:flclash",
+        "nanazip" => "app:nanazip",
+        // 红线三族之一:rt: 轨,**永不入库**;`|` 后是提取不可用时的声明回落矢量
+        "openidea" => "rt:openidea|i:code",
+        _ => "i:box",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -94,6 +257,165 @@ macro_rules! register_module {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **C13-N8 分组单源闸**:六组键集/中文题/顺序逐字钉住
+    /// (hanxi `frontend/src/constants/navigation.ts:16-21` GROUP_META 实测值)。
+    /// 钉住的失败模式:有人往表里塞第七组、改题、或把 order 排错 —— 组序是机主
+    /// 肉眼可辨的呈现事实,漂了没有任何闸会响,只能靠这张断言。
+    #[test]
+    fn group_meta_pins_hanxi_six_groups() {
+        let keys: Vec<&str> = GROUP_META.iter().map(|g| g.key).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "network",
+                "system",
+                "desktop",
+                "efficiency",
+                "media",
+                "developer"
+            ]
+        );
+        let titles: Vec<&str> = GROUP_META.iter().map(|g| g.title).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "网络与传输",
+                "系统管理",
+                "桌面增强",
+                "效率办公",
+                "媒体影音",
+                "开发者工具"
+            ]
+        );
+        for (i, g) in GROUP_META.iter().enumerate() {
+            assert_eq!(g.order, (i + 1) as u8, "组序即栏序,不许重排");
+            assert!(!g.desc.is_empty());
+        }
+        // category 词表六值必须全被认领(登记进侧栏的每个取值都有家)
+        for c in keys.clone() {
+            assert_eq!(group_key(c), c, "词表值 {c} 必须映射回自身");
+        }
+        // 未知/空 category → other 兜底:只进二级、不占六个栏位
+        assert_eq!(group_key("bogus"), GROUP_OTHER);
+        assert_eq!(group_key(""), GROUP_OTHER);
+        assert_eq!(group_title(GROUP_OTHER), GROUP_OTHER_TITLE);
+    }
+
+    /// **C13-N9 图标三轨口径闸**(D31 许可红线的代码侧化身):
+    /// ① 登记值逐字对 hanxi MODULE_PRESENTATION(frpc :258 / airsnip :271 /
+    ///    nanazip :272 / flclash :275 / openidea :269);
+    /// ② **红线三族永不出现 `app:` 入库轨**:openidea 必须登记为 `rt:` 且带
+    ///    `|` 回落档(rammap/recordly 未注册百工,接入时同判据);
+    /// ③ heukms 接入时也不许拿 app: 真图标(navigation.ts:296-298 原注:
+    ///    上游无 LICENSE + 商标名,刻意回落 generic);
+    /// ④ 任何 id 的取值非空且前缀 ∈ {app:, i:, rt:} —— 「缺图就空白」静默
+    ///    不存在的口径起点。
+    #[test]
+    fn icon_track_three_rails_and_license_lines() {
+        assert_eq!(icon_track("frpc"), "app:frpc");
+        assert_eq!(icon_track("airsnip"), "app:airsnip");
+        assert_eq!(icon_track("flclash"), "app:flclash");
+        assert_eq!(icon_track("nanazip"), "app:nanazip");
+        assert_eq!(icon_track("openidea"), "rt:openidea|i:code");
+        assert_eq!(icon_track("heukms"), "i:box");
+        assert_eq!(icon_track("nope"), "i:box");
+        // ②③:红线名单逐家钉死(谁哪天手滑给它们登记 app: 轨,这条当场红)
+        for redline in ["openidea", "rammap", "recordly", "heukms"] {
+            assert!(
+                !icon_track(redline).starts_with("app:"),
+                "{redline} 的厂商图标按 D31 永不入库"
+            );
+        }
+        assert!(
+            icon_track("openidea").contains('|'),
+            "rt: 轨必须带声明回落档"
+        );
+        // ④:取值域(未知 id 也必须在轨上,不给空串)
+        for id in ["frpc", "openidea", "heukms", "nope", ""] {
+            let t = icon_track(id);
+            assert!(!t.is_empty());
+            assert!(
+                t.starts_with("app:") || t.starts_with("i:") || t.starts_with("rt:"),
+                "{id} 的图标口径越轨: {t}"
+            );
+        }
+    }
+
+    /// **C13-N9 下发面闸**:目录 JSON 必须带 icon 键(= icon_track 同值)。
+    /// 钉住的失败模式:Serialize 的 Wire 镜像表漏键 —— 消费方静默拿到旧形制,
+    /// 屏幕上就是「没接线」的样子却没有一处报错(档案 #17 的谎报形状)。
+    #[test]
+    fn catalog_serializes_icon() {
+        let reg = Registry::from_inventory();
+        let json = serde_json::to_value(reg.catalog()).unwrap();
+        let arr = json.as_array().unwrap();
+        assert_eq!(arr.len(), 5);
+        for e in arr {
+            let id = e["id"].as_str().unwrap();
+            assert_eq!(
+                e["icon"].as_str(),
+                Some(icon_track(id)),
+                "目录下发必须带 icon 键且与单源同值"
+            );
+            // D32:悬停说明随目录同发(泵写 NavItem.description 的数据源;
+            // 键在而值与单源不等 = Wire 表漂移,这条与 icon 键一起钉)
+            let want = reg
+                .catalog()
+                .into_iter()
+                .find(|c| c.id == id)
+                .expect("目录 JSON 与 registry 条目对不上");
+            assert_eq!(
+                e["description"].as_str(),
+                Some(want.description),
+                "目录下发必须带 description 键且与单源同值"
+            );
+        }
+    }
+
+    /// **C13-N10/D32 闸③:description 单源非空 + 与 hanxi 一致抽样**。
+    /// 在册五模块逐条钉到 hanxi `internal/app/catalog.go` 原句按 registry 注释
+    /// 口径预裁的成品(取证行号写在字段 doc):airsnip :21 / flclash :165 /
+    /// frpc :177 / nanazip :321 / openidea :333。断言的是**整句相等** ——
+    /// 有人把口径挪去 UI 散截、或文案漂成组题/名称,这条当场红。
+    #[test]
+    fn description_single_source_sampled_against_hanxi() {
+        let reg = Registry::from_inventory();
+        let desc = |id: &str| -> &'static str {
+            reg.catalog()
+                .into_iter()
+                .find(|e| e.id == id)
+                .unwrap_or_else(|| panic!("{id} 不在目录"))
+                .description
+        };
+        // 抽样三条带行号取证(hanxi catalog.go 行号见注释)+ 其余两条全等
+        assert_eq!(desc("airsnip"), "托管 1 MB 原生截图标注工具 AirSnip"); // catalog.go:21
+        assert_eq!(desc("flclash"), "收纳 Clash 系代理客户端 FlClash"); // catalog.go:165
+        assert_eq!(
+            desc("openidea"),
+            "收纳 OpenIDEA（Rust 内核、IntelliJ 风格 IDE）"
+        ); // catalog.go:333
+        assert_eq!(desc("frpc"), "管理 frp 内网穿透项目、多实例进程与本地版本"); // catalog.go:177
+        assert_eq!(
+            desc("nanazip"),
+            "安装、升级和卸载 NanaZip 官方 stable MSIX 完整版"
+        ); // catalog.go:321
+           // 在册即非空,且**不等于**名称或组题(拿合成句/名字冒充说明 = 这条钉死)
+        for e in reg.catalog() {
+            assert!(
+                !e.description.is_empty(),
+                "{} description 空 = 悬停空壳",
+                e.id
+            );
+            assert_ne!(e.description, e.name_cn, "{} 说明不许复读名称", e.id);
+            assert_ne!(
+                e.description,
+                group_title(group_key(e.category)),
+                "{} 说明不许冒充组题",
+                e.id
+            );
+        }
+    }
 
     #[test]
     fn inventory_collects_skeleton_modules() {

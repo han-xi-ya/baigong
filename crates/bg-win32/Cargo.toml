@@ -17,6 +17,9 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_Security",
+    # 命名管道信使(A4/quicklook):ConvertSidToStringSidW 在 Security::Authorization 格里。
+    # 同一个 advapi32(本 crate 早为注册表/令牌 link 了它),**零新 DLL、零新 crate**(D18)。
+    "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Storage_Xps",
     "Win32_System_DataExchange",
@@ -34,7 +37,15 @@ windows = { version = "0.62", features = [
     "Win32_System_Registry",
     "Win32_System_LibraryLoader",
     "Win32_UI_Shell",
+    # 全局热键(A3):RegisterHotKey/UnregisterHotKey + HOT_KEY_MODIFIERS/MOD_*/VK_* 在
+    # Win32_UI_Input_KeyboardAndMouse 模块里。**只多两个 user32 符号**(本 crate 早就 link
+    # user32 建窗),不新增 crate、不涨发布物体积(D18 预算无感)。
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_System_Memory",
     "Win32_System_Threading",
+    # 时区偏置(time.rs):GetDynamicTimeZoneInformation 与它的对照判据(GetLocalTime/GetSystemTime)
+    # 分别在这两格里。**只是多两个 kernel32 符号**(进程早就 link kernel32),零新增 crate、零体积(D18)。
+    "Win32_System_Time",
+    "Win32_System_SystemInformation",
     "Win32_UI_WindowsAndMessaging",
 ] }

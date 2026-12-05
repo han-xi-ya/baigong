@@ -396,8 +396,17 @@ pub struct ProcessRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Messenger {
-    /// WM_COPYDATA:dwData 判别 + UTF-16 载荷(bg-process::msghost 编解码)
+    /// WM_COPYDATA:dwData 判别 + UTF-16 载荷(bg-process::msghost 编解码)。
+    /// **只有拿到上游 dwData/载荷实证的模块才准声明它**(目前没有)。
     CopyData { message_base: u32 },
+    /// "第二实例即信使":同路径再拉一个实例,让上游的**单实例插件**自己把首次参数
+    /// 转发给主实例并在回调里 show+focus 主窗。百工**不伪造 WM_COPYDATA 帧**——
+    /// 上游没公开的 dwData/载荷结构猜一套就是埋雷。
+    /// 实证:hanxi `internal/modules/openidea/instance/messenger.go:10-30`
+    /// `spawnMessenger`(`exec.Command(exe)` + `Start` 后立即 `Process.Release()`,
+    /// 刻意不 Wait、不进 Job;原注「请勿好心改成 Wait,否则唤窗链路将被拖慢」)。
+    /// 生命周期落点=装配根(不经 `Guard`,不属于托管实例),接线随 openidea 批准单。
+    SecondInstance,
     /// 命名管道服务端(baigong 起 server 等工具连,或反向)
     NamedPipe { name: String },
     /// 向 window_class 指定的隐藏消息窗投 WM_COMMAND(wparam=命令 ID);

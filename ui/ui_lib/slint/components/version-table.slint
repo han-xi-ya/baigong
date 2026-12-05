@@ -194,6 +194,9 @@ export component VersionTable inherits Rectangle {
     in property <[ActionItem]> row-actions;
     callback install(version: string);
     callback uninstall(version: string);
+    // 下载中把行内那颗钮改成「取消」送出的通道(D33)。不带版本:同模块同时只有一单
+    // (装配根 `Core::hosted_inflight` + `installctl` 登记表都按模块建键),版本是那一单的属性。
+    callback cancel-install();
     callback open-release(url: string);
     callback run-action(id: string, version: string);
 
@@ -467,15 +470,25 @@ export component VersionTable inherits Rectangle {
                             if root.install-wired: BaigongButton {
                                 // 行内钮权重纪律(ControlSystem 2026-12-04):一屏一颗 primary 归页头「启动」,
                                 // 行内安装=quiet、卸载=danger(静置中性 hover 才红)。
-                                text: r.installed ? "卸载" : "安装";
+                                // 下载中这一颗改性质:它是「取消」(D33)。**同位替换而非再加一颗**
+                                // ——操作列宽是按 11px 三汉字实测定的(见 VCol.w_actions),再加就溢出。
+                                text: r.state == 2 ? "取消" : (r.installed ? "卸载" : "安装");
+                                // 「取消」不走 danger 档:button.slint:54 的契约是
+                                // danger 必须配二段确认框,而取消一个下载本来就该一键生效,
+                                // 加确认框等于把 D33 要的那颗钮再锁一层。
                                 tone: r.installed ? BtnTone.danger : BtnTone.quiet;
-                                // note 非空 = 不可装(§2.1),禁用安装而非隐藏,原因文案在状态列
-                                enabled-state: !root.busy && (r.installed || r.note == "");
+                                // note 非空 = 不可装(§2.1),禁用安装而非隐藏,原因文案在状态列。
+                                // 取消这一档**必须无视 busy**:busy 正是"正在跑"的意思,
+                                // 拿它禁用取消 = 把这条链的入口锁死(旧实现就是这么锁的)。
+                                enabled-state: r.state == 2
+                                    ? true
+                                    : (!root.busy && (r.installed || r.note == ""));
                                 btn-min-w: VCol.btn-install;
                                 height: Theme.btn_h_row;
                                 horizontal-stretch: 0;
                                 clicked => {
-                                    if (r.installed) { root.uninstall(r.version); }
+                                    if (r.state == 2) { root.cancel-install(); }
+                                    else if (r.installed) { root.uninstall(r.version); }
                                     else { root.install(r.version); }
                                 }
                             }

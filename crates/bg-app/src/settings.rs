@@ -28,6 +28,19 @@ pub struct AppSettings {
     /// (误判一次就不可逆地关掉一个有未保存工作的程序,机主要另行点头才做)。
     /// 恢复默认 = 清空这份名单,入口在设置页那一组(见 `terminate_reset`)。
     pub terminate_no_ask: Vec<String>,
+    /// **侧栏折叠记忆**(N8/D30):记住上次展开的**组键**(network|system|desktop|
+    /// efficiency|media|developer|other)。缺键 = 空表 = 全折叠 = 出厂态(serde(default))。
+    /// 存 key 而不是下标:组序是呈现事实(注册新模块会插组),下标一漂记忆就指错组。
+    pub nav_open_groups: Vec<String>,
+    /// **长任务终态要不要另发一条系统通知**(B12 的开关)。出厂开:百工是常驻工具,
+    /// 下载/安装/扫描常常几十秒,人不在窗口前就该知道结果;嫌吵可关,页内回执不受影响。
+    /// 关掉只影响"喊一嗓子",**不改变任何事实表达**(通知从不参与判据)。
+    pub notify_terminal: bool,
+    /// **最近使用**(N4/P4,≤[`RECENT_MAX`] 条,存 module id,队首 = 最近)。
+    /// 对照 hanxi `frontend/src/utils/navGrouping.ts:76-98` 的 `recentRoutes`(同样截 6 条)。
+    /// 只存 id 不存路由页:hanxi 明确不落盘路由(D16),重启后"最近在用什么"仍在,
+    /// 但界面一律回首页 —— 恢复页面会引入幽灵页对账成本。
+    pub recent_modules: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -35,8 +48,72 @@ impl Default for AppSettings {
         Self {
             theme: default_theme(),
             terminate_no_ask: Vec::new(),
+            nav_open_groups: Vec::new(),
+            notify_terminal: true,
+            recent_modules: Vec::new(),
         }
     }
+}
+
+/// 最近使用上限(hanxi `navGrouping.ts:76-98` 同值 6)。
+pub const RECENT_MAX: usize = 6;
+
+/// 记一次"用过这个模块":**移到队首**,超过 [`RECENT_MAX`] 截尾,重复记同一 id 不产生第二份。
+///
+/// 判据形状照 [`set_terminate_no_ask`]:读最新档 → 改一位 → 整体写回,否则主题/折叠记忆
+/// 与这份名单会互相抹键。等值不写脏盘:队首已经是它就直接返回 Ok 不落盘
+/// (每次进模块页都调这里,写盘会变成"每点一下都 IO 一次")。
+pub fn push_recent(state_root: &Path, id: &str) -> bg_kernel::Result<()> {
+    let mut settings = load(state_root);
+    if settings.recent_modules.first().map(|s| s.as_str()) == Some(id) {
+        return Ok(());
+    }
+    settings.recent_modules.retain(|m| m != id);
+    settings.recent_modules.insert(0, id.to_string());
+    settings.recent_modules.truncate(RECENT_MAX);
+    save(state_root, &settings)
+}
+
+/// 最近使用名单(队首 = 最近)。**读侧唯一入口**。
+pub fn recent_modules(state_root: &Path) -> Vec<String> {
+    load(state_root).recent_modules
+}
+
+/// 设「长任务完成时发系统通知」并落盘(整档读改写的同一口径,见 [`set_terminate_no_ask`])。
+pub fn set_notify_terminal(state_root: &Path, on: bool) -> bg_kernel::Result<()> {
+    let mut settings = load(state_root);
+    if settings.notify_terminal == on {
+        return Ok(()); // 等值不写脏盘
+    }
+    settings.notify_terminal = on;
+    save(state_root, &settings)
+}
+
+/// 当前是否允许发通知(**读侧唯一入口**;泵与 balloon 都走这里)。
+pub fn notify_terminal(state_root: &Path) -> bool {
+    load(state_root).notify_terminal
+}
+
+/// 改「某组是否展开」并落盘:**读最新档 → 改一位 → 整体写回**
+/// (与 [`set_terminate_no_ask`] 同一条理由:两处各拼"我以为的当前设置"就会互相抹键)。
+/// 幂等:重复设成同一档不写脏盘。
+pub fn set_nav_group_open(state_root: &Path, key: &str, on: bool) -> bg_kernel::Result<()> {
+    let mut settings = load(state_root);
+    let list = &mut settings.nav_open_groups;
+    let at = list.iter().position(|g| g == key);
+    match (on, at) {
+        (true, None) => list.push(key.to_string()),
+        (false, Some(i)) => {
+            list.remove(i);
+        }
+        _ => return Ok(()),
+    }
+    save(state_root, &settings)
+}
+
+/// 某组当前是否展开(**读侧唯一入口**)。
+pub fn nav_group_open(state_root: &Path, key: &str) -> bool {
+    load(state_root).nav_open_groups.iter().any(|g| g == key)
 }
 
 /// 改「不再问」名单并落盘:**读最新档 → 改一位 → 整体写回**。
@@ -199,5 +276,74 @@ mod tests {
         assert_eq!(parse_mode("dark"), ThemeMode::Dark);
         assert_eq!(parse_mode("nope"), ThemeMode::System);
         assert_eq!(parse_mode(""), ThemeMode::System);
+    }
+}
+
+#[cfg(test)]
+mod n4_recent {
+    use super::*;
+
+    fn tmp_root(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("bg_recent_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 钉三件事:队首是最近用的、重复记不产生第二份、超过上限截尾(不是截头)。
+    #[test]
+    fn recent_is_mru_capped_and_deduped() {
+        let root = tmp_root("mru");
+        for id in ["airsnip", "frpc", "openidea"] {
+            push_recent(&root, id).unwrap();
+        }
+        assert_eq!(
+            recent_modules(&root),
+            vec!["openidea", "frpc", "airsnip"],
+            "队首必须是最近一次"
+        );
+        // 再记一次最早那个:移到队首,名单长度不变
+        push_recent(&root, "airsnip").unwrap();
+        assert_eq!(recent_modules(&root), vec!["airsnip", "openidea", "frpc"]);
+        // 上限截尾:第 7 个进来,最旧那个(此时是 frpc 之后的…)被丢
+        for id in ["a", "b", "c", "d", "e"] {
+            push_recent(&root, id).unwrap();
+        }
+        let list = recent_modules(&root);
+        assert_eq!(list.len(), RECENT_MAX);
+        assert_eq!(list[0], "e");
+        assert!(
+            !list.iter().any(|m| m == "frpc"),
+            "超出的该从尾部丢: {list:?}"
+        );
+        // 等值不写盘:队首已是它 → 文件 mtime 不变
+        let before = std::fs::metadata(root.join("app.json"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        push_recent(&root, "e").unwrap();
+        let after = std::fs::metadata(root.join("app.json"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(before, after, "队首已命中还写盘 = 每次点模块都 IO 一次");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 与主题/折叠记忆互不抹键(同一 app.json 三个写口)。
+    #[test]
+    fn recent_survives_other_writers() {
+        let root = tmp_root("coexist");
+        push_recent(&root, "airsnip").unwrap();
+        set_nav_group_open(&root, "desktop", true).unwrap();
+        let s = load(&root);
+        assert_eq!(s.recent_modules, vec!["airsnip"], "改折叠名单抹了最近使用");
+        assert_eq!(s.nav_open_groups, vec!["desktop"], "记最近使用抹了折叠名单");
+        assert!(s.notify_terminal, "出厂档:长任务通知默认开");
+        set_notify_terminal(&root, false).unwrap();
+        let s = load(&root);
+        assert!(!s.notify_terminal);
+        assert_eq!(s.recent_modules, vec!["airsnip"], "改通知开关抹了最近使用");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

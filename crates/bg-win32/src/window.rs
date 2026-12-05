@@ -367,6 +367,52 @@ pub fn capture_rect_rgba(_x: i32, _y: i32, _w: i32, _h: i32) -> Result<(u32, u32
     Err(Error::NotWired { api: "BitBlt" })
 }
 
+/// 移动系统光标(`SetCursorPos`,在 `UI::WindowsAndMessaging` 格里,不在 KeyboardAndMouse)。**只为取证服务**:悬停浮层(N10)这类档位的触发沿
+/// 是真实鼠标 hover,没有光标移动就没法拍到它。产品代码不调这里。
+/// 屏幕坐标(不是客户区):调用方自己用 [`window_rect`] 换算,别把客户端坐标直接喂进来
+/// (档案 #15 的实证:截图坐标与客户区坐标差 (8,30),同一族坑)。
+#[cfg(windows)]
+pub fn set_cursor_pos(x: i32, y: i32) -> Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    if unsafe { SetCursorPos(x, y) }.is_err() {
+        return Err(Error::Win32 {
+            api: "SetCursorPos",
+            code: crate::last_error(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn set_cursor_pos(_x: i32, _y: i32) -> Result<()> {
+    Err(Error::NotWired {
+        api: "SetCursorPos",
+    })
+}
+
+/// 当前光标位置(`GetCursorPos`),与 [`set_cursor_pos`] 配对:移过去之前先记下,
+/// 拍完还回去 —— 取证不该把机主的鼠标停在某个按钮上。
+#[cfg(windows)]
+pub fn cursor_pos() -> Result<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut p = POINT::default();
+    if unsafe { GetCursorPos(&mut p) }.is_err() {
+        return Err(Error::Win32 {
+            api: "GetCursorPos",
+            code: crate::last_error(),
+        });
+    }
+    Ok((p.x, p.y))
+}
+
+#[cfg(not(windows))]
+pub fn cursor_pos() -> Result<(i32, i32)> {
+    Err(Error::NotWired {
+        api: "GetCursorPos",
+    })
+}
+
 /// PrintWindow(PW_RENDERFULLCONTENT)抓窗口面 —— 对 DirectComposition 窗口也有效;
 /// 与 capture_rect_rgba(屏面)互补:一个看"内容",一个看"合成后可见"。
 #[cfg(windows)]

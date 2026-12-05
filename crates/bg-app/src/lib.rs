@@ -32,9 +32,13 @@ pub struct Core {
 
 pub mod bootstrap;
 pub mod host_view;
+/// D33 在跑安装的取消位登记表(装配根一半;引擎侧消费位在 bg-artifact)。
+pub mod installctl;
 pub mod pkgchan;
 pub mod pump;
 pub mod radar;
+/// C14:自身版本可见面 + 有无新版自检(exe 的 VERSION_INFO 由本 crate build.rs 注入)
+pub mod selfupdate;
 pub mod settings;
 pub mod shortcut;
 pub mod shutdown;

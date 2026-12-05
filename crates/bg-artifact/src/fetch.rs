@@ -1,4 +1,5 @@
-//! Fetch:版本列表 + 下载(摘要双核:GitHub digest / 官网 sha1 清单;镜像回退)。
+//! Fetch:版本列表 + 下载(摘要双核:GitHub digest / 官网 sha1 清单;镜像回退 +
+//! 强制取消 / 同址重试 / 磁盘余量预检 —— D33 与 BASELINE B8,判据见 `b8_gates`)。
 //! 生产路径 = tokio::task::spawn_blocking 包 ureq(系统 schannel TLS,无 OpenSSL 负担)。
 
 use std::io::{Read, Write};
@@ -11,7 +12,7 @@ use sha1::Sha1;
 use sha2::Sha256;
 
 use crate::spec::{Source, Spec};
-use crate::{Error, Result};
+use crate::{Cancel, Error, Result};
 
 /// 上游发布条目(归一化后;GitHub/Site 两核都折到这里)。
 #[derive(Debug, Clone, Default, serde::Serialize, Deserialize)]
@@ -400,34 +401,399 @@ fn asset_urls(browser_url: &str) -> Vec<String> {
     out
 }
 
-/// 下载到文件 + 摘要增量校验("algo:hex";不符=删半包;断网=半包留 .part)。
-pub async fn download_to(url: &str, digest: Option<&str>, dest: &Path) -> Result<()> {
+// ======================= B8 / D33:取消 · 同址重试 · 磁盘预检 =======================
+//
+// 改造前实测基线(BASELINE.md §2.5.2 B8):`download_to`/`download_blocking` 只有
+// `timeout_connect` + `timeout_read` 两个**空闲**档,链路只要还在动就停不下来;
+// `rg "Range"` 零命中。本节补齐"能停 / 能原地重 / 开跑前先拒",镜像回退(`asset_urls`)原样保留。
+//
+// **断点续传(Range)为什么单独算钱,本轮刻意不做**:续传的定义就是"把半文件留在盘上等下次",
+// 与 D33 的验收口径「取消后零残留」正面冲突;要做就得同时立三件:①远端支持探测
+// (`HEAD`/`Accept-Ranges` + 换镜像后 ETag 是否同一份,镜像群不一定都支持),
+// ②半文件指纹账(续传起点的 `.part` 必须与本次要下的**同一份**产物,否则拼出新包,
+// 摘要闸只能判死不能判活),③`Range` 段的摘要口径(增量哈希要从头重算或另立算法,
+// 现在的"逐块 update"直接失效)。三件都是独立账,不与本节的"取消即删半件"共用代码。
+
+/// 落盘块大小:与改造前同值(64 KiB,实测吞吐不变),同时就是**取消响应粒度**——
+/// 读循环每块开头查一次位,最坏一块(局域网 <10 ms)后停手。
+const CHUNK: usize = 64 * 1024;
+
+/// 同址重试默认次数(**含首轮**);1 = 关掉同址重试,只留镜像回退。
+const DEFAULT_ATTEMPTS: u32 = 3;
+/// 退避基数:第 n 轮失败后睡 `min(base << (n-1), 4×base)`,睡眠分段可被取消打断。
+const DEFAULT_BACKOFF: Duration = Duration::from_millis(500);
+/// 展开体积未知时的兜底倍率。依据:实测 frp_0.72.0_windows_amd64.zip(约 10 MiB)解出约
+/// 30 MiB(≈3×),便携 GUI 包普遍 2–5×;取 4 偏保守 —— 预检宁多要一点,也别在解到一半
+/// 撞盘满(那笔代价是整事务回滚 + 用户白等一趟)。解包段用不到它:[`unpack::expanded_bytes`]
+/// 读中央目录能拿到声明值,比倍率准。
+const EXPANSION_GUESS: u64 = 4;
+
+/// 预检发生在哪一段(话说清是哪一步缺空间,UI 分档话术用)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// 下载段(需求 = 包 + 展开)
+    Download,
+    /// 解包段(需求 = 展开)
+    Unpack,
+}
+
+impl std::fmt::Display for Stage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Stage::Download => "下载",
+            Stage::Unpack => "解包",
+        })
+    }
+}
+
+/// 磁盘余量预检接缝(B8)。
+///
+/// **为什么两档**:zip 落地只占包体积,但事务链是「解到 staging → 锚点自检 → rename 落位」
+/// (`tree.rs::install`),整段期间**包与展开件同时在盘上**。所以
+/// - 下载段需求 = 包 + 展开:只按包体积放行,就会在解包中段撞盘满,白下一趟;
+/// - 解包段需求 = 展开:包那一档已经付过了,再算一遍会白要一倍空间。
+///
+/// **为什么可用字节由调用方传进来**:真实探针是 Win32 `GetDiskFreeSpaceExW`,归属 bg-win32
+/// (装配根探得后注入)。判据与档位留在本 crate,伸手进系统层的动作不在托管引擎做 ——
+/// 层方向闸门与"离线可复跑的回归闸"一起成立。
+///
+/// **接线只用 `bg_win32::volume::free_bytes`,不要用 `volume::for_target`**:后者自带
+/// "够不够"判定(`Room::Short`),与 [`DiskBudget::check`] 是同一件事的两处实现 ——
+/// "需要多少"由本 crate 按两档算(包 + 展开),装配根只报余量。判据写两遍必然漂:
+/// 一边改了倍率兜底,另一边还在按老口径拒。
+///
+/// **探针喂哪条路径要说清(实测坑,`Win32Surface` 同报)**:`free_bytes` 要的是**已存在的
+/// 目录**,把还没落盘的目标文件路径(`.../clipper.zip`)直接递过去 = `Err(3 路径不存在)`
+/// → `.ok()` = `None` → **预检静默不跑,盘满也放行**。所以调用点必须先过
+/// [`probe_dir`](本模块)归一。口径同族:`Err` = 没查到 → `None`(跳过预检),
+/// 绝不当成"余量 0 = 盘满"(0 是"真满了"的合法读数)。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DiskBudget {
+    /// 目标卷可用字节;`None` = 探针缺席 → **跳过预检**(不猜"够",也不猜"不够")
+    pub free_bytes: Option<u64>,
+    /// 包体积估计(资产 `size` 或 content-length;0 = 未知)
+    pub package_bytes: u64,
+    /// 解包展开体积估计([`unpack::expanded_bytes`](crate::unpack::expanded_bytes);0 = 未知 → 按倍率兜)
+    pub expanded_bytes: u64,
+}
+
+impl DiskBudget {
+    /// 只知道包体积的场合(下载段:此刻 zip 还不存在,展开体积无从精确)。
+    pub fn for_download(free_bytes: Option<u64>, package_bytes: u64) -> Self {
+        Self {
+            free_bytes,
+            package_bytes,
+            expanded_bytes: 0,
+        }
+    }
+
+    /// 展开体积:已知用已知,未知按倍率兜。
+    pub fn expanded(&self) -> u64 {
+        if self.expanded_bytes > 0 {
+            self.expanded_bytes
+        } else {
+            self.package_bytes.saturating_mul(EXPANSION_GUESS)
+        }
+    }
+
+    /// 下载段需求 = 包 + 展开(见类型注释「为什么两档」)。
+    pub fn need_download(&self) -> u64 {
+        self.package_bytes.saturating_add(self.expanded())
+    }
+
+    /// 解包段需求 = 展开。
+    pub fn need_unpack(&self) -> u64 {
+        self.expanded()
+    }
+
+    pub fn need(&self, stage: Stage) -> u64 {
+        match stage {
+            Stage::Download => self.need_download(),
+            Stage::Unpack => self.need_unpack(),
+        }
+    }
+
+    /// 预检闸。**调用位置 = 任何创建动作之前**,判据:不足时目标目录一个新文件都不许多。
+    ///
+    /// 放行条件(除"余量够"以外)有两类,都必须说清不是偷懒,且**都必须留痕**
+    /// (否则"探针喂错路径 → 静默不跑"这条坑谁也发现不了):
+    /// - `free_bytes = None`:探针缺席或路径类型不对,无从判定 → 跳过(真撞盘满由 IO 档
+    ///   报错,零残留照样成立);
+    /// - 两档体积全未知(`need == 0`):同上,预检是"提前拒",没有证据就不拒。
+    pub fn check(&self, dest: &Path, stage: Stage) -> Result<()> {
+        let Some(free) = self.free_bytes else {
+            tracing::debug!(
+                dest = %dest.display(),
+                stage = %stage,
+                "磁盘预检跳过:没有可用字节读数(探针缺席 / 或喂了未落盘的文件路径,见 probe_dir)"
+            );
+            return Ok(());
+        };
+        let need = self.need(stage);
+        if need == 0 {
+            tracing::debug!(
+                dest = %dest.display(),
+                stage = %stage,
+                "磁盘预检跳过:包体积与展开体积两档都未知,没有证据就不拦"
+            );
+            return Ok(());
+        }
+        if free >= need {
+            Ok(())
+        } else {
+            Err(Error::NoDiskSpace {
+                path: dest.to_path_buf(),
+                stage,
+                need,
+                have: free,
+            })
+        }
+    }
+}
+
+/// **该问哪块盘**:把"下载/解包的目标路径"归一成探针能接受的目录。
+///
+/// 存在的理由就是一条实测坑(见 [`DiskBudget`] 注释):`bg_win32::volume::free_bytes`
+/// 要**已存在的目录**,递未落盘的目标文件路径会得到 `Err(3 路径不存在)` → `None` →
+/// 预检静默不跑。归一规则与探针侧 `volume::dir_of` 同构、不猜:
+/// - 本身已是目录(卷挂载点/junction 的余量在它自己的卷上,退一层会问错盘)→ 问它自己;
+/// - 否则取父目录,**且父目录也得到**(下载暂存目录、versions/<module> 都在这一档);
+/// - 裸文件名(无父目录)或**父目录也不存在**的深路径 → `None`:宁可不预检,
+///   也不去猜当前目录、不把探针引到一个必然 `Err(3)` 的路径上
+///   (那样 `None` 就混进了"探针失败"那一档,话术分不开)。
+///
+/// 用法(装配根一行):
+/// ```ignore
+/// let free = bg_artifact::fetch::probe_dir(&dest)
+///     .and_then(|d| bg_win32::volume::free_bytes(&d).ok());
+/// let disk = bg_artifact::fetch::DiskBudget::for_download(free, asset.size.unwrap_or(0));
+/// ```
+pub fn probe_dir(dest: &Path) -> Option<std::path::PathBuf> {
+    if dest.is_dir() {
+        return Some(dest.to_path_buf());
+    }
+    dest.parent()
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+        .map(|p| p.to_path_buf())
+}
+
+/// 下载策略(B8 的可调面)。默认 = 同址 3 次 + 500 ms 起指数退避 + 不预检。
+#[derive(Debug, Clone)]
+pub struct DownloadOpts {
+    /// **同一镜像**的尝试次数(含首轮);1 = 关同址重试。
+    /// 与 `ASSET_MIRRORS` 是两层语义:本数管"这家再敲几次",镜像回退管"换一家敲"。
+    pub attempts: u32,
+    /// 退避基数(见 `DEFAULT_BACKOFF`)。
+    pub backoff: Duration,
+    /// 磁盘预检接缝;`DiskBudget::default()` = 无探针 → 跳过。
+    pub disk: DiskBudget,
+}
+
+impl Default for DownloadOpts {
+    fn default() -> Self {
+        Self {
+            attempts: DEFAULT_ATTEMPTS,
+            backoff: DEFAULT_BACKOFF,
+            disk: DiskBudget::default(),
+        }
+    }
+}
+
+/// 一次开链失败的**档位**(同址重试的唯一判据来源)。
+#[derive(Debug)]
+pub enum Fail {
+    /// 瞬时:DNS/连不上/读空闲超时/短读/5xx·408·429 —— 同址再来一轮有意义。
+    Transient(Error),
+    /// 致命:其余 4xx、URL 非法、磁盘不足、已取消 —— 原地重试要么无意义要么有害。
+    Fatal(Error),
+}
+
+impl Fail {
+    pub fn err(&self) -> &Error {
+        match self {
+            Fail::Transient(e) | Fail::Fatal(e) => e,
+        }
+    }
+    /// 收摊信号:这些档位既不重试也不换镜像,直接上抛给调用方。
+    fn is_stop(&self) -> bool {
+        matches!(
+            self.err(),
+            Error::Cancelled | Error::NoDiskSpace { .. } | Error::DigestMismatch { .. }
+        )
+    }
+}
+
+/// 传输接缝(B8):把"从哪儿取字节"与"什么时候停、重试几轮、落到哪儿"解耦。
+///
+/// 存在的硬理由:取消/重试/预检的判据必须能在**离线**回归闸里跑同一段代码 —— 为了测
+/// 取消去连真网络既慢又不确定(还会撞镜像限流),违反本仓"回归闸可离线复跑"的纪律。
+/// 生产实现 = [`HttpTransport`];回归闸 = 内存脚本链路。
+pub trait Transport {
+    /// 打开一次尝试,返回 (字节流, 声明体积;0 = 未知)。
+    ///
+    /// 契约:①实现方**不得**在返回 Err 之前落任何盘;②每次调用是一条**全新**链路
+    /// (同址重试靠反复 open,不复用上一次的 reader —— 半截流没法续,见本节开头"断点续传")。
+    fn open(&mut self, url: &str) -> std::result::Result<(Box<dyn Read + Send>, u64), Fail>;
+}
+
+/// 生产传输:ureq 直链(镜像前缀是 `asset_urls` 的职责,不归这里)。
+pub struct HttpTransport;
+
+impl Transport for HttpTransport {
+    fn open(&mut self, url: &str) -> std::result::Result<(Box<dyn Read + Send>, u64), Fail> {
+        let resp = download_agent()
+            .get(url)
+            .call()
+            .map_err(|e| http_fail(url, &e))?;
+        let total = resp
+            .header("content-length")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        Ok((resp.into_reader(), total))
+    }
+}
+
+/// ureq 失败 → 档位。**为什么按 kind/status 而不是错误串**:`to_string()` 的措辞随版本变,
+/// 拿它判档会把"该重试的超时"判成"致命",退化成"红一次就换镜像"——白丢同址重试这一档。
+fn http_fail(url: &str, e: &ureq::Error) -> Fail {
+    let err = fetch_err(url, e);
+    match e {
+        ureq::Error::Status(code, _) if is_transient_status(*code) => Fail::Transient(err),
+        ureq::Error::Status(..) => Fail::Fatal(err),
+        ureq::Error::Transport(t) if is_transient_kind(t.kind()) => Fail::Transient(err),
+        ureq::Error::Transport(_) => Fail::Fatal(err),
+    }
+}
+
+/// HTTP 状态档:5xx = 服务端临时故障;408 请求超时、429 限流同属"等一等就好"。
+/// 其余 4xx(404/403/401)= 这家没有这东西,原地重试一万次也是同样答案。
+pub fn is_transient_status(code: u16) -> bool {
+    code >= 500 || code == 408 || code == 429
+}
+
+/// 非状态码档(ureq 2.12 把连接失败与读超时都折进 `Io`):链路抖动可再试;
+/// URL 非法/重定向过多/响应头畸形/代理配置错 = **确定性**问题,重试只是白等。
+fn is_transient_kind(k: ureq::ErrorKind) -> bool {
+    matches!(
+        k,
+        ureq::ErrorKind::Dns
+            | ureq::ErrorKind::ConnectionFailed
+            | ureq::ErrorKind::Io
+            | ureq::ErrorKind::ProxyConnect
+    )
+}
+
+/// 读/写循环里 io 错误的档位(**唯一判据源**:生产 reader 与假链路共用同一条判据)。
+/// 超时/连接断/短读 = 瞬时;权限、只读卷、路径失效 = 再敲一百次也是同样结果。
+pub fn is_transient_io(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind as K;
+    matches!(
+        e.kind(),
+        K::TimedOut
+            | K::WouldBlock
+            | K::UnexpectedEof
+            | K::ConnectionReset
+            | K::ConnectionAborted
+            | K::NotConnected
+            | K::BrokenPipe
+    )
+}
+
+/// `"algo:hex"` → `(algo, hex)`;裸 hex 视为 sha256(分派口径与 [`verify_file_digest`] 同源)。
+fn split_digest(d: &str) -> (&str, &str) {
+    match d.split_once(':') {
+        Some((algo, hex)) => (algo, hex),
+        None => ("sha256", d),
+    }
+}
+
+/// 下载到文件 + 摘要增量校验,**可强制取消**(D33)。
+/// 取消/失败 = 零残留:`.part` 与 dest 双清。旧口径"断网留 .part"已废 ——
+/// 本轮不做 Range 续传(见本节开头),留下的半件没人认领,只是垃圾 + 下次 File::create
+/// 还会把它截断,不如当场删净(D33 验收:取消后目录零残留)。
+pub async fn download_to(
+    url: &str,
+    digest: Option<&str>,
+    dest: &Path,
+    cancel: Cancel,
+    opts: DownloadOpts,
+) -> Result<()> {
     let url = url.to_string();
     let join_url = url.clone();
     let sha = digest.map(str::to_string);
     let dest = dest.to_path_buf();
-    tokio::task::spawn_blocking(move || download_blocking(&url, sha.as_deref(), &dest, |_, _| {}))
-        .await
-        .map_err(|e| Error::Fetch {
-            url: join_url,
-            reason: format!("join: {e}"),
-        })?
+    tokio::task::spawn_blocking(move || {
+        download_blocking(&url, sha.as_deref(), &dest, &cancel, &opts, &mut |_, _| {})
+    })
+    .await
+    .map_err(|e| Error::Fetch {
+        url: join_url,
+        reason: format!("join: {e}"),
+    })?
 }
 
-/// 带进度回调的同步下载(total 可能 0=未知)。
+/// 带进度回调的同步下载(total 可能 0=未知),**可强制取消**。
 pub fn download_blocking(
     url: &str,
     digest: Option<&str>,
     dest: &Path,
-    mut on_progress: impl FnMut(u64, u64),
+    cancel: &Cancel,
+    opts: &DownloadOpts,
+    on_progress: impl FnMut(u64, u64),
 ) -> Result<()> {
+    let mut p = on_progress;
+    download_with(url, digest, dest, cancel, opts, &mut p, &mut HttpTransport)
+}
+
+/// 下载内核(接缝版):B8 三件套的家 —— 取消位、同址重试、磁盘预检。
+///
+/// 顺序刻意为 **查取消 → 预检 → 开链 → 泵 → 摘要 → rename**:
+/// - 预检在开链前 = 盘不够时连流量都不消耗(验收:不足时目录零新文件);
+/// - rename 在最后 = dest 要么不存在,要么是一份完整且摘要对的包,不存在"半个 dest"。
+///
+/// 两层循环:外圈 = 镜像回退(`asset_urls`),内圈 = 同址重试(只吃 [`Fail::Transient`])。
+pub fn download_with(
+    url: &str,
+    digest: Option<&str>,
+    dest: &Path,
+    cancel: &Cancel,
+    opts: &DownloadOpts,
+    on_progress: &mut dyn FnMut(u64, u64),
+    transport: &mut dyn Transport,
+) -> Result<()> {
+    // 已取消就别开链(D33:取消后"界面回到可操作"不等于"还能启动新传输")
+    cancel.check()?;
+    // 预检一次就够:换镜像不换目标卷
+    opts.disk.check(dest, Stage::Download)?;
+
+    let attempts = opts.attempts.max(1);
     let mut last_err = String::new();
     for cand in asset_urls(url) {
-        match try_download(&cand, digest, dest, &mut on_progress) {
-            Ok(()) => return Ok(()),
-            // 摘要不符不是镜像能救的,直返
-            Err(e @ Error::DigestMismatch { .. }) => return Err(e),
-            Err(e) => last_err = format!("{cand}: {e}"),
+        for attempt in 1..=attempts {
+            // 重试边界查位(要求 3):取消不该等下一轮超时才落地
+            cancel.check()?;
+            match try_attempt(&cand, digest, dest, cancel, on_progress, transport) {
+                Ok(()) => return Ok(()),
+                Err(fail) => {
+                    // 摘要不符不是镜像/重试能救的(与改造前同口径直返);
+                    // 取消与磁盘不足同理 —— 它们是"收摊"信号,不是"再试一次"信号。
+                    if fail.is_stop() {
+                        return Err(match fail {
+                            Fail::Transient(e) | Fail::Fatal(e) => e,
+                        });
+                    }
+                    let reason = fail.err().to_string();
+                    let retryable = matches!(fail, Fail::Transient(_));
+                    last_err = format!("{cand}#{attempt}: {reason}");
+                    if !retryable || attempt >= attempts {
+                        break; // 这家不行(或次数用尽)→ 换镜像
+                    }
+                    // 退避:分段睡眠,期间取消立即上抛(不再开新一轮)
+                    let backoff = (opts.backoff.saturating_mul(1 << (attempt - 1).min(2)))
+                        .min(opts.backoff.saturating_mul(4));
+                    cancel.pause(backoff)?;
+                }
+            }
         }
     }
     Err(Error::Fetch {
@@ -436,32 +802,121 @@ pub fn download_blocking(
     })
 }
 
-fn try_download(
+/// 一轮完整尝试:开链 → 泵到 `.part` → 摘要闸 → rename 落位。
+/// 任何失败出口都已保证 `.part` 不剩(D33 零残留),故调用方可放心换镜像。
+fn try_attempt(
     url: &str,
     digest: Option<&str>,
     dest: &Path,
+    cancel: &Cancel,
     on_progress: &mut dyn FnMut(u64, u64),
-) -> Result<()> {
-    let resp = download_agent().get(url).call().map_err(net_err(url))?;
-    let total = resp
-        .header("content-length")
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(0);
+    transport: &mut dyn Transport,
+) -> std::result::Result<(), Fail> {
     let tmp = dest.with_extension("part");
-    let mut file = std::fs::File::create(&tmp).map_err(|e| io_err(&tmp, e))?;
-    // 摘要分派:"sha1:…" → Sha1,余(含裸 hex)→ Sha256
-    let want = digest.map(|d| match d.split_once(':') {
-        Some((algo, hex)) => (algo.to_lowercase(), hex.to_string()),
-        None => ("sha256".to_string(), d.to_string()),
-    });
-    let use_sha1 = want.as_ref().is_some_and(|(a, _)| a == "sha1");
+    let want = digest.map(split_digest);
+    let (mut body, total) = transport.open(url)?;
+    // 块级取消 + 增量摘要;失败出口已删 tmp
+    let Pumped { done, got } = pump(&mut body, &tmp, want, total, cancel, on_progress)?;
+    // **短读闸**(坑 #17/#18 同类:收下就当成功):声明了 content-length 却少收一个字节,
+    // 一律判失败(按瞬时档 —— 服务端提前关连接是可重敲的)。只查"少收"不查"多收":
+    // ureq 的 gzip 档会解出比声明更多的字节。
+    if total > 0 && done < total {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Fail::Transient(fetch_err(
+            url,
+            format!("短读: 收到 {done}/{total}"),
+        )));
+    }
+    if let (Some((_, hex)), Some(computed)) = (want, got) {
+        if !computed.eq_ignore_ascii_case(hex) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(Fail::Fatal(Error::DigestMismatch {
+                expect: hex.to_string(),
+                got: computed,
+            }));
+        }
+    }
+    std::fs::rename(&tmp, dest).map_err(|e| {
+        // rename 失败也不能留 .part:dest 没写成 + tmp 还在 = 半件,正是 D33 要禁的形态
+        let _ = std::fs::remove_file(&tmp);
+        Fail::Fatal(io_err(dest, e))
+    })
+}
+
+/// 落盘泵:建 `.part` → 逐块循环(取消点在里面)→ **释放句柄** → 交回 (收妥字节数, 摘要)。
+///
+/// 先出块作用域丢掉 `File` 句柄再删 tmp(Windows 删不掉正打开的文件,实测踩过),
+/// 于是任何失败出口都是"错误已上抛 + 半件已不在"。短读与摘要判定归 [`try_attempt`]
+/// (它才知道 url,错误里不该拿文件路径冒充 URL)。
+fn pump(
+    body: &mut (dyn Read + Send),
+    tmp: &Path,
+    want: Option<(&str, &str)>,
+    total: u64,
+    cancel: &Cancel,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> std::result::Result<Pumped, Fail> {
+    let swept = {
+        let mut file = std::fs::File::create(tmp).map_err(|e| Fail::Fatal(io_err(tmp, e)))?;
+        pump_loop(body, &mut file, tmp, want, total, cancel, on_progress)
+    };
+    match swept {
+        Ok(v) => Ok(v),
+        Err(fail) => {
+            let _ = std::fs::remove_file(tmp);
+            Err(fail)
+        }
+    }
+}
+
+/// 一轮泵的成果。
+struct Pumped {
+    /// 收妥并落盘的字节数
+    done: u64,
+    /// 算出的十六进制摘要(未声明期望摘要 = None)
+    got: Option<String>,
+}
+
+/// 逐块 **查取消 → 读 → 摘要 update → 写 → 报进度**;块大小即取消响应粒度([`CHUNK`])。
+/// `tmp` 只进错误话术(报"哪个文件出什么事"),路径真相在 [`pump`] 手里。
+///
+/// **取消延迟的如实边界**(D33 要说清,别报成"即时"):位只在**块边界**被读到。
+/// 链路正常流动时最坏延迟 = 一块(64 KiB,实测局域网 <10 ms);链路**一个字节都不来**时,
+/// 当前这次 `read` 要阻塞到 `timeout_read`([`DOWNLOAD_READ_IDLE_SECS`] = 120 s)才返回,
+/// 位才轮到被读。要"卡死也秒停"得收紧空闲档(120 s → 15 s 级)或改非阻塞轮询,
+/// 代价是慢链路会被误判失败 —— 那是吞吐取舍,归机主裁决,本轮不擅改。
+fn pump_loop(
+    body: &mut (dyn Read + Send),
+    file: &mut std::fs::File,
+    tmp: &Path,
+    want: Option<(&str, &str)>,
+    total: u64,
+    cancel: &Cancel,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> std::result::Result<Pumped, Fail> {
+    let use_sha1 = want.is_some_and(|(a, _)| a.eq_ignore_ascii_case("sha1"));
     let mut h256 = <Sha256 as sha2::Digest>::new();
     let mut h1 = <Sha1 as sha1::Digest>::new();
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; CHUNK];
     let mut done = 0u64;
-    let mut body = resp.into_reader();
     loop {
-        let n = body.read(&mut buf).map_err(|e| io_err(&tmp, e))?;
+        // 块级取消点(要求 2):位亮 → 立刻停,半件由 [`pump`] 的失败出口删
+        cancel.check().map_err(Fail::Fatal)?;
+        let n = match body.read(&mut buf) {
+            Ok(n) => n,
+            // EINTR 不是故障,原地重敲(不查档、不记失败)
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                // 档位先按**原始 io 档**判,再包进 Error::Io:先包就只剩一个字符串了
+                let transient = is_transient_io(&e);
+                let err = io_err(tmp, e);
+                return Err(if transient {
+                    Fail::Transient(err)
+                } else {
+                    Fail::Fatal(err)
+                });
+            }
+        };
         if n == 0 {
             break;
         }
@@ -470,24 +925,27 @@ fn try_download(
         } else {
             sha2::Digest::update(&mut h256, &buf[..n]);
         }
-        file.write_all(&buf[..n]).map_err(|e| io_err(&tmp, e))?;
+        // 写失败一律致命档:盘满/句柄失效不是网络抖,重敲一万次也是同样结果
+        file.write_all(&buf[..n])
+            .map_err(|e| Fail::Fatal(io_err(tmp, e)))?;
         done += n as u64;
         on_progress(done, total);
     }
-    drop(file);
-    if let Some((_, hex)) = want {
-        let got = if use_sha1 {
+    let got = want.map(|_| {
+        if use_sha1 {
             format!("{:x}", sha1::Digest::finalize(h1))
         } else {
             format!("{:x}", sha2::Digest::finalize(h256))
-        };
-        if !got.eq_ignore_ascii_case(&hex) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(Error::DigestMismatch { expect: hex, got });
         }
+    });
+    Ok(Pumped { done, got })
+}
+
+fn fetch_err(url: &str, reason: impl std::fmt::Display) -> Error {
+    Error::Fetch {
+        url: url.into(),
+        reason: reason.to_string(),
     }
-    std::fs::rename(&tmp, dest).map_err(|e| io_err(&tmp, e))?;
-    Ok(())
 }
 
 /// 落位前的摘要闸:对**磁盘上的包**算一遍并与期望值比。
@@ -495,7 +953,7 @@ fn try_download(
 /// 为什么下载链查过还要再查一次:下载链只覆盖"我们下的包";本地导入兜底
 /// (以及任何绕过下载链的 archive)必须过同一道闸,否则 `meta.digest` 就成了
 /// "声称校验过"的假账。开销 = 一次哈希遍历(几 MB,毫秒级)。
-/// 算法分派与 [`try_download`] 同源:`"algo:hex"` 前缀优先,裸 hex 视为 sha256。
+/// 算法分派与 [`split_digest`] 同源:`"algo:hex"` 前缀优先,裸 hex 视为 sha256。
 pub fn verify_file_digest(path: &Path, digest: &str) -> Result<()> {
     let (algo, hex) = match digest.split_once(':') {
         Some((a, h)) => (a.to_lowercase(), h.to_string()),
@@ -579,13 +1037,6 @@ fn get_bytes(url: &str) -> std::result::Result<Vec<u8>, String> {
         .read_to_end(&mut buf)
         .map_err(|e| e.to_string())?;
     Ok(buf)
-}
-
-fn net_err(url: &str) -> impl FnOnce(ureq::Error) -> Error + '_ {
-    |e| Error::Fetch {
-        url: url.into(),
-        reason: e.to_string(),
-    }
 }
 
 fn io_err(path: &Path, e: std::io::Error) -> Error {
@@ -730,5 +1181,513 @@ mod tests {
         .unwrap();
         assert!(r.tag.is_empty(), "缺 tag 键 → 空串(未知,不是猜测)");
         assert!(!r.tag_had_v());
+    }
+}
+
+/// B8 / D33 回归闸:**离线**驱动下载内核(假链路),钉住"取消 / 同址重试 / 磁盘预检"
+/// 三档的谎报形态。刻意不碰网络:判据要在没有上游的机器上也能复跑(仓库纪律)。
+#[cfg(test)]
+mod b8_gates {
+    use super::*;
+    use std::io::ErrorKind;
+
+    /// 脚本化字节源:第 n 次 `read` 时执行机关(按下取消位 / 抛指定 io 档)。
+    /// 为什么要机关而不是"另起一个线程去取消":线程抢时序的测法时灵时不灵,
+    /// 钉不住"块级检查点存在"这件事;这里取消落在第几块是**测试指定的事实**。
+    #[derive(Clone)]
+    struct Trip {
+        at: usize,
+        kind: TripKind,
+    }
+
+    #[derive(Clone, Copy)]
+    enum TripKind {
+        Cancel,
+        Io(ErrorKind),
+    }
+
+    struct Scripted {
+        data: Vec<u8>,
+        chunk: usize,
+        off: usize,
+        calls: usize,
+        trip: Option<Trip>,
+        cancel: Cancel,
+    }
+
+    impl Scripted {
+        fn new(data: Vec<u8>, chunk: usize, trip: Option<Trip>, cancel: &Cancel) -> Self {
+            Self {
+                data,
+                chunk,
+                off: 0,
+                calls: 0,
+                trip,
+                cancel: cancel.clone(),
+            }
+        }
+    }
+
+    impl Read for Scripted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.calls += 1;
+            if let Some(t) = &self.trip {
+                if self.calls == t.at {
+                    match t.kind {
+                        // 位按下但**这一块的字节照常交付**:于是"停不下来"的实现
+                        // (循环顶不查位)会一路收下整包,被断言当场抓住。
+                        TripKind::Cancel => self.cancel.cancel(),
+                        TripKind::Io(k) => {
+                            return Err(std::io::Error::new(k, "脚本注入的链路故障"))
+                        }
+                    }
+                }
+            }
+            if self.off >= self.data.len() {
+                return Ok(0);
+            }
+            let n = self.chunk.min(buf.len()).min(self.data.len() - self.off);
+            buf[..n].copy_from_slice(&self.data[self.off..self.off + n]);
+            self.off += n;
+            Ok(n)
+        }
+    }
+
+    /// 一轮 open 的剧本。
+    #[derive(Clone)]
+    enum Round {
+        Bytes {
+            data: Vec<u8>,
+            chunk: usize,
+            /// 声明的 content-length(可与实际交付字节不符 → 造短读)
+            total: u64,
+            trip: Option<Trip>,
+        },
+        OpenFail {
+            transient: bool,
+            /// 开链失败的同时把取消位按下(专测"取消在重试边界生效")
+            then_cancel: bool,
+        },
+    }
+
+    /// 假传输层:按剧本发链路,并记录 `open` 次数 —— 重试判据就钉在这个计数上。
+    struct Fake {
+        rounds: Vec<Round>,
+        next: usize,
+        opens: usize,
+        cancel: Cancel,
+    }
+
+    impl Fake {
+        fn new(rounds: Vec<Round>, cancel: &Cancel) -> Self {
+            Self {
+                rounds,
+                next: 0,
+                opens: 0,
+                cancel: cancel.clone(),
+            }
+        }
+    }
+
+    impl Transport for Fake {
+        fn open(&mut self, _url: &str) -> std::result::Result<(Box<dyn Read + Send>, u64), Fail> {
+            self.opens += 1;
+            let round = self
+                .rounds
+                .get(self.next)
+                .cloned()
+                .unwrap_or(Round::OpenFail {
+                    transient: false,
+                    then_cancel: false,
+                });
+            self.next += 1;
+            match round {
+                Round::Bytes {
+                    data,
+                    chunk,
+                    total,
+                    trip,
+                } => Ok((
+                    Box::new(Scripted::new(data, chunk, trip, &self.cancel)),
+                    total,
+                )),
+                Round::OpenFail {
+                    transient,
+                    then_cancel,
+                } => {
+                    if then_cancel {
+                        self.cancel.cancel();
+                    }
+                    let err = Error::Fetch {
+                        url: "fake".into(),
+                        reason: "脚本注入的开链失败".into(),
+                    };
+                    Err(if transient {
+                        Fail::Transient(err)
+                    } else {
+                        Fail::Fatal(err)
+                    })
+                }
+            }
+        }
+    }
+
+    /// 每次调用一个唯一沙盒目录(同进程内多个测试并行,不能共用 pid 名)。
+    fn sandbox(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("bg_{}_{}_{}", std::process::id(), tag, nanos));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn payload(n: usize) -> Vec<u8> {
+        (0..n).map(|i| (i as u32 % 251) as u8).collect()
+    }
+
+    fn sha256_of(bytes: &[u8]) -> String {
+        format!("{:x}", <Sha256 as sha2::Digest>::digest(bytes))
+    }
+
+    fn opts(attempts: u32) -> DownloadOpts {
+        DownloadOpts {
+            attempts,
+            backoff: Duration::from_millis(1),
+            disk: DiskBudget::default(),
+        }
+    }
+
+    fn run(
+        dest: &Path,
+        digest: Option<&str>,
+        cancel: &Cancel,
+        o: &DownloadOpts,
+        rounds: Vec<Round>,
+    ) -> (Result<()>, usize) {
+        let mut fake = Fake::new(rounds, cancel);
+        let mut silent = |_d: u64, _t: u64| {};
+        let r = download_with(
+            "https://github.com/o/r/releases/download/v1/a.zip",
+            digest,
+            dest,
+            cancel,
+            o,
+            &mut silent,
+            &mut fake,
+        );
+        (r, fake.opens)
+    }
+
+    /// 目录里剩了什么(用于"零残留"断言)。
+    fn leftovers(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// ① 取消 → `Cancelled` 档 + **临时件零残留**(块级检查点必须真的存在)。
+    #[test]
+    fn cancel_mid_stream_reports_cancelled_and_leaves_nothing() {
+        let dir = sandbox("dl_cancel");
+        let dest = dir.join("pkg.zip");
+        let cancel = Cancel::new();
+        let data = payload(1024 * 1024);
+        let (r, opens) = run(
+            &dest,
+            None,
+            &cancel,
+            &opts(3),
+            vec![Round::Bytes {
+                data: data.clone(),
+                chunk: 64 * 1024,
+                total: data.len() as u64,
+                trip: Some(Trip {
+                    at: 3,
+                    kind: TripKind::Cancel,
+                }),
+            }],
+        );
+        assert!(
+            matches!(r, Err(Error::Cancelled)),
+            "取消必须落在 Cancelled 档,实际 {r:?}"
+        );
+        assert_eq!(opens, 1, "取消是收摊信号,不该换镜像继续下");
+        assert!(!dest.exists(), "取消后 dest 不许存在");
+        assert!(
+            !dest.with_extension("part").exists(),
+            "取消后 .part 不许存在"
+        );
+        assert_eq!(leftovers(&dir), Vec::<String>::new(), "取消后目录零残留");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ①b 摘要**正确**也不许盖过取消:半路位亮 = 收摊,不能"反正快下完了就当成功"。
+    #[test]
+    fn cancel_beats_a_matching_digest() {
+        let dir = sandbox("dl_cancel_digest");
+        let dest = dir.join("pkg.zip");
+        let cancel = Cancel::new();
+        let data = payload(400 * 1024);
+        let good = format!("sha256:{}", sha256_of(&data));
+        let (r, _) = run(
+            &dest,
+            Some(&good),
+            &cancel,
+            &opts(1),
+            vec![Round::Bytes {
+                data: data.clone(),
+                chunk: 100 * 1024,
+                total: data.len() as u64,
+                trip: Some(Trip {
+                    at: 1,
+                    kind: TripKind::Cancel,
+                }),
+            }],
+        );
+        assert!(matches!(r, Err(Error::Cancelled)), "实际 {r:?}");
+        assert_eq!(leftovers(&dir), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ② 瞬时故障档才重试:读超时 → 同址第二轮成功,`open` 计数 = 2。
+    #[test]
+    fn transient_io_retries_on_same_host_then_succeeds() {
+        let dir = sandbox("dl_retry");
+        let dest = dir.join("pkg.zip");
+        let cancel = Cancel::new();
+        let data = payload(200 * 1024);
+        let rounds = vec![
+            Round::Bytes {
+                data: data.clone(),
+                chunk: 64 * 1024,
+                total: data.len() as u64,
+                trip: Some(Trip {
+                    at: 2,
+                    kind: TripKind::Io(ErrorKind::TimedOut),
+                }),
+            },
+            Round::Bytes {
+                data: data.clone(),
+                chunk: 64 * 1024,
+                total: data.len() as u64,
+                trip: None,
+            },
+        ];
+        let (r, opens) = run(&dest, None, &cancel, &opts(3), rounds);
+        assert!(r.is_ok(), "第二轮该成: {r:?}");
+        assert_eq!(opens, 2, "同址重试 = 再开一次链,不该提前换镜像");
+        assert_eq!(std::fs::read(&dest).unwrap(), data, "落位内容必须完整");
+        assert!(!dest.with_extension("part").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ②b 致命档(4xx/URL 非法)**不原地重试**,每家用一次:open 计数 = 镜像数。
+    #[test]
+    fn fatal_fail_rotates_mirrors_without_retries() {
+        let dir = sandbox("dl_fatal");
+        let dest = dir.join("pkg.zip");
+        let cancel = Cancel::new();
+        let mirrors = asset_urls("https://github.com/o/r/releases/download/v1/a.zip").len();
+        let rounds = (0..mirrors + 4)
+            .map(|_| Round::OpenFail {
+                transient: false,
+                then_cancel: false,
+            })
+            .collect();
+        let (r, opens) = run(&dest, None, &cancel, &opts(3), rounds);
+        assert!(matches!(r, Err(Error::Fetch { .. })), "实际 {r:?}");
+        assert_eq!(
+            opens, mirrors,
+            "致命档每家用一次(attempts=3 不该乘上去);opens={opens} mirrors={mirrors}"
+        );
+        assert_eq!(leftovers(&dir), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ②c 摘要不符:既不同址重试,也不换镜像(镜像救不了坏包)—— opens = 1。
+    #[test]
+    fn digest_mismatch_never_retries() {
+        let dir = sandbox("dl_digest");
+        let dest = dir.join("pkg.zip");
+        let cancel = Cancel::new();
+        let data = payload(64 * 1024);
+        let wrong = format!("sha256:{}", sha256_of(b"not-the-downloaded-bytes"));
+        let rounds = (0..6)
+            .map(|_| Round::Bytes {
+                data: data.clone(),
+                chunk: 64 * 1024,
+                total: data.len() as u64,
+                trip: None,
+            })
+            .collect();
+        let (r, opens) = run(&dest, Some(&wrong), &cancel, &opts(3), rounds);
+        assert!(
+            matches!(r, Err(Error::DigestMismatch { .. })),
+            "摘要不符必须分档: {r:?}"
+        );
+        assert_eq!(opens, 1, "摘要不符不该重试,更不该换镜像再下一遍");
+        assert_eq!(leftovers(&dir), Vec::<String>::new(), "坏包零残留");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ②d 取消在**重试边界**生效:第一轮瞬时失败后即被取消 → 退避不许睡完、
+    /// 第二轮不许开链、报 Cancelled 而不是 Fetch。
+    #[test]
+    fn cancel_at_retry_boundary_stops_before_next_open() {
+        let dir = sandbox("dl_retry_cancel");
+        let dest = dir.join("pkg.zip");
+        let cancel = Cancel::new();
+        let rounds = (0..6)
+            .map(|_| Round::OpenFail {
+                transient: true,
+                then_cancel: true,
+            })
+            .collect();
+        let o = DownloadOpts {
+            attempts: 3,
+            backoff: Duration::from_secs(30),
+            disk: DiskBudget::default(),
+        };
+        let t = std::time::Instant::now();
+        let (r, opens) = run(&dest, None, &cancel, &o, rounds);
+        assert!(matches!(r, Err(Error::Cancelled)), "实际 {r:?}");
+        assert_eq!(opens, 1, "取消亮了就不该再开第二轮");
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "退避没被取消打断,睡了 {:?}",
+            t.elapsed()
+        );
+        assert_eq!(leftovers(&dir), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 短读闸:声明 1 MiB 只给 300 KiB → 不许当成功(坑 #17/#18 同类:收下就算数)。
+    #[test]
+    fn short_read_is_not_success_and_leaves_nothing() {
+        let dir = sandbox("dl_short");
+        let dest = dir.join("pkg.zip");
+        let cancel = Cancel::new();
+        let rounds = vec![Round::Bytes {
+            data: payload(300 * 1024),
+            chunk: 64 * 1024,
+            total: 1024 * 1024,
+            trip: None,
+        }];
+        let (r, opens) = run(&dest, None, &cancel, &opts(1), rounds);
+        assert!(r.is_err(), "短读不得报成功: {r:?}");
+        assert!(opens >= 1);
+        assert_eq!(leftovers(&dir), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ③ 预检不足:**没开跑**就报分类错误(open 计数 = 0,目录零新文件)。
+    #[test]
+    fn disk_precheck_refuses_before_any_open() {
+        let dir = sandbox("dl_disk");
+        let dest = dir.join("pkg.zip");
+        let cancel = Cancel::new();
+        let o = DownloadOpts {
+            attempts: 3,
+            backoff: Duration::from_millis(1),
+            disk: DiskBudget::for_download(Some(1 << 20), 40 << 20),
+        };
+        let (r, opens) = run(&dest, None, &cancel, &o, Vec::new());
+        match &r {
+            Err(Error::NoDiskSpace {
+                need, have, stage, ..
+            }) => {
+                assert_eq!(*stage, Stage::Download);
+                assert_eq!(*have, 1 << 20);
+                assert_eq!(*need, (40u64 + 40 * 4) << 20, "需求 = 包 + 展开(倍率兜底)");
+            }
+            other => panic!("预检必须报 NoDiskSpace,实际 {other:?}"),
+        }
+        assert_eq!(opens, 0, "盘不够就不该开链,一个字节都不该要");
+        assert_eq!(leftovers(&dir), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 探针缺席 = 跳过预检(不猜"够",也不猜"不够")。
+    #[test]
+    fn no_probe_skips_precheck() {
+        let b = DiskBudget::for_download(None, 1 << 40);
+        assert!(b
+            .check(Path::new("Z:/whatever.zip"), Stage::Download)
+            .is_ok());
+    }
+
+    /// 两档需求的口径(B8 的账要算得说得出):下载段要双份,解包段只补展开。
+    #[test]
+    fn budget_two_tier_math() {
+        let b = DiskBudget {
+            free_bytes: Some(100),
+            package_bytes: 30,
+            expanded_bytes: 70,
+        };
+        assert_eq!(b.need_download(), 100);
+        assert_eq!(b.need_unpack(), 70);
+        assert!(b.check(Path::new("x"), Stage::Download).is_ok());
+        assert!(b.check(Path::new("x"), Stage::Unpack).is_ok());
+        let tight = DiskBudget {
+            free_bytes: Some(80),
+            ..b
+        };
+        // 同一个包:解包档够(70<80),下载档不够(100>80) —— 两档不能合成一档的依据
+        assert!(tight.check(Path::new("x"), Stage::Unpack).is_ok());
+        assert!(matches!(
+            tight.check(Path::new("x"), Stage::Download),
+            Err(Error::NoDiskSpace { .. })
+        ));
+        // 展开未知 → 倍率兜底,而不是"当 0 放行"
+        let guess = DiskBudget::for_download(Some(0), 10);
+        assert_eq!(guess.need_download(), 10 + 10 * EXPANSION_GUESS);
+        assert_eq!(guess.need_unpack(), 10 * EXPANSION_GUESS);
+    }
+
+    /// 判档表:状态码与 io 档(措辞无关 —— 注释里写清了为什么不看错误串)。
+    #[test]
+    fn classification_tables() {
+        assert!(is_transient_status(500) && is_transient_status(503) && is_transient_status(408));
+        assert!(is_transient_status(429), "限流是等一等就好");
+        assert!(
+            !is_transient_status(404) && !is_transient_status(403) && !is_transient_status(200)
+        );
+        let io = |k| std::io::Error::new(k, "x");
+        assert!(is_transient_io(&io(ErrorKind::TimedOut)));
+        assert!(is_transient_io(&io(ErrorKind::UnexpectedEof)));
+        assert!(is_transient_io(&io(ErrorKind::ConnectionReset)));
+        assert!(!is_transient_io(&io(ErrorKind::PermissionDenied)));
+        assert!(!is_transient_io(&io(ErrorKind::NotFound)));
+        assert!(!is_transient_io(&io(ErrorKind::Other)));
+    }
+
+    /// 探针路径归一(B8 实测坑:`volume::free_bytes` 要**已存在的目录**,把未落盘的
+    /// 目标文件路径递进去 = Err = `None` = **预检静默不跑,盘满也放行**)。
+    #[test]
+    fn probe_dir_picks_a_directory_the_probe_can_answer() {
+        let dir = sandbox("probe_dir");
+        // ① 已是目录 → 问它自己(退一层会把卷挂载点/junction 问错盘)
+        assert_eq!(probe_dir(&dir), Some(dir.clone()));
+        // ② 未落盘的目标文件 → 退一层问父目录
+        let file = dir.join("clipper.zip");
+        assert!(!file.exists());
+        assert_eq!(probe_dir(&file), Some(dir.clone()));
+        // ③ 裸文件名 → None:宁可不预检,也不猜当前目录(与探针侧同口径)
+        assert_eq!(probe_dir(Path::new("bare.zip")), None);
+        // ④ 父目录也不存在的深路径 → None:不把探针引到必然 Err(3) 的路径上,
+        //    这样 `free_bytes=None` 只剩"没查/查不到"一种含义,话术分得开
+        let deep = dir.join("nope").join("sub").join("clipper.zip");
+        assert_eq!(probe_dir(&deep), None);
+        // 坑本体钉住:没有读数时预检必须放行(而不是误判"盘满"),且这条路径可诊断
+        assert!(DiskBudget::for_download(None, 1 << 40)
+            .check(&file, Stage::Download)
+            .is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

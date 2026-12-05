@@ -215,4 +215,5 @@ pub(crate) const ENTRY: CatalogEntry = CatalogEntry {
     aliases: &["frp", "frpc", "内网穿透"],
     hidden: false,
     category: "network",
+    description: "管理 frp 内网穿透项目、多实例进程与本地版本", // hanxi catalog.go:177 全句无分隔符直录
 };

@@ -295,6 +295,7 @@ export component HostedConsole inherits Rectangle {
 
     callback install(version: string);
     callback uninstall(version: string);
+    callback cancel-install();
     callback start();
     callback stop();
     callback activate();
@@ -882,6 +883,7 @@ export component HostedConsole inherits Rectangle {
                     install-wired: root.install_wired;
                     install(v) => { root.install(v); }
                     uninstall(v) => { root.uninstall(v); }
+                    cancel-install() => { root.cancel-install(); }
                     open-release(u) => { root.open-url(u); }
                 }
             }

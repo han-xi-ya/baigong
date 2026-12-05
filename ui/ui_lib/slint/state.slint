@@ -8,6 +8,27 @@ import { LogLine } from "components/logstream.slint";
 // ── 路由:页面枚举单源;Rust 侧 set_page 即切页 ──
 export enum Page { home, hosted, settings }
 
+// ── N10 悬停文字浮层(D32/D41';Slint 1.19 Tooltip.text 只吃字面量,方案已实测作废
+//    —— 见 components/navrail.slint 文件头,自绘承接视觉这一半)──
+// 写侧分工(两侧的写各有唯一职责,不留第二份判据):
+//   · text/x/y:UI 在 hover-enter 当帧写入。文案 = NavWords 对**已下发字段**
+//     (名称 / 组中文题 / 状态词)的纯函数拼接(D41' 口径,不新增数据字段、
+//     不引入 hanxi 长文案),坐标 = 被悬停行的窗口绝对位 —— 两者都不跨命令通道,
+//     所以泵不需要知道"提示是什么字"。
+//   · show:泵在 hover-on 起 ~450ms 单次定时器(slint::Timer::singleshot,持有即停、
+//     换行/离开即 drop,见接线清单「nav-hover-on/off」),到点置 true;
+//     UI 在 hover-leave / 点击 / 切 confirm 时**同步**清 false(悬停即收)。
+//     show 的沿变经 main.slint 的 tip-open 镜像位驱动 `tip-pop.show()/close()` ——
+//     Slint 1.19 的 PopupWindow 不吃 visible 绑定(实测根因,见 main.slint「根因注记」)。
+// 红线(D32 §10.4):浮层不挂 FocusScope、不进 Tab 序、不吃键;
+// 与 accessible-description 互不覆盖(屏读 = NavWords.tip 状态句,视觉 = 本浮层)。
+export global NavTip {
+    in-out property <bool> show: false;
+    in-out property <length> x: 0px;
+    in-out property <length> y: 0px;
+    in-out property <string> text: "";
+}
+
 // 主题档位(与 bg_rpc::ThemeMode 同构,装配根负责映射)
 export enum ThemeChoice { light, dark, system }
 
@@ -181,4 +202,29 @@ export global SettingsState {
     // 空串 = 一个都没记 → 那一组整件不渲染(不留空框,档案 #25)。
     // 存储真相在 `state/app.json` 的 `terminate_no_ask`(存 module id),这里只是显示档。
     in property <string> terminate-no-ask: "";
+
+    // ── C14 自身版本可见面(单源 `bg_kernel::VERSION` + build.rs 注入的 VERSION_INFO)──
+    // 屏上这几行**全部来自下发**:Slint 侧不许出现第二个版本字面量(档案 #2 同族)。
+    // 版本号(与 exe 右键属性同源)
+    in property <string> self-version: "";
+    // VERSION_INFO 注入档:`embedded` / `skipped:<原因>`。刻意上屏 ——
+    // 注入失败若只进日志,机主看界面无异状就会以为右键属性也该有号(谎报可用)。
+    in property <string> self-stamp: "";
+    // 「检查更新」的结果一句话(六档话术单源在 `selfupdate::Status::label`)
+    in property <string> self-check-text: "";
+    // 结果是不是失败档(不可达/判不了) → 提示条转红
+    in property <bool> self-check-failed: false;
+    // 在途:按钮禁用 + 文案「检查中…」(网络往返要几秒,不给反馈就是"点了没反应")
+    in property <bool> self-checking: false;
+
+    // ── B12 系统通知开关(存储真相在 `state/app.json` 的 `notify_terminal`)──
+    // 关掉后长任务终态只剩页内回执;气泡本来就不带声、不参与任何判据,
+    // 所以这个开关**不改变事实表达**,只改"要不要另外喊一嗓子"。
+    in property <bool> notify-terminal: true;
+
+    // ── A7 开机自启(屏上档位来自**回读**,不是来自"我刚点了什么")──
+    in property <bool> autostart-on: false;
+    // 当前自启指向哪个 exe(空 = 没配)。这一行必须来自注册表回读:
+    // 只报"已开启"而不说开机会跑哪一份,机主没法判断是不是他想要的那份(档案 #32 同族)。
+    in property <string> autostart-target: "";
 }

@@ -6,9 +6,10 @@
 //   slint-viewer.exe ui/ui_lib/slint/specimens/brand.slint --component RailDark  --screenshot target/logo/rail-dark.png
 //   slint-viewer.exe ui/ui_lib/slint/specimens/brand.slint --component IconLight --screenshot target/logo/icon-light.png
 //   slint-viewer.exe ui/ui_lib/slint/specimens/brand.slint --component IconDark  --screenshot target/logo/icon-dark.png
-// 图标本体由 scripts/make-logo.py 纯几何生成(零字体依赖),这里只验证 Slint 自己的缩放结果。
+// 图标本体由 scripts/make-logo.py 纯几何生成,零字体依赖,这里只验证 Slint 自己的缩放结果。
+// C13 后本件模型已跟契约改两层(NavGroup 嵌套 + icon 图柄;组题/排序值仅 specimen 假数据)。
 import { Theme } from "../theme.slint";
-import { NavRail, NavItem } from "../components/navrail.slint";
+import { NavRail, NavGroup, NavItem } from "../components/navrail.slint";
 
 // ── 导航栏:440px 高 = AppWindow min-height,用来直接比对品牌字删除前后列表可用高度 ──
 component RailDemo inherits Rectangle {
@@ -23,10 +24,19 @@ component RailDemo inherits Rectangle {
         width: parent.width;
         height: parent.height;
         home_selected: true;
-        items: [
-            { id: "airsnip", name: "AirSnip 截图", status: "stopped", has_update: false },
-            { id: "frpc", name: "frp 联调", status: "running", has_update: false },
-            { id: "openidea", name: "OpenIDEA", status: "external", has_update: true },
+        home-icon: "workbench";
+        settings-icon: "settings";
+        groups: [
+            { key: "network", title: "网络与传输", icon: "box", open: true, items: [
+                { id: "frpc", name: "frp 联调", status: "running", has_update: false, icon: "app:frpc", description: "管理 frp 内网穿透项目、多实例进程与本地版本" },
+                { id: "flclash", name: "FlClash 代理", status: "absent", has_update: false, icon: "app:flclash", description: "收纳 Clash 系代理客户端 FlClash" },
+            ] },
+            { key: "desktop", title: "桌面增强", icon: "box", open: false, items: [
+                { id: "airsnip", name: "AirSnip 截图", status: "stopped", has_update: false, icon: "app:airsnip", description: "托管 1 MB 原生截图标注工具 AirSnip" },
+            ] },
+            { key: "developer", title: "开发者工具", icon: "box", open: false, items: [
+                { id: "openidea", name: "OpenIDEA", status: "external", has_update: true, icon: "box", description: "收纳 OpenIDEA（Rust 内核、IntelliJ 风格 IDE）" },
+            ] },
         ];
     }
 }

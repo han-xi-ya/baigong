@@ -319,4 +319,5 @@ pub(crate) const ENTRY: CatalogEntry = CatalogEntry {
     // 文件归档/资源管理器集成型工具归 system(airsnip=desktop、flclash/frpc=network、
     // openidea=developer 的同族分类判据;MODULES.md 未给分类列,此系百工侧归类)
     category: "system",
+    description: "安装、升级和卸载 NanaZip 官方 stable MSIX 完整版", // hanxi catalog.go:321 全句直录
 };

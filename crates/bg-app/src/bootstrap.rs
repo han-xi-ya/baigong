@@ -31,7 +31,25 @@ pub fn run() -> anyhow::Result<Boot> {
     // 单实例:已有实例在跑 → **唤回它**再退出(hanxi 同语义)。
     // 唤窗通道 = 在场实例的托盘专属消息窗(`BaigongTrayWnd`,类名全机唯一)收一条 wake;
     // 找不到那个窗就如实说"唤不了",绝不假装唤醒成功(档案 #32 同一口径)。
-    let single = bg_win32::single_instance::acquire(&format!("{}.main", product.app_id))?;
+    //
+    // 调试构建的一次性旁路:`BG_DEBUG_INSTANCE_SUFFIX=<尾巴>` 把互斥体名加后缀。
+    // 用途只有一个 —— 机主的日用实例在场时,让夜间冒烟(截图/取证)能起自己的窗。
+    // **发布构建里这段代码不存在**(`cfg(debug_assertions)`),所以生产语义一字不变;
+    // 用了它的后果(两个实例共写同一棵 versions/)由操作者自己承担,日志会打出尾巴。
+    #[cfg(debug_assertions)]
+    let suffix: String = std::env::var("BG_DEBUG_INSTANCE_SUFFIX")
+        .map(|s| format!(".{s}"))
+        .unwrap_or_default();
+    #[cfg(not(debug_assertions))]
+    let suffix = String::new();
+    #[cfg(debug_assertions)]
+    if !suffix.is_empty() {
+        tracing::warn!(
+            suffix,
+            "单实例互斥体已加后缀:这是调试旁路,与日用实例并行运行"
+        );
+    }
+    let single = bg_win32::single_instance::acquire(&format!("{}.main{}", product.app_id, suffix))?;
     if single.is_none() {
         match bg_win32::tray::wake() {
             Ok(true) => tracing::info!("另一实例在运行 —— 已唤回它的主界面,本实例退出"),
@@ -138,6 +156,50 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) {
             {
                 Ok(()) => Reply::ok(&serde_json::json!({ "opened": dir.to_string_lossy() })),
                 Err(e) => Reply::err(format!("打开数据目录失败: {e}")),
+            }
+        }
+        // 取消在跑的安装(D33):翻位即回,真正停手在引擎的检查点。
+        // 没在跑 = 如实失败 —— 这一档若报成功,用户会以为"按了有用",而事实是按钮打空。
+        Command::CancelInstall { module } => {
+            if crate::installctl::cancel(&module) {
+                tracing::info!(module, "取消位已置(等引擎在下一个检查点收手)");
+                Reply::ok(&serde_json::json!({ "cancelling": module }))
+            } else {
+                Reply::err(format!("{module} 当前没有在跑的下载/安装"))
+            }
+        }
+        // 检查百工自身有没有新版(C14)。六档判定与话术单源在 `selfupdate`,这里只投递。
+        Command::CheckSelfUpdate => Reply::ok(&crate::selfupdate::check().await.to_json()),
+        // 长任务通知开关(B12):落盘失败**如实报**,界面那档不回滚(与主题同一口径)
+        Command::SetNotifyTerminal { on } => {
+            match crate::settings::set_notify_terminal(&core.state_root, on) {
+                Ok(()) => Reply::ok(&serde_json::json!({ "notify_terminal": on })),
+                Err(e) => Reply::err(format!("通知设置保存失败: {e}")),
+            }
+        }
+        // 开机自启(A7 的消费方)。值名单源 = 产品名;调试构建可用
+        // `BG_AUTOSTART_VALUE_NAME` 换成探针名 —— 冒烟不该把机主的自启项改掉,
+        // 也不该在测试里留下指向 target/debug 的 Run 项。
+        Command::SetAutostart { on } => {
+            let name = autostart_value_name();
+            match std::env::current_exe() {
+                Ok(exe) => match bg_win32::registry::set_autostart(on, &name, &exe) {
+                    Ok(()) => {
+                        let back = bg_win32::registry::get_autostart(&name)
+                            .ok()
+                            .flatten()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        // 回读**写盘后的真值**:写成功但读不到指向,就不能只报"已开启"
+                        Reply::ok(&serde_json::json!({
+                            "enabled": on,
+                            "value_name": name,
+                            "target": back,
+                        }))
+                    }
+                    Err(e) => Reply::err(format!("开机自启设置失败: {e}")),
+                },
+                Err(e) => Reply::err(format!("取自身路径失败: {e}")),
             }
         }
         Command::Hosted { .. } => unreachable!("hosted requests handled above"),
@@ -1563,6 +1625,21 @@ async fn hosted_install(
     spec: &bg_artifact::spec::Spec,
     version: Option<String>,
 ) -> Reply {
+    // D33:取消位**在函数入口就登记**,不是等到下载前才登记。差别是实打实的:
+    // `fetch::releases` 一次往返就要几百毫秒~几秒,晚登记期间用户点「取消」会打到
+    // 一张空表上(命令面回"没有在跑的安装",而界面上明明正在转圈)—— 那正是这条
+    // 判据要禁的假回执。`Ticket` 的 Drop 负责摘牌,所以后面每一条出口都不必各自清理。
+    let ticket = crate::installctl::begin(spec.id);
+    let cancel_dl = ticket.cancel.clone();
+    let cancel = ticket.cancel.clone();
+    // 远端列表拿之前先查一次位:被取消就不白白跑一次 API 往返
+    if cancel.is_cancelled() {
+        return Reply::err(format!(
+            "{}安装 {want_placeholder}(未开始下载)",
+            bg_artifact::Error::CANCELLED_PREFIX,
+            want_placeholder = version.as_deref().unwrap_or("最新")
+        ));
+    }
     let list = match fetch::releases(&spec.source).await {
         // 下限闸在列表层出局(hanxi piik remote.go:44-47,261-263),选择链与
         // ListRemote/Overview/radar 四处同走 fetch::gate_releases,判据单源。
@@ -1603,7 +1680,18 @@ async fn hosted_install(
     if let Err(e) = std::fs::create_dir_all(&tmp_dir) {
         return Reply::err(format!("下载目录: {e}"));
     }
-    let tmp = tmp_dir.join(&asset.name);
+    // 每次请求一个唯一临时名:`.part` 由 dest 推导,两个并发安装若落到同一个 `<资产名>`,
+    // 取消路径就会把别人的半件当自己的清掉(引擎侧"失败即删"越守纪律,撞名越危险)。
+    let tmp = tmp_dir.join(format!("{request_id}-{}", asset.name));
+    // B8 磁盘预检:探针归 bg-win32(层方向),数值由装配根注进引擎;探不到 → `None` →
+    // 跳过预检(引擎刻意不猜"够"也不猜"不够")。下载段需求 = 包 + 展开:事务链上包与
+    // 解出件同时在盘,只按包体积放行就会白下一趟。
+    let free = bg_win32::volume::free_bytes(&tmp_dir).ok();
+    let disk = fetch::DiskBudget::for_download(free, asset.size.unwrap_or(0));
+    let opts = fetch::DownloadOpts {
+        disk,
+        ..Default::default()
+    };
     let router = core.router.clone();
     let module = spec.id.to_string();
     let url = asset.browser.clone().unwrap_or_else(|| asset.url.clone());
@@ -1611,16 +1699,23 @@ async fn hosted_install(
     let name = asset.name.clone();
     let tmp2 = tmp.clone();
     let dl = tokio::task::spawn_blocking(move || {
-        fetch::download_blocking(&url, sha.as_deref(), &tmp2, |done, total| {
-            router.emit_buffered(Event::Progress {
-                request_id,
-                task: format!("{module}:install"),
-                module: module.clone(),
-                done,
-                total,
-                desc: format!("下载 {name}"),
-            });
-        })
+        fetch::download_blocking(
+            &url,
+            sha.as_deref(),
+            &tmp2,
+            &cancel_dl,
+            &opts,
+            |done, total| {
+                router.emit_buffered(Event::Progress {
+                    request_id,
+                    task: format!("{module}:install"),
+                    module: module.clone(),
+                    done,
+                    total,
+                    desc: format!("下载 {name}"),
+                });
+            },
+        )
     })
     .await;
     let dl = match dl {
@@ -1629,16 +1724,29 @@ async fn hosted_install(
         Err(e) => Err(bg_artifact::Error::Tx(format!("blocking join: {e}"))),
     };
     if let Err(e) = dl {
-        let _ = std::fs::remove_file(&tmp);
-        return Reply::err(format!("下载失败: {e}"));
+        // 取消与磁盘预检拒不是故障(D33 验收:界面回到可操作、且不误报故障)。档位单源在
+        // `bg_artifact::Error` 定义处,这里只做话术映射。引擎已在每个失败出口删掉 `.part`/
+        // 半成品,所以这里不再补 remove_file —— 补了就等于承认内核会留残留(它不会)。
+        return Reply::err(match &e {
+            bg_artifact::Error::Cancelled => {
+                format!("{}安装 {want_ver}", bg_artifact::Error::CANCELLED_PREFIX)
+            }
+            other => format!("下载失败: {other}"),
+        });
     }
 
     // 事务落位(staging→锚点→rename;失败零残留)
-    let dest = match tree.install(&tmp, &want_ver, asset.digest.as_deref()) {
+    let dest = match tree.install(&tmp, &want_ver, asset.digest.as_deref(), &cancel, disk) {
         Ok(d) => d,
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
-            return Reply::err(format!("落位失败: {e}"));
+            return Reply::err(match &e {
+                bg_artifact::Error::Cancelled => format!(
+                    "{}安装 {want_ver}(解包/落位段)",
+                    bg_artifact::Error::CANCELLED_PREFIX
+                ),
+                other => format!("落位失败: {other}"),
+            });
         }
     };
     let _ = std::fs::remove_file(&tmp);
@@ -1786,6 +1894,16 @@ async fn graceful_stop_all(core: &Arc<Core>) {
     }
 }
 
+/// 自启值名:发布构建 = 产品英文名(单源 `bg_kernel::PRODUCT`);
+/// 调试构建允许 `BG_AUTOSTART_VALUE_NAME` 换成探针名(冒烟不动机主真实自启项)。
+pub fn autostart_value_name() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(v) = std::env::var("BG_AUTOSTART_VALUE_NAME") {
+        return v;
+    }
+    bg_kernel::PRODUCT.name_en.to_string()
+}
+
 fn channel_of(cmd: &Command) -> String {
     match cmd {
         Command::Catalog => "catalog".into(),
@@ -1794,6 +1912,10 @@ fn channel_of(cmd: &Command) -> String {
         Command::SetTheme { .. } => "theme".into(),
         Command::Quit { .. } => "quit".into(),
         Command::OpenDataDir => "data-dir".into(),
+        Command::CancelInstall { module } => format!("cancel:{module}"),
+        Command::CheckSelfUpdate => "selfupdate".into(),
+        Command::SetNotifyTerminal { .. } => "notify".into(),
+        Command::SetAutostart { .. } => "autostart".into(),
         Command::Hosted { .. } => unreachable!("hosted requests have typed replies"),
         Command::Module { module, .. } => format!("module:{module}"),
     }

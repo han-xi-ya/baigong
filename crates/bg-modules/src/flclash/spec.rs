@@ -330,4 +330,5 @@ pub(crate) const ENTRY: CatalogEntry = CatalogEntry {
     aliases: &["flclash", "clash", "代理", "pental", "daili"],
     hidden: false,
     category: "network",
+    description: "收纳 Clash 系代理客户端 FlClash", // hanxi catalog.go:165 同口径
 };

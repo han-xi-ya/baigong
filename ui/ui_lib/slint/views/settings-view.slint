@@ -68,6 +68,9 @@ export component SettingsView inherits Rectangle {
     callback open-data-dir();
     // 「恢复询问」:清掉「以后这个模块不再问」名单(存储见 state/app.json 的 terminate_no_ask)
     callback reset-terminate();
+    callback check-self-update();
+    callback set-notify(on: string);
+    callback set-autostart(on: string);
 
     // Rectangle 根的直接子布局不自动铺满(坑 #2):显式绑 parent
     sv := VerticalLayout {
@@ -170,6 +173,87 @@ export component SettingsView inherits Rectangle {
                     tone: BtnTone.secondary;
                     enabled-state: !SettingsState.busy;
                     clicked => { root.reset-terminate(); }
+                }
+            }
+        }
+
+        // ── 关于与更新(C14)+ 长任务通知(B12)──
+        SettingGroup {
+            heading: "关于与更新";
+            note: "这里只说百工自己:版本号、有没有新版、长任务完成要不要另发一条系统通知。";
+            row4 := VerticalLayout {
+                vertical-stretch: 0;
+                spacing: Theme.gap_xs;
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.gap_sm;
+                    Text {
+                        // 版本号 + VERSION_INFO 注入档同屏:注入没成也会写在这行里,
+                        // 不靠"界面看起来正常"暗示右键属性有号(§0 不许谎报可用)。
+                        text: "版本 " + SettingsState.self-version
+                            + (SettingsState.self-stamp == "embedded"
+                                ? "" : "（exe 属性:" + SettingsState.self-stamp + "）");
+                        color: Theme.text_2;
+                        font-size: Theme.font_sm;
+                        vertical-alignment: center;
+                        min-width: 0px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                    BaigongButton {
+                        text: SettingsState.self-checking ? "检查中…" : "检查更新";
+                        tone: BtnTone.secondary;
+                        enabled-state: !SettingsState.busy && !SettingsState.self-checking;
+                        clicked => { root.check-self-update(); }
+                    }
+                }
+                if SettingsState.self-check-text != "": feedback := Text {
+                    text: SettingsState.self-check-text;
+                    color: SettingsState.self-check-failed ? Theme.danger : Theme.text_3;
+                    font-size: Theme.font_xs;
+                    min-width: 0px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.gap_sm;
+                    Text {
+                        // 自启指向回读值一起上屏:机主要能看到"开机会跑哪一份"
+                        text: "开机自启" + (SettingsState.autostart-target != ""
+                            ? "：" + SettingsState.autostart-target : "");
+                        color: Theme.text_2;
+                        font-size: Theme.font_sm;
+                        vertical-alignment: center;
+                        min-width: 0px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                    BaigongButton {
+                        text: SettingsState.autostart-on ? "关闭自启" : "开启自启";
+                        tone: BtnTone.secondary;
+                        enabled-state: !SettingsState.busy;
+                        clicked => { root.set-autostart(SettingsState.autostart-on ? "off" : "on"); }
+                    }
+                }
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.gap_sm;
+                    Text {
+                        text: "长任务完成时发系统通知";
+                        color: Theme.text_2;
+                        font-size: Theme.font_sm;
+                        vertical-alignment: center;
+                        min-width: 0px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                    BaigongButton {
+                        // 钮面写"要改变的下一步",不写当前状态名(点了不会反着走)
+                        text: SettingsState.notify-terminal ? "关闭通知" : "开启通知";
+                        tone: BtnTone.secondary;
+                        enabled-state: !SettingsState.busy;
+                        clicked => { root.set-notify(SettingsState.notify-terminal ? "off" : "on"); }
+                    }
                 }
             }
         }

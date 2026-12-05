@@ -1,6 +1,19 @@
 //! 信使协议编解码(ARCHITECTURE §1:src/msghost.rs)。
-//! 三种上游协议:quicklook 命名管道、papertodo WM_COPYDATA、openidea 端口探活。
-//! Win32 投递/接收原语在 bg-win32,这里只做字节/结构语义。
+//! 上游协议实测清单(2026-12-05 逐家读 hanxi 源码定案,见 DECISIONS D41/D46):
+//! - **quicklook = 真命名管道客户端**:`quicklook/instance/pipes_windows.go:15`
+//!   管道名 = `\\.\pipe\QuickLook.App.Pipe.` + 用户 SID(`:21-32` 现取令牌 SID),
+//!   消息是行首字面量 `Quit` / `Reload`(`instance.go:28-34`,注释「与上游 PipeMessages 行首字段逐字对齐」);
+//!   投递失败 → 回落强杀(`instance_test.go:264` 的冒烟就是钉这条)。
+//! - **papertodo = 第二实例信使(带命令词)**:`papertodo/instance/messenger.go:10-31`
+//!   同路径再拉一个实例,argv 传 `show`/`hide`/`exit`(`instance.go:101,136,145`),
+//!   由上游 WPF SingleInstanceHelper 经命名管道转发给主实例;信使不 Wait、不进 Job。
+//!   **旧注记「papertodo WM_COPYDATA」是未取证的字面量,作废。**
+//! - **openidea = 第二实例信使(无参数)**:`openidea/instance/messenger.go:10-30`,
+//!   回调无条件 show+focus;旧注记「端口探活」同样作废。
+//!
+//! 结论:到目前为止**没有任何模块**需要百工自己拼 WM_COPYDATA 帧 —— `encode_copydata`
+//! 继续显式拒绝是对的,别为不存在的调用方造通用层。Win32 投递/接收原语在 bg-win32,
+//! 这里只做字节/结构语义。
 
 use crate::Error;
 use serde::{Deserialize, Serialize};

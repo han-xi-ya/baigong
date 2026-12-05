@@ -1,0 +1,38 @@
+// app-icons.slint —— 入库轨图标表(C13/N9,D31 原文:DECISIONS.md §9)。
+//
+// 素材口径:四张 PNG = hanxi `internal/app/appicons/` 中**百工已注册且不在红线名单**
+// 的入库档(frpc/airsnip/flclash/nanazip;48–64px,合计 ~7.6 KB,`file` 实测),
+// hanxi 已随其发布物分发同批像素,许可口径照抄;源文件逐字节拷贝,未重画未改格式
+// (伪造「像」的图标是 D31 红线,原像素才不是)。
+// 红线四家 openidea / rammap / recordly / heukms **永不进这张表**(D31 原文:
+// 三家厂商图标永不入库、只在运行期读机主本机官方 exe 提取且结果仅存进程内存;
+// heukms 上游无 LICENSE + 商标名,刻意不入库)。bg-modules 侧对表的钉法:
+// `registry::icon_track_three_rails_and_license_lines`(红线上任一家哪天被登记成
+// `app:` 轨,那条闸当场红)。
+//
+// 技术点(UI-NAV §9.4-1 实测):Slint 的 `@image-url` 是**编译期静态路径**,不能按
+// 运行期 module id 拼文件名 —— 所以「名 → 像素」只能写成这张枚举表,png 随编译
+// 内嵌进二进制(D29 托盘图标同一条 include 路子:零运行期 IO、不落地、不读文件,
+// 单文件便携不破)。
+//
+// 值域:键 = 装配根 `bg_app::host_view::nav_icon(id)` 放行入库轨时给出的 `app:<id>`
+// 名;其余值(矢量名/空串)→ photo 出空像,消费点用 `is-empty` 换挂矢量图柄。
+// 「缺图就空白」不许静默:**photo 未命中 → 消费方走 Glyphs.by_name 的 box 档**,
+// 两级都收口在 generic,不存在空白格。
+export global NavPhotos {
+    // 名 → 像素的成对表(新增一枚 = 两个臂各加一行,漏一边即漂;
+    // ui_lib 闸 `c13_nav_presentation_gates` 与 bg-app 闸 built_items_carry_resolved_icons
+    // 双侧钉住 has/photo 一致性)。Slint 没有"空 image 字面量"(实测 `Image {}` 语法错),
+    // 所以 photo() 的尾臂是**死支** —— 消费方必须先问 has() 再取源(两处消费点都这么写),
+    // 未命中永不渲染,只走 Glyphs 矢量档。
+    public pure function has(n: string) -> bool {
+        return n == "app:frpc" || n == "app:airsnip" || n == "app:flclash" || n == "app:nanazip";
+    }
+    public pure function photo(n: string) -> image {
+        if (n == "app:frpc") { return @image-url("../assets/apps/frpc.png"); }
+        if (n == "app:airsnip") { return @image-url("../assets/apps/airsnip.png"); }
+        if (n == "app:flclash") { return @image-url("../assets/apps/flclash.png"); }
+        if (n == "app:nanazip") { return @image-url("../assets/apps/nanazip.png"); }
+        return @image-url("../assets/apps/frpc.png"); // 死支:has() 未命中时调用方不读此值
+    }
+}

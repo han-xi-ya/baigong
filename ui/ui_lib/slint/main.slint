@@ -5,7 +5,7 @@
 // 布局格由 Layout 分配;非布局父下的 Layout 显式绑定尺寸(坑 #2/#3)。
 // 窗口截图必须用物理像素,见 scripts/capture-window.ps1(坑 #12)。
 import { Theme } from "theme.slint";
-import { NavRail, NavItem } from "components/navrail.slint";
+import { NavRail, NavItem, NavGroup, NavWords } from "components/navrail.slint";
 import { ModuleCard } from "components/module-card.slint";
 import { VersionRow } from "components/hosted-console.slint";
 import { LogLine } from "components/logstream.slint";
@@ -15,11 +15,19 @@ import { HomeView } from "views/home-view.slint";
 import { HostedView } from "views/hosted-view.slint";
 import { SettingsView } from "views/settings-view.slint";
 
-import { Page, HostedState, SettingsState } from "state.slint";
+import { Page, HostedState, SettingsState, NavTip } from "state.slint";
 
 // 再导出:global/enum 只有经入口 .slint export 才会生成 Rust 侧类型(tokens.rs / pump.rs 用)
 export { Theme } from "theme.slint";
-export { Page, ThemeChoice, HostedState, SettingsState } from "state.slint";
+export { Page, ThemeChoice, HostedState, SettingsState, NavTip } from "state.slint";
+// NavWords 再导出理由:回归闸要直接调 hover_text/state_word 纯函数(ui_lib tests);
+// 悬停/屏读的词表单源在 navrail,Rust 侧不再镜像第二份(档案 #2)。
+export { NavWords } from "components/navrail.slint";
+// Glyphs/BtnGlyph 再导出:C13-N9 回归闸按名验五枚固定件 + generic 回落在表
+// (path 表单源仍是 button.slint,这里只为 Rust 侧可调用)。
+export { Glyphs, BtnGlyph } from "components/button.slint";
+// NavPhotos 再导出:C13-N9 回归闸要调 photo() 验入库轨像素命中/未命中为像(app-icons.slint)。
+export { NavPhotos } from "components/app-icons.slint";
 // S1/S2 spike 件(判据用;产品件波 1 另立)
 export { WheelWindow, ImeProbe } from "spike.slint";
 
@@ -55,15 +63,24 @@ export component AppWindow inherits Window {
     default-font-family: Theme.ui_font;
 
     // ── 共享数据面(Rust 侧唯一注入口):目录 + 搜索命中 ──
-    in property <[NavItem]> nav_items;
+    // N8:侧栏模型改嵌套(组头 + 组内行,平铺账与嵌套账并存必漂,档案 #2 —— 只留一份)。
+    // 组序/组题/开合/组内排序全由装配根定(host_view::build_nav_groups),UI 纯渲染。
+    in property <[NavGroup]> nav_groups;
+    // N4「常用与最近」名单(host_view::paint_recents 下发;空 = 分区整段不实例化)
+    in property <[NavItem]> recent_items;
     in property <[ModuleCard]> cards;
     in property <[SearchHit]> search_hits;
 
     // ── 路由 ──
     in property <Page> page: Page.home;
-    in-out property <int> selected_nav: -1;
+    // N8:选中档 = module id(空串 = 工作台/设置这类无模块行);与 command("open", id) 同形制
+    in-out property <string> selected_module: "";
     in property <string> current_module: "";
     in property <string> current_module_name: "";
+    // 侧栏固定件图柄(D40 更正口径按 D31 原文:glyph 名由装配根下发,UI 不硬编 ——
+    // 泵 seed 时写 workbench/settings;未写 = 空串 → Glyphs.by_name 回 box,不空白)
+    in property <string> home-icon: "";
+    in property <string> settings-icon: "";
 
     // ── 全局弹层(跨页) ──
     in-out property <string> query: "";
@@ -87,6 +104,9 @@ export component AppWindow inherits Window {
     changed confirm_kind => {
         if (root.confirm_kind != 0) {
             root.palette_open = false;
+            // 模态在场 = 悬停浮层必须退场(浮层 visible 另有 confirm_kind 门,双保险;
+            // 泵侧定时器撤销走 nav-hover-off 臂 —— 浮层与确认框永不同屏,D32 红线 2)
+            NavTip.show = false;
             modalkeys.focus();
         } else {
             rootkeys.focus();
@@ -100,25 +120,68 @@ export component AppWindow inherits Window {
     // 而"这个动作要不要版本"的判据在 spec(`ToolAction::scope`),不在 UI 的编码格式里。
     callback command(name: string, module: string, arg: string, ctx: string);
 
-    NavRail {
+    nav := NavRail {
         x: 0; y: 0;
         width: Theme.rail_w;
         height: root.height;
-        items: root.nav_items;
+        groups: root.nav_groups;
+        recents: root.recent_items;
         home-selected: root.page == Page.home;
-        selected <=> root.selected_nav;
+        home-icon: root.home-icon;
+        settings-icon: root.settings-icon;
+        selected-module: root.selected_module;
         home-picked() => { root.command("home", "", "", ""); }
-        picked(i) => {
-            if (i >= 0 && i < root.nav_items.length) {
-                root.command("open", root.nav_items[i].id, "", "");
-            }
-        }
+        picked(id) => { root.command("open", id, "", ""); }
+        // N8 折叠:命令只报「哪一组被点了」,开合位与落盘都在泵侧(host_view::nav_set_open)
+        group-toggled(k) => { root.command("toggle-group", "", k, ""); }
         open-settings() => { root.command("settings", "", "", ""); }
+        // N10:text/x/y 当帧写进 NavTip(UI 内部呈现事实,不跨命令通道);
+        // show 只由泵的 ~450ms 单次定时器点亮 —— off 沿同步清屏并撤防。
+        hover(on, t, x, y) => {
+            NavTip.text = t;
+            NavTip.x = x;
+            NavTip.y = y;
+            if (!on) { NavTip.show = false; }
+            root.command(on ? "nav-hover-on" : "nav-hover-off", "", "", "");
+        }
     }
     Rectangle {
         x: Theme.rail_w; y: 0;
         width: 1px; height: root.height;
         background: Theme.border;
+    }
+
+    // ── 浮层开启机制的**根因注记**(C10/N10 取证,2026-12-05 最小复现实测)──
+    // Slint 1.19 的 PopupWindow **不响应 visible 绑定**:探针件里 `visible: flag`
+    // 置真后弹窗永不出现(截图 target/popup-probe-shot.png 空白),同件改 `show()`
+    // 即弹(target/popup-probe-shot3.png 黄块在场)。弹窗生命周期只认
+    // `show()/close()/is-open`(builtin_elements.rs:3558 的函数面;visible 属
+    // window 组但运行时不据此建窗)。因此两个弹层都改成「镜像位 + changed →
+    // show()/close()」,并 `close-policy: no-auto-close` 让**镜像位成为唯一真相**
+    // (自动关窗会造出"属性真、屏上没有"的第三态 —— 正是档案 #18 的谎报形状)。
+    // 判据闸:out property tip-open / palette-live 把门逻辑钉到属性层(Rust 可读);
+    // 属性真 ≠ 屏上可见,后者需前台实拍(取证配方见 components/navrail.slint 头注)。
+    // 分组区视口高度透传(回归闸用;判据单源在 NavRail.viewport-height)
+    out property <length> nav-viewport-height: nav.viewport-height;
+    out property <length> nav-viewport-y: nav.viewport-y;
+    out property <length> nav-viewport-bottom: nav.viewport-bottom;
+    out property <length> nav-bottom-block-y: nav.bottom-block-y;
+    out property <length> nav-bottom-text-y: nav.bottom-text-y;
+    out property <bool> tip-open: NavTip.show && root.confirm_kind == 0 && !root.palette_open;
+    changed tip-open => {
+        if (tip-open) { tip-pop.show(); } else { tip-pop.close(); }
+    }
+    property <bool> palette-live: root.palette_open && root.confirm_kind == 0;
+    changed palette-live => {
+        if (palette-live) { search-pop.show(); } else { search-pop.close(); }
+    }
+    // 面板外点击的关闭同步(主会话 2026-12-05 批准):**单向** 弹窗 → 根属性。
+    // 面板挡工作台不关 = 新的可见缺陷,所以 search-pop 保留默认 CloseOnClickOutside;
+    // 外部点击关窗后 is-open 落假,这里把 palette_open 一起清掉,镜像位与屏上永不两张账
+    // (回环禁止:palette-open 的写侧只有键/Ctrl+K/本行,本行只读 is-open)。
+    property <bool> palette-shown: search-pop.is-open;
+    changed palette-shown => {
+        if (!palette-shown) { root.palette_open = false; }
     }
 
     // 快捷键格 + 页容器(三页叠放,page 路由互斥)
@@ -137,6 +200,29 @@ export component AppWindow inherits Window {
             if (event.modifiers.control && (event.text == "k" || event.text == "K")) {
                 root.palette_open = !root.palette_open;
                 return EventResult.accept;
+            }
+            // N4:面板在场时 1-9 直达第 N 条结果(hanxi CommandPalette.vue:211-243 同语义)。
+            // 数字键只认"面板开着 + 纯数字 + 该位有结果",否则一律 reject 交回焦点链,
+            // 不猜:结果不足 9 条时按 9 不该有副作用。
+            if (root.palette_open && !event.modifiers.control) {
+                // Slint 1.19 的 string 没有 to-number(实测报"Cannot access the field"),
+                // 所以逐位对照写死:数字 → 结果下标。表在这里,不在后端,
+                // 因为这是纯键盘呈现档,不产生任何事实。
+                let i = event.text == "1" ? 0
+                    : event.text == "2" ? 1
+                    : event.text == "3" ? 2
+                    : event.text == "4" ? 3
+                    : event.text == "5" ? 4
+                    : event.text == "6" ? 5
+                    : event.text == "7" ? 6
+                    : event.text == "8" ? 7
+                    : event.text == "9" ? 8
+                    : -1;
+                if (i >= 0 && i < root.search_hits.length) {
+                    root.command("open", root.search_hits[i].id, "", "");
+                    root.palette_open = false;
+                    return EventResult.accept;
+                }
             }
             if (event.text == "\u{1b}") { // Esc:先关面板,面板不在场则回工作台(N1)
                 if (root.palette_open) {
@@ -195,16 +281,21 @@ export component AppWindow inherits Window {
             theme(mode) => { root.command("theme", "", mode, ""); }
             open-data-dir() => { root.command("open-data-dir", "", "", ""); }
             reset-terminate() => { root.command("terminate-reset", "", "", ""); }
+            check-self-update() => { root.command("check-self-update", "", "", ""); }
+            set-notify(on) => { root.command("notify-toggle", "", on, ""); }
+            set-autostart(on) => { root.command("autostart-toggle", "", on, ""); }
         }
     }
 
-    PopupWindow {
+    search-pop := PopupWindow {
         width: root.palette-w;
         // 高度随内容,但不越过窗底(浮层内元素外部够不着,故在此就地算)
         height: Math.min(palette.preferred-height, root.height - Theme.gap_lg * 4);
         x: (root.width - root.palette-w) / 2;
         y: Theme.gap_lg * 5;
-        visible: root.palette_open && root.confirm_kind == 0;
+        // 开启走 palette-live 镜像位(见上「根因注记」);关闭双路:
+        // ① 面板外点击(CloseOnClickOutside 默认)→ palette-shown 同步清 palette_open;
+        // ② Esc/选中 → SearchPalette.closed()/submit() → palette_open=false → close()。
         palette := SearchPalette {
             width: root.palette-w;
             open: root.palette_open;
@@ -212,6 +303,41 @@ export component AppWindow inherits Window {
             query <=> root.query;
             submit(id) => { root.command("open", id, "", ""); root.palette_open = false; }
             closed() => { root.palette_open = false; }
+        }
+    }
+    // ── N10 悬停文字浮层(D32;Tooltip 作废后的自绘承接)──
+    // 纯呈现件:内无 FocusScope(不进 Tab 序、不抢焦点、不吃键 —— D32 §10.4-1/2);
+    // confirm_kind 门:模态在场永不与浮层同屏;palette 在场也不叠字。
+    // 定位 = NavTip.x/y(hover 沿当帧由行写入,absolute-position 含滚动偏移),
+    // 贴行右缘外一档 gap_xs,越窗时钳回窗内(min/max 同 search-palette 的高度钳法)。
+    // 出图注记:PopupWindow 是独立原生窗口,slint-viewer --screenshot 只拍主窗
+    // (实测),悬停档证据走**屏幕区域截图**(scripts 见回执:c13-rail-tip-screen.png)。
+    tip-pop := PopupWindow {
+        // 开启走 tip-open 镜像位(见「根因注记」);tooltip 语义本就不吃点击,
+        // no-auto-close 让"悬停即收"只由 NavTip.show 一处决定
+        close-policy: no-auto-close;
+        width: tiptxt.preferred-width + Theme.gap_sm * 2;
+        height: tiptxt.preferred-height + Theme.gap_xs * 2;
+        x: Math.max(Theme.gap_xs,
+             Math.min(NavTip.x + Theme.gap_xs, root.width - self.width - Theme.gap_xs));
+        y: Math.max(Theme.gap_xs,
+             Math.min(NavTip.y, root.height - self.height - Theme.gap_xs));
+        tipbg := Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            border-radius: Theme.radius_chip;
+            // 配色走 token 档(surface_2 底 / border_strong 边 / text_1 字,D32 §10.4-5;
+            // 深浅两档由 Theme.is-dark 自动分叉,这里不出现裸色)
+            background: Theme.surface_2;
+            border-width: 1px;
+            border-color: Theme.border_strong;
+            tiptxt := Text {
+                x: Theme.gap_sm; y: Theme.gap_xs;
+                width: parent.width - Theme.gap_sm * 2;
+                text: NavTip.text;
+                color: Theme.text_1;
+                font-size: Theme.font_sm;
+                vertical-alignment: center;
+            }
         }
     }
     modalkeys := FocusScope {

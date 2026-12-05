@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::fetch::DiskBudget;
 use crate::journal::{Journal, Op};
 use crate::spec::{AssetRule, Layout, Spec};
 use crate::unpack;
-use crate::{Error, Result};
+use crate::{Cancel, Error, Result};
 
 /// 单条已安装版本的账本(meta.json,形状继承 hanxi artifact.Meta)。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -195,7 +196,23 @@ impl<'a> Tree<'a> {
 
     /// 事务安装:archive(zip 文件路径)→ versions/<id>/<entry>_<ver>/。
     /// 返回落位根目录(内含 exe 的路径 = install_root.join(spec.process.exe))。
-    pub fn install(&self, archive: &Path, version: &str, digest: Option<&str>) -> Result<PathBuf> {
+    ///
+    /// `cancel`(D33):解包段全程 + 摘要后/提升前各一个检查点。命中即 [`Error::Cancelled`],
+    /// 走**取消专用收摊**出口:staging 与半途 dest 双清、journal 销账 —— 主动取消不该像
+    /// 崩溃那样留一笔未提交事务等下次启动 recover(那会污染 `shutdown.rs:14` 的
+    /// 「无未提交事务则应无账本」判据),旧版本目录全程不动。
+    /// `disk`(B8):解包段预检接缝,原样透传给 `unpack_zip`(展开体积在那里按
+    /// zip 中央目录的声明值精确化,比下载段的倍率估计硬)。
+    pub fn install(
+        &self,
+        archive: &Path,
+        version: &str,
+        digest: Option<&str>,
+        cancel: &Cancel,
+        disk: DiskBudget,
+    ) -> Result<PathBuf> {
+        // 开跑前查位:取消不该先白跑一遍摘要哈希(几 MB 的遍历,白等一趟)
+        cancel.check()?;
         // 摘要闸先于一切落盘动作:坏包不配进事务(下载链已查过,这里兜住本地导入等旁路)
         if let Some(want) = digest {
             crate::fetch::verify_file_digest(archive, want)?;
@@ -214,20 +231,18 @@ impl<'a> Tree<'a> {
         let staging = self.module_dir().join(format!(".staging_{version}"));
         let _ = std::fs::remove_dir_all(&staging);
 
+        let op = Op::Unpacking {
+            module: self.spec.id.into(),
+            version: version.into(),
+            staging: staging.clone(),
+        };
         let mut journal = Journal::open(&self.root)?;
-        journal.begin(
-            &self.root,
-            Op::Unpacking {
-                module: self.spec.id.into(),
-                version: version.into(),
-                staging: staging.clone(),
-            },
-        )?;
+        journal.begin(&self.root, op.clone())?;
 
         let built = (|| -> Result<()> {
             match &self.spec.asset {
                 AssetRule::PortableZip { .. } => {
-                    unpack::unpack_zip(archive, &staging)?;
+                    unpack::unpack_zip(archive, &staging, cancel, disk)?;
                 }
                 AssetRule::Portable7z { .. } => return Err(Error::Tx("7z 链待波3".into())),
                 AssetRule::PortableRar5 { .. } => {
@@ -254,6 +269,9 @@ impl<'a> Tree<'a> {
             // flclash/version/manager.go:306「不符即判定安装无效,调用方丢弃 staging」。
             // 空清单(现有五份 spec 全为此档)在此零成本通过,行为不变。
             check_required(&root, &self.spec.layout)?;
+            // 不可逆段前的最后一道位(hanxi unpack.go:293 同位):rename 之后中途撒手
+            // 就不是"零残留"而是"半个正式版本"了,所以位亮必须在这里之前停住。
+            cancel.check()?;
             // 根 = staging 本体或剥壳后的子目录,提升到正式落位名
             if root != staging {
                 std::fs::rename(&root, &dest).map_err(|e| Error::Io {
@@ -283,17 +301,16 @@ impl<'a> Tree<'a> {
 
         // 无论成败:清 staging 残体;失败连同半途 dest 一起回滚
         let _ = std::fs::remove_dir_all(&staging);
-        if built.is_err() {
+        if let Err(e) = &built {
             let _ = std::fs::remove_dir_all(&dest);
+            if matches!(e, Error::Cancelled) {
+                // 销账失败不去顶掉取消本身的话术,只留痕:账本交给下次启动 recover
+                if let Err(je) = journal.abort(&self.root, &op) {
+                    tracing::warn!(%je, "取消销账失败:账本留待下次启动 recover");
+                }
+            }
         } else {
-            journal.finish(
-                &self.root,
-                &Op::Unpacking {
-                    module: self.spec.id.into(),
-                    version: version.into(),
-                    staging: staging.clone(),
-                },
-            )?;
+            journal.finish(&self.root, &op)?;
         }
         built?;
         Ok(dest)
@@ -595,7 +612,9 @@ mod tests {
         let flat = root.join("flat.zip");
         zip_of(&["Snip.exe", "README"], &flat);
         let t = Tree::open(root.join("v1"), flat_spec());
-        let dest = t.install(&flat, "0.1.0", None).unwrap();
+        let dest = t
+            .install(&flat, "0.1.0", None, &Cancel::new(), DiskBudget::default())
+            .unwrap();
         assert!(dest.join("Snip.exe").exists());
         assert!(dest.join("meta.json").exists());
         let metas = t.list().unwrap();
@@ -608,11 +627,22 @@ mod tests {
             &wrapped,
         );
         let t2 = Tree::open(root.join("v2"), wrapped_spec());
-        let dest2 = t2.install(&wrapped, "1.2.0", None).unwrap();
+        let dest2 = t2
+            .install(
+                &wrapped,
+                "1.2.0",
+                None,
+                &Cancel::new(),
+                DiskBudget::default(),
+            )
+            .unwrap();
         assert!(dest2.join("Snip.exe").exists(), "剥壳后锚点应直落根");
 
         // 重复安装拒绝(事务冲突)
-        assert!(matches!(t.install(&flat, "0.1.0", None), Err(Error::Tx(_))));
+        assert!(matches!(
+            t.install(&flat, "0.1.0", None, &Cancel::new(), DiskBudget::default()),
+            Err(Error::Tx(_))
+        ));
         // 卸载
         t.uninstall("0.1.0").unwrap();
         assert!(t.list().unwrap().is_empty());
@@ -620,7 +650,9 @@ mod tests {
         // 锚点缺失:整包拒,零落位
         let junk = root.join("junk.zip");
         zip_of(&["nothing.bin"], &junk);
-        assert!(t2.install(&junk, "9.9.9", None).is_err());
+        assert!(t2
+            .install(&junk, "9.9.9", None, &Cancel::new(), DiskBudget::default())
+            .is_err());
         assert_eq!(t2.installed_dirs().unwrap().len(), 1, "失败安装不得留目录");
         assert_eq!(t2.list().unwrap()[0].version, "1.2.0", "旧版原封不动");
 
@@ -722,7 +754,8 @@ mod tests {
         let flat = root.join("f.zip");
         zip_of(&["Snip.exe"], &flat);
         let t = Tree::open(root.join("v"), flat_spec());
-        t.install(&flat, "0.0.1", None).unwrap();
+        t.install(&flat, "0.0.1", None, &Cancel::new(), DiskBudget::default())
+            .unwrap();
         // 事务闭环:journal 应为空(文件可无,若有则 ops 必须清账)
         let j = Journal::open(&root.join("v")).unwrap();
         assert!(j.ops.is_empty(), "未消账: {:?}", j.ops);
@@ -748,7 +781,15 @@ mod tests {
         zip_of(&["Snip.exe"], &good);
         let t = Tree::open(root.join("v"), flat_spec());
         let want = sha256_hex(&good);
-        let dest = t.install(&good, "1.0.0", Some(&want)).unwrap();
+        let dest = t
+            .install(
+                &good,
+                "1.0.0",
+                Some(&want),
+                &Cancel::new(),
+                DiskBudget::default(),
+            )
+            .unwrap();
         assert_eq!(
             t.list().unwrap()[0].digest.as_deref(),
             Some(want.as_str()),
@@ -758,7 +799,13 @@ mod tests {
         // 同名不同物(篡改包):摘要不符 → 拒装
         let bad = root.join("bad.zip");
         zip_of(&["Snip.exe", "malware.dll"], &bad);
-        let out = t.install(&bad, "2.0.0", Some(&want));
+        let out = t.install(
+            &bad,
+            "2.0.0",
+            Some(&want),
+            &Cancel::new(),
+            DiskBudget::default(),
+        );
         assert!(
             matches!(out, Err(Error::DigestMismatch { .. })),
             "摘要闸失守: {out:?}"
@@ -788,7 +835,8 @@ mod tests {
         let good = root.join("g.zip");
         zip_of(&["Snip.exe"], &good);
         let t = Tree::open(vroot.clone(), flat_spec());
-        t.install(&good, "1.0.0", None).unwrap();
+        t.install(&good, "1.0.0", None, &Cancel::new(), DiskBudget::default())
+            .unwrap();
 
         // 伪造"解包到一半被强杀":staging 有残体 + journal 挂着未消账
         let staging = vroot.join("treetest").join(".staging_9.9.9");
@@ -956,8 +1004,12 @@ mod tests {
         let zip = root.join("flat.zip");
         zip_of(&["Snip.exe", "README"], &zip);
         let t = Tree::open(root.join("v"), flat_spec());
-        let d1 = t.install(&zip, "0.1.0", None).unwrap();
-        let d2 = t.install(&zip, "0.2.0", None).unwrap();
+        let d1 = t
+            .install(&zip, "0.1.0", None, &Cancel::new(), DiskBudget::default())
+            .unwrap();
+        let d2 = t
+            .install(&zip, "0.2.0", None, &Cancel::new(), DiskBudget::default())
+            .unwrap();
 
         // ① 没有指针 = 最新已装(与改造前逐字同行为,既有调用方零变化)
         assert_eq!(t.current_exe_dir().unwrap().as_deref(), Some(d2.as_path()));

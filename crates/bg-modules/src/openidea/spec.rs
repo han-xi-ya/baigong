@@ -43,9 +43,14 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         window_class: None,
         window_title_like: Some("OpenIDEA".into()),
         mutex: None,
-        messenger: Some(Messenger::CopyData {
-            message_base: 0x8000,
-        }),
+        // **信使面取证(2026-12-05 读 hanxi 源码定案,DECISIONS D41)**:唤窗**不是** WM_COPYDATA。
+        // hanxi `openidea/instance/messenger.go:10-30` 的做法是**同路径再拉一个实例**当信使:
+        // tauri-plugin-single-instance 捕获第二实例后,由**上游自己**经 WM_COPYDATA 把首次参数
+        // 转发给主实例,回调无条件 show+focus —— dwData/载荷是上游私有,百工没有伪造它的资格。
+        // `probe_windows.go:52-53` 也只有 FindWindowW + IsWindowVisible,全模块**无端口探活**
+        // (旧稿注记「端口探活」与旧声明 `CopyData{0x8000}` 同属未取证的字面量,一并作废)。
+        // 生命周期红线:信使**不经 Guard、不进 Job、Start 后即 Release**(见 spec 变体注)。
+        messenger: Some(Messenger::SecondInstance),
         data_relocate: None,
         // 监督面取默认:grace_ms None = 家族基准 2s(openidea/instance/instance.go:30,
         // 与 airsnip/flclash 同档);quit_signal WindowClose = 家族基准(自有主窗在场,
@@ -176,7 +181,8 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     ],
     // **有**主窗口:service.go:409-412「OpenWindow 窗口唤起编排中枢:…external…插件回调
     // show+focus 外部主窗口;running 自有实例直接信使唤窗;stopped/failed…
-    // (OpenIDEA 唯一启动语义即开窗)」;唤窗靠 CopyData 信使(process.messenger)+ 标题窗
+    // (OpenIDEA 唯一启动语义即开窗)」;唤窗靠**第二实例信使**(process.messenger=
+    // SecondInstance,见上方取证)+ 标题窗
     // (process.window_title_like="OpenIDEA",无固定类名)。与 airsnip 的"无主窗口"正相反
     has_main_window: true,
     // 无 stdout 面:hanxi 全仓 StdoutPipe 只出现在 frpc(instance.go:167,172)与
@@ -242,6 +248,7 @@ pub(crate) const ENTRY: CatalogEntry = CatalogEntry {
     aliases: &["idea", "openidea", "编特"],
     hidden: false,
     category: "developer",
+    description: "收纳 OpenIDEA（Rust 内核、IntelliJ 风格 IDE）", // hanxi catalog.go:333;括号是身份非附注,留
 };
 
 #[derive(Default)]

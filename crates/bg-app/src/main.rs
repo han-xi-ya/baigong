@@ -1,5 +1,6 @@
 //! 百工 · 装配根入口 —— 启动序列见 lib.rs/bootstrap(ARCHITECTURE §1)。
-// 发布版 = GUI 子系统(无控制台窗;日志进 logs/baigong.log)。
+// 发布版 = GUI 子系统(无控制台窗;日志进 logs/app-YYYY-MM-DD.log,日期档 + 分片 + 保留,
+// 口径与判据见 bg_kernel::logging 头注 B10)。
 // 调试版保留控制台(tail 方便)。spike 判据件不关控制台(要读它的断言打印)。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -12,6 +13,11 @@ use slint::{CloseRequestResponse, ComponentHandle, Weak};
 use ui_lib::AppWindow;
 
 fn main() -> Result<()> {
+    // 崩溃兜底钩子(B9):**第一句**就装,后面任何一步(含 bootstrap 里的数据根/单实例)
+    // panic 都有现场落盘。钩子在 panic 时刻才取全局宿主日志,所以早于 logging::init 的
+    // panic 退回 stderr(发布版无控制台 = 看不见,但不会一行都不落 —— init 之后全进档)。
+    bg_kernel::logging::install_panic_hook();
+
     // `baigong.exe --quit` = 命令**在场实例**走完整退出编排,自己不起界面。
     // 为什么放在 bootstrap 之前:这条不是"再开一个实例",它只是投递一个请求 ——
     // 抢单实例锁、建目录、开日志都是别人的事。发布版没有控制台也没有自动化点得到的
@@ -20,8 +26,22 @@ fn main() -> Result<()> {
         return quit_running_instance();
     }
 
+    // 日志档名的"日"必须按机主的日历(B10):std 拿不到本地时区,而 unsafe 只准出现在
+    // bg-win32 —— 所以偏置由这层取、由装配根注进去,且**必须早于 logging::init**
+    // (HostLog 构造时把偏置钉进实例)。不设的实测后果:本机凌晨跑出的档名叫昨天,
+    // 机主按日期 tail 就会当成"日志丢了"。环境变量 BAIGONG_LOG_TZ_OFFSET_MIN 仍是绕行口。
+    //
+    // 先取可失败的档再落值:`local_offset_min()` 在查询失败时也回 0,那与"机器真在 UTC"
+    // 是两件事 —— 混起来就是把故障说成事实(§0 不许谎报)。失败这条**要等日志起来才报**
+    // (此刻 tracing 还没 init,现在 warn 等于没写)。
+    let tz = bg_win32::time::local_offset();
+    bg_kernel::logging::set_local_offset_min(tz.as_ref().copied().unwrap_or(0));
+
     // 1-4. 启动前置:数据根/日志/单实例/journal
     let boot = bootstrap::run()?;
+    if let Err(e) = &tz {
+        tracing::warn!(%e, "本地时区查询失败:日志档名按 UTC,可能比机主日历慢一天");
+    }
 
     // 5. 模块注册表(inventory 编译期收集)
     let registry = Arc::new(bg_modules::Registry::from_inventory());
@@ -33,6 +53,15 @@ fn main() -> Result<()> {
 
     // 6. RPC:命令通道 + 事件总线;dispatch 循环挂到 tokio
     let (router, cmd_rx) = Router::new(256);
+    // 行级脱敏装钩(B10 单源收口)。规则集住在 bg_kernel::logging(比 bg-rpc 更底层,
+    // 层方向允许 bg-rpc 用它、反向被闸挡死),这里给每个在册模块装**同一份**。
+    // 不装是实测过的假账:`Router::set_mask` 接缝存在但装配根从没调用过(全仓 set_mask
+    // 只命中 bg-rpc 自己的定义与自测)→ 托管进程打印的 token/口令明文进环形缓冲、
+    // 进事件、进 UI,正是 flow.rs:9「明文不得进事件」这条契约被绕过。
+    let log_mask: bg_rpc::flow::LineMask = std::sync::Arc::new(bg_kernel::logging::redact_line);
+    for entry in registry.catalog() {
+        router.set_mask(entry.id, log_mask.clone());
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -93,6 +122,13 @@ fn main() -> Result<()> {
         pump::smoke_open(&win, &core, &m);
     }
 
+    // 冒烟钩子(仅调试构建):把一条 UI 命令走**产品同一条** on_command 链投进去,
+    // 用于给"必须人手点才有"的界面档出证据(折叠/悬停/检查更新/通知开关/下载中取消)。
+    #[cfg(debug_assertions)]
+    if let Ok(spec) = std::env::var("BG_SMOKE_COMMAND") {
+        pump::smoke_commands(&win, &spec);
+    }
+
     let weak: Weak<AppWindow> = win.as_weak();
     let pump_router = core.router.clone();
     let mut sub = core.router.subscribe();
@@ -141,6 +177,44 @@ fn main() -> Result<()> {
     }
 
     win.show()?;
+
+    // 冒烟钩子(仅调试构建):延时把主窗抓成 PNG(`BG_SMOKE_SHOT=路径`)。
+    // 建窗之后才拿得到 hwnd,所以放在 show 之后;抓的是 PrintWindow 的窗口内容面。
+    // 冒烟钩子(仅调试构建):把真光标移到主窗客户区某点,触发 Slint 自己的 hover 沿
+    // (`BG_SMOKE_HOVER="x,y@延时ms"`,停留时长 `BG_SMOKE_HOVER_KEEP_MS`,默认 4000)。
+    // 与 `BG_SMOKE_SHOT_MODE=screen` 配套:悬停浮层是独立原生窗,PrintWindow 拍不到,
+    // 必须抓屏幕合成面才有 N10 的视觉证据。
+    #[cfg(all(debug_assertions, windows))]
+    if let Ok(spec) = std::env::var("BG_SMOKE_HOVER") {
+        let (pair, delay) = match spec.split_once('@') {
+            Some((p, d)) => (p, d.parse::<u64>().unwrap_or(1500)),
+            None => (spec.as_str(), 1500),
+        };
+        let keep = std::env::var("BG_SMOKE_HOVER_KEEP_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(4000);
+        match pair.split_once(',') {
+            Some((x, y)) => {
+                let (cx, cy) = (
+                    x.trim().parse::<i32>().unwrap_or(0),
+                    y.trim().parse::<i32>().unwrap_or(0),
+                );
+                pump::smoke_hover(cx, cy, delay, keep);
+            }
+            None => tracing::warn!(spec, "BG_SMOKE_HOVER 格式应为 \"x,y@延时ms\" —— 不动光标"),
+        }
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    if let Ok(path) = std::env::var("BG_SMOKE_SHOT") {
+        let ms = std::env::var("BG_SMOKE_SHOT_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(1200);
+        pump::smoke_shot(path, ms);
+    }
+
     slint::run_event_loop_until_quit()?;
 
     // 8. 退出编排:常驻轮询先收手(不要在杀进程的同时还发状态事件)→

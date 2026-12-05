@@ -2107,3 +2107,748 @@ mod tests {
         );
     }
 }
+
+// ══ C13(N8+N9,D30'/D40'):两层导航模型装配 ══════════════════════════════
+//
+// 落点在此而非 pump:本段是**纯映射**(目录账 → 呈现账),与本文件既有职责同族
+// (§0 纪律);分组键表在 bg-modules registry(GROUP_META 单源,对齐 hanxi
+// navigation.ts:16-21)。泵经接线清单只调这里给出的几个入口 —— UI 侧不再有任何
+// 平铺下标账(档案 #2:同一事实两处表达必漂)。
+
+use std::rc::Rc;
+
+use bg_modules::registry as navreg;
+use bg_modules::CatalogEntry;
+use slint::{Model, ModelRc, SharedString, VecModel};
+use ui_lib::{AppWindow, NavGroup as UiNavGroup, NavItem as UiNavItem};
+
+/// 图标图柄在册名(= ui_lib button.slint `BtnGlyph` 的字符串面)。
+/// 「名 → path」查找表住在 UI(D40':装配根不许在 UI 里挂 id→图 名单);
+/// 这张表管装配根侧的**取值合法性** —— 不在册的名字一个都不下发,回 generic。
+const ICON_ATLAS: &[&str] = &[
+    "refresh",
+    "play",
+    "stop",
+    "window",
+    "download",
+    "trash",
+    "settings",
+    "search",
+    "check",
+    "alert",
+    "inbox",
+    "link",
+    "workbench",
+    "logs",
+    "about",
+    "toolbox",
+    "box",
+];
+
+/// 缺图回落档(hanxi `FALLBACK_MODULE_ICON = i:box` 同口径)。
+/// D31 红线之一:「缺图就空白」静默不许存在 —— 后端这里 + UI `Glyphs.by_name`
+/// 双保险,判据同一句:未命中一律 generic。
+const ICON_GENERIC: &str = "box";
+
+/// 入库轨命中表(`app:<id>` 的 <id> 列)= **百工已注册且不在红线名单**的四张
+/// (D31 原文:DECISIONS.md §9 —— 取材 hanxi `internal/app/appicons/`,它已把这批
+/// 官方图标随其发布物分发,许可口径照抄;红线三家 openidea/rammap/recordly 与
+/// heukms **永不入这张表**,registry 侧闸 `icon_track_three_rails_and_license_lines`
+/// 钉住轨值,这里钉住命中)。像素编译期内嵌于 `ui/ui_lib/slint/components/app-icons.slint`
+/// (D29 托盘同路:不落地、不运行时读文件);本表与 NavPhotos 的 has()/photo() 臂
+/// 三处同名清单 = 同一条闸测逐一对账(built_items_carry_resolved_icons),漂一处即红。
+const ICON_STORED: &[&str] = &["frpc", "airsnip", "flclash", "nanazip"];
+
+/// 三轨解析(入库 `app:` / 矢量 `i:` / 运行期 `rt:`,hanxi navigation.ts:256 口径):
+/// · `app:<id>`:命中 [`ICON_STORED`] → 放行 `app:<id>`;未命中(= 今天全部)→ generic。
+/// · `i:<name>`:在册 → 名直放;不在册(hanxi 组表那批 globe/cpu/… 未收编)→ generic。
+/// · `rt:<id>|<fb>`:运行期提取轨**本轮不实现**(D31 许可敏感面 + 未批开工);
+///   按 `|` 后声明的回落档走同一条解析 —— 将来实现时只改「命中分支多一种来源」,
+///   口径与值面不变,且提取结果仅存进程内存、不落盘(hanxi runtimeicon_service.go:6-9)。
+fn resolve_icon_track(track: &str) -> String {
+    if let Some(rest) = track.strip_prefix("rt:") {
+        return resolve_icon_track(rest.split('|').nth(1).unwrap_or("i:box"));
+    }
+    if let Some(app) = track.strip_prefix("app:") {
+        return if ICON_STORED.contains(&app) {
+            format!("app:{app}")
+        } else {
+            ICON_GENERIC.to_string()
+        };
+    }
+    let glyph = track.strip_prefix("i:").unwrap_or(track);
+    if ICON_ATLAS.contains(&glyph) {
+        glyph.to_string()
+    } else {
+        ICON_GENERIC.to_string()
+    }
+}
+
+/// module id → 可渲染图柄名(`NavItem.icon` / `ModuleCard.icon` 的值面)。
+/// 轨值单源 [`navreg::icon_track`](bg-modules registry);这里是解析层。
+pub fn nav_icon(id: &str) -> String {
+    resolve_icon_track(navreg::icon_track(id))
+}
+
+/// 组表图柄(hanxi GROUP_META.icon 是 `i:` 轨裸名)→ 同一解析链。
+pub fn group_icon(hanxi_icon: &str) -> String {
+    resolve_icon_track(&format!("i:{hanxi_icon}"))
+}
+
+/// 组内排序档(D30/D40':已装/在跑置顶、未装沉底)。输入 = NavItem.status 字符串面
+/// = 泵已有徽标数据源(§8.6-2:判据不在 UI 侧另算,这里只是把档序定死)。
+/// `unmanaged` = 包渠道已注册但没有可托管进程:排「已装未运行」之后、未装之前 ——
+/// 说它"在跑"或"未装"都是谎报(判据 bg_app::pkgchan::STATUS_UNMANAGED)。
+/// unknown 沉底不置顶:拿不准的东西不许占住机主第一眼的位置。
+pub fn nav_rank(status: &str) -> u8 {
+    match status {
+        "running" => 0,
+        "external" => 1,
+        "stopped" => 2,
+        "unmanaged" => 3,
+        "absent" => 4,
+        _ => 5,
+    }
+}
+
+/// 稳定排序:档位 → id(目录本就按 id 收集;同档定序 = 断言钉得住的形状)。
+fn nav_sort(items: &mut [UiNavItem]) {
+    items.sort_by_key(|it| (nav_rank(&it.status), it.id.to_string()));
+}
+
+fn is_open(open_groups: &[String], key: &str) -> bool {
+    open_groups.iter().any(|k| k == key)
+}
+
+/// 模块归属组的**唯一判据**(hidden 一律「其它」,其余 category 经 group_key 兜底)。
+/// build_nav_groups 的装桶与泵侧"选中即展开所在组"都走这里 —— 两处各算一份必漂(档案 #2)。
+pub fn module_group_key(category: &str, hidden: bool) -> &'static str {
+    if hidden {
+        navreg::GROUP_OTHER
+    } else {
+        navreg::group_key(category)
+    }
+}
+
+fn nav_item(e: &CatalogEntry) -> UiNavItem {
+    UiNavItem {
+        id: e.id.into(),
+        name: e.name_cn.into(),
+        // 初值同旧 seed(absent);真实档位由总览/轮询经 nav_paint 落位
+        status: "absent".into(),
+        has_update: false,
+        icon: nav_icon(e.id).into(),
+        // D32 单源直送(裁剪口径成文在 bg-modules registry 字段 doc,泵与 UI 都不再截)
+        description: e.description.into(),
+    }
+}
+
+/// 侧栏两层模型构建(pump::seed_catalog 建组唯一入口)。
+/// · 六组固定,空组也在场:计数 0 是可见事实(D30 草图 ①,藏空组 = 六个栏位
+///   的数目撒谎;hanxi GROUP_META 同口径)。
+/// · hidden 条目归「其它」伪组、置尾(D30 更正;不再只靠搜索穿透 —— 搜索仍可达)。
+/// · `open_groups` = settings.nav_open_groups 的名单:**无记忆(默认空)→ 全折叠**;
+///   写过后重启回灌 → 点名的组展开。落盘口在 settings.rs(接线清单),这里只做
+///   「名单 → 模型位」的映射,键全程是组 key —— 没有任何下标参与持久化。
+pub fn build_nav_groups(
+    entries: &[&'static CatalogEntry],
+    open_groups: &[String],
+) -> Vec<UiNavGroup> {
+    let mut buckets: Vec<Vec<UiNavItem>> = navreg::GROUP_META.iter().map(|_| Vec::new()).collect();
+    let mut other: Vec<UiNavItem> = Vec::new();
+    for e in entries {
+        let item = nav_item(e);
+        let key = module_group_key(e.category, e.hidden);
+        match navreg::GROUP_META.iter().position(|g| g.key == key) {
+            Some(i) => buckets[i].push(item),
+            // module_group_key 已把 hidden/未知 category 都兜到 other;此臂纯防御
+            None => other.push(item),
+        }
+    }
+    let mut groups: Vec<UiNavGroup> = Vec::with_capacity(navreg::GROUP_META.len() + 1);
+    for (meta, mut items) in navreg::GROUP_META.iter().zip(buckets) {
+        nav_sort(&mut items);
+        groups.push(UiNavGroup {
+            key: meta.key.into(),
+            title: meta.title.into(),
+            icon: group_icon(meta.icon).into(),
+            open: is_open(open_groups, meta.key),
+            items: ModelRc::from(Rc::new(VecModel::from(items))),
+        });
+    }
+    if !other.is_empty() {
+        nav_sort(&mut other);
+        groups.push(UiNavGroup {
+            key: navreg::GROUP_OTHER.into(),
+            title: navreg::GROUP_OTHER_TITLE.into(),
+            icon: group_icon(navreg::GROUP_OTHER).into(),
+            open: is_open(open_groups, navreg::GROUP_OTHER),
+            items: ModelRc::from(Rc::new(VecModel::from(other))),
+        });
+    }
+    groups
+}
+
+/// 各组行模型句柄(`ModelRc<NavItem>` 可 Clone;具体写经 `as_any().downcast_ref::<
+/// VecModel<_>>()` —— Slint 1.19 的官方取回路子(model.rs:826 示例;实测
+/// `TryFrom<ModelRc> for Rc<VecModel>` **不存在**,SelfVersionFace 报的那条 E0277
+/// 就是它)。泵侧 nav 读写的唯一入口:模型换嵌套后,泵不再自存平铺账。
+fn nav_rows(win: &AppWindow) -> Vec<(UiNavGroup, ModelRc<UiNavItem>)> {
+    let groups = win.get_nav_groups();
+    (0..groups.row_count())
+        .filter_map(|i| groups.row_data(i))
+        .map(|g| {
+            let items = g.items.clone();
+            // **拿不到 VecModel 不许静默跳过**(档案 #18:静默 = 红点悄悄不再亮、
+            // 状态悄悄不再改):这里出声,调用侧的 skip 才不是哑巴。
+            if vec_model(&items).is_none() {
+                tracing::error!(key = %g.key, "nav 组行模型 downcast 失败 —— 不是 VecModel?");
+            }
+            (g, items)
+        })
+        .collect()
+}
+
+/// Slint 1.19 正规取回法:model.rs:826 示例的 `as_any().downcast_ref::<VecModel<_>>()`
+/// (实测 `TryFrom<ModelRc<T>> for Rc<VecModel<T>>` 不存在,E0277 已记档)。
+fn vec_model(rows: &ModelRc<UiNavItem>) -> Option<&VecModel<UiNavItem>> {
+    rows.as_any().downcast_ref::<VecModel<UiNavItem>>()
+}
+
+/// 导航行的状态/更新位**唯一写入体**(总览落地、实例轮询、雷达收口共用,
+/// 与旧 set_badge_status/set_update_flag 同一判据,只搬位不改义)。
+/// · 等值不写(5s 轮询等值 set_row_data = 白重绘,绘制侧闸同族);
+/// · 状态变导致档位移动才重排组内(`set_vec` 仅在实际换序时发);
+/// · has_update 只动词/点,不动位置(红点三态亮/灭/失败保持的账在泵,这里只落值)。
+pub fn nav_paint(win: &AppWindow, module: &str, status: Option<&str>, has_update: Option<bool>) {
+    for (_g, rows_rc) in nav_rows(win) {
+        let Some(rows) = vec_model(&rows_rc) else {
+            continue;
+        };
+        let Some(i) =
+            (0..rows.row_count()).find(|&i| rows.row_data(i).is_some_and(|it| it.id == module))
+        else {
+            continue; // 一个模块只属于一个组;没在这组就下一组
+        };
+        let Some(mut it) = rows.row_data(i) else {
+            return;
+        };
+        let mut touched = false;
+        if let Some(s) = status {
+            if it.status != s {
+                it.status = s.into();
+                touched = true;
+            }
+        }
+        if let Some(u) = has_update {
+            if it.has_update != u {
+                it.has_update = u;
+                touched = true;
+            }
+        }
+        if !touched {
+            return;
+        }
+        rows.set_row_data(i, it);
+        if status.is_some() {
+            let items: Vec<UiNavItem> = rows.iter().collect();
+            let mut sorted = items.clone();
+            nav_sort(&mut sorted);
+            let moved = items.iter().zip(sorted.iter()).any(|(a, b)| a.id != b.id);
+            if moved {
+                rows.set_vec(sorted);
+            }
+        }
+        // N4:「常用与最近」分区行与组内行**同一徽标账**(同一模块在两处显示同一状态;
+        // 分区不参与组内排序 —— MRU 序就是它的序)。只扫一遍,等值不写(同上红线)。
+        let recents = win.get_recent_items();
+        if let Some(rc) = vec_model(&recents) {
+            for i in 0..rc.row_count() {
+                let Some(mut r) = rc.row_data(i) else {
+                    continue;
+                };
+                if r.id != module {
+                    continue;
+                }
+                let mut rtouched = false;
+                if let Some(s) = status {
+                    if r.status != s {
+                        r.status = s.into();
+                        rtouched = true;
+                    }
+                }
+                if let Some(u) = has_update {
+                    if r.has_update != u {
+                        r.has_update = u;
+                        rtouched = true;
+                    }
+                }
+                if rtouched {
+                    rc.set_row_data(i, r);
+                }
+                break;
+            }
+        }
+        return;
+    }
+}
+
+/// 选中模块**所在组**的键(扫模型行,不查第二份目录账)。
+/// 泵 `open` 臂据此自动展开所在组:判据 = 且只是选中模块所在的那一组;
+/// 无选中(首页/设置页)时这一臂根本不被调用,任何组都不动。
+/// 展开同时落盘(visited 组留在记忆名单,与机主手折同一口径 —— 手折也落盘)。
+pub fn group_key_of_module(win: &AppWindow, module: &str) -> Option<String> {
+    nav_rows(win).into_iter().find_map(|(g, rows_rc)| {
+        vec_model(&rows_rc)
+            .filter(|rows| rows.iter().any(|it| it.id == module))
+            .map(|_| g.key.to_string())
+    })
+}
+
+/// N4「常用与最近」行模型:MRU 名单(ids,settings::recent_modules 的读侧唯一入口)
+/// → NavItem 列表。口径三条:
+/// · **顺序 = 名单顺序**(最近在前),不在名单的模块不出现;
+/// · 名单里的 id 不在目录(卸载模块/坏档残留)→ **直接丢弃**,不给空壳行
+///   (hanxi navGrouping.ts:76-98 同判据:MRU 只作视图,不作存在性证明);
+/// · 条数上限由 settings 侧 RECENT_MAX(≤6)保证,这里不再截第二刀(档案 #2)。
+pub fn recent_items(entries: &[&'static CatalogEntry], ids: &[String]) -> Vec<ui_lib::NavItem> {
+    ids.iter()
+        .filter_map(|id| entries.iter().find(|e| e.id == id.as_str()))
+        .map(|e| nav_item(e))
+        .collect()
+}
+
+/// 泵侧一行式重建:读 MRU 名单 + 目录 → 写 `recent_items` 模型。
+/// seed 与 open 臂(push_recent 之后)各调一次;名单是持久偏好,每次整体重建
+/// 比逐位增量便宜且没有中间态(≤6 行,set_recent_items 一次换整表)。
+pub fn paint_recents(
+    win: &AppWindow,
+    entries: &[&'static CatalogEntry],
+    state_root: &std::path::Path,
+) {
+    let ids = crate::settings::recent_modules(state_root);
+    win.set_recent_items(ModelRc::from(Rc::new(VecModel::from(recent_items(
+        entries, &ids,
+    )))));
+}
+
+/// 折叠回灌:组头开合位写回模型(toggle 臂 = settings 落盘 + 这一行,顺序不敏感)。
+/// 整组行模型是同一个 `Rc<VecModel>` 句柄,重建组行只重画表头,组内行不重建。
+pub fn nav_set_open(win: &AppWindow, key: &str, open: bool) {
+    let groups = win.get_nav_groups();
+    let Some(i) =
+        (0..groups.row_count()).find(|&i| groups.row_data(i).is_some_and(|g| g.key == key))
+    else {
+        return;
+    };
+    let Some(mut g) = groups.row_data(i) else {
+        return;
+    };
+    if g.open != open {
+        g.open = open;
+        groups.set_row_data(i, g);
+    }
+}
+
+/// 显示名单源(侧栏行 = 目录条目):`open` 臂与「不再问」名单都从这里取名。
+pub fn nav_name(win: &AppWindow, module: &str) -> Option<SharedString> {
+    nav_rows(win).into_iter().find_map(|(_g, rows_rc)| {
+        vec_model(&rows_rc).and_then(|rows| {
+            rows.iter()
+                .find(|it| it.id == module)
+                .map(|it| it.name.clone())
+        })
+    })
+}
+
+/// 侧栏全部行 id(雷达收口的扫描集:红点 亮/灭/失败保持 三态的账从这里数)。
+pub fn nav_ids(win: &AppWindow) -> Vec<String> {
+    nav_rows(win)
+        .into_iter()
+        // 闭包内 collect 成 owned Vec 再交出去(rows 是闭包局部,迭代器不许逃逸)
+        .flat_map(|(_g, rows_rc)| {
+            vec_model(&rows_rc)
+                .map(|rows| {
+                    rows.iter()
+                        .map(|it| it.id.to_string())
+                        .collect::<Vec<String>>()
+                })
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// 模块是否在栏上(设置页「关闭设置回哪页」的存在性判据:平铺下标没了,查 id)。
+pub fn nav_contains(win: &AppWindow, module: &str) -> bool {
+    nav_name(win, module).is_some()
+}
+
+/// 折叠记忆回归的纯函数替身:settings 读到的名单 → 组的开合序列
+/// (泵接线后此式必须与 build_nav_groups 的 open 位逐组相等;测试不必先建窗)。
+#[cfg(test)]
+pub fn nav_open_pattern(groups: &[UiNavGroup]) -> Vec<(&'static str, bool)> {
+    groups
+        .iter()
+        .map(|g| {
+            let k: &'static str = match g.key.as_str() {
+                "other" => navreg::GROUP_OTHER,
+                k => navreg::GROUP_META
+                    .iter()
+                    .find(|m| m.key == k)
+                    .map(|m| m.key)
+                    .unwrap_or(navreg::GROUP_OTHER),
+            };
+            (k, g.open)
+        })
+        .collect()
+}
+
+/// **C13 呈现层回归闸**(任务书验收 ①②④;③ 悬停文案在 ui_lib NavWords 侧,
+/// description 已按 D41' 裁决取消 —— 词表闸随 UI 侧)。
+#[cfg(test)]
+mod nav_presentation_tests {
+    use super::*;
+    use bg_modules::KindTag;
+
+    // 假目录(生产里是 const ENTRY;测试用 const 同型构造,零 IO)
+    const FRPC: CatalogEntry = CatalogEntry {
+        id: "frpc",
+        name_cn: "frp 联调",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        category: "network",
+        description: "管理 frp 内网穿透项目、多实例进程与本地版本",
+    };
+    const FLCLASH: CatalogEntry = CatalogEntry {
+        id: "flclash",
+        name_cn: "FlClash 代理",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        category: "network",
+        description: "收纳 Clash 系代理客户端 FlClash",
+    };
+    const AIRSNIP: CatalogEntry = CatalogEntry {
+        id: "airsnip",
+        name_cn: "AirSnip 截图",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        category: "desktop",
+        description: "托管 1 MB 原生截图标注工具 AirSnip",
+    };
+    const OPENIDEA: CatalogEntry = CatalogEntry {
+        id: "openidea",
+        name_cn: "OpenIDEA",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        category: "developer",
+        description: "收纳 OpenIDEA（Rust 内核、IntelliJ 风格 IDE）",
+    };
+    const NANAZIP: CatalogEntry = CatalogEntry {
+        id: "nanazip",
+        name_cn: "NanaZip 压缩",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        category: "system",
+        description: "安装、升级和卸载 NanaZip 官方 stable MSIX 完整版",
+    };
+    const HEUKMS: CatalogEntry = CatalogEntry {
+        id: "heukms",
+        name_cn: "HEU KMS",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: true,
+        category: "system",
+        description: "托管 HEU KMS 激活工具",
+    };
+    const TOYS: CatalogEntry = CatalogEntry {
+        id: "toymod",
+        name_cn: "未登记分类",
+        kind: KindTag::Native,
+        wave: 2,
+        aliases: &[],
+        hidden: false,
+        category: "toys",
+        description: "玩具",
+    };
+    fn full() -> Vec<&'static CatalogEntry> {
+        vec![
+            &FRPC, &FLCLASH, &AIRSNIP, &OPENIDEA, &NANAZIP, &HEUKMS, &TOYS,
+        ]
+    }
+    fn item(id: &str, status: &str) -> UiNavItem {
+        UiNavItem {
+            id: id.into(),
+            name: id.into(),
+            status: status.into(),
+            has_update: false,
+            icon: ICON_GENERIC.into(),
+            description: "".into(),
+        }
+    }
+
+    /// **闸①(N8 折叠记忆)**:无记忆名单 = 全折叠;写过后重启(再 load 名单回灌)
+    /// = 只有点名的组在场展开。钉住的失败模式:把「默认展开第一组」写进装配根
+    /// (机主要的是记住,不是猜)、名单键漂成下标(嵌套模型下必漂)、坏档清不掉。
+    #[test]
+    fn fold_memory_no_default_and_rehydrate() {
+        let g = build_nav_groups(&full(), &[]);
+        assert!(g.iter().all(|x| !x.open), "无记忆必须全折叠(D30)");
+
+        let g2 = build_nav_groups(&full(), &["network".to_string()]);
+        let pat = nav_open_pattern(&g2);
+        assert_eq!(pat.iter().filter(|(_, o)| *o).count(), 1);
+        assert_eq!(pat[0], ("network", true), "记住的是被点名的组,不是首个");
+
+        // 「其它」组同样在记忆名单里(键 = other;组 key 全程参与,零下标)
+        let g3 = build_nav_groups(&full(), &["other".to_string(), "media".to_string()]);
+        let pat = nav_open_pattern(&g3);
+        assert_eq!(
+            pat,
+            vec![
+                ("network", false),
+                ("system", false),
+                ("desktop", false),
+                ("efficiency", false),
+                ("media", true),
+                ("developer", false),
+                ("other", true),
+            ]
+        );
+    }
+
+    /// **闸②(N8 组内排序)**:已装/在跑置顶、未装沉底,用假状态表钉死。
+    /// 钉住的失败模式:排序输入被挪回 UI 侧另算(§8.6 判据单源)、unknown 抢占
+    /// 置顶(拿不准的东西占第一眼位置)、同档乱序(每轮重排会抖)。
+    #[test]
+    fn group_sort_running_first_absent_last() {
+        let mut items = vec![
+            item("z-absent", "absent"),
+            item("a-run", "running"),
+            item("m-stop", "stopped"),
+            item("b-ext", "external"),
+            item("u-unk", "unknown"),
+            item("n-unm", "unmanaged"),
+        ];
+        nav_sort(&mut items);
+        let order: Vec<String> = items.iter().map(|i| i.id.to_string()).collect();
+        assert_eq!(
+            order,
+            ["a-run", "b-ext", "m-stop", "n-unm", "z-absent", "u-unk"]
+        );
+        // 同档按 id 定序(稳定 = 断言钉得住,泵每拍重排也不抖)
+        let mut tie = vec![item("bbb", "absent"), item("aaa", "absent")];
+        nav_sort(&mut tie);
+        assert_eq!(
+            (tie[0].id.to_string(), tie[1].id.to_string()),
+            ("aaa".into(), "bbb".into())
+        );
+        // 建组即有序:目录 id 序经排序后仍是档位 → id 的字典序账
+        let g = build_nav_groups(&full(), &[]);
+        let net = g.iter().find(|x| x.key == "network").unwrap();
+        assert_eq!(net.items.row_count(), 2);
+    }
+
+    /// **N8 分组与「其它」段**:六组固定在场(空组计数 0 也显 —— 藏空组 = 栏位数
+    /// 撒谎);组中文题来自 registry 单源(UI 不硬编);hidden 归「其它」置尾,
+    /// 未知 category 同兜;无 hidden/未知项时「其它」整段缺席(不留空壳组)。
+    #[test]
+    fn six_fixed_groups_other_last_membership() {
+        let g = build_nav_groups(&full(), &[]);
+        let keys: Vec<String> = g.iter().map(|x| x.key.to_string()).collect();
+        assert_eq!(
+            keys,
+            [
+                "network",
+                "system",
+                "desktop",
+                "efficiency",
+                "media",
+                "developer",
+                "other"
+            ]
+        );
+        assert_eq!(
+            g[0].title, "网络与传输",
+            "组题单源 = registry::GROUP_META(hanxi 逐字)"
+        );
+        let by = |k: &str| -> Vec<String> {
+            g.iter()
+                .find(|x| x.key == k)
+                .map(|x| x.items.iter().map(|i| i.id.to_string()).collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(by("network"), ["flclash", "frpc"]);
+        assert_eq!(by("system"), ["nanazip"], "hidden 不进六组");
+        assert_eq!(by("desktop"), ["airsnip"]);
+        assert_eq!(by("developer"), ["openidea"]);
+        assert_eq!(by("efficiency"), Vec::<String>::new(), "空组在场且计数 0");
+        let mut other = by("other");
+        other.sort();
+        assert_eq!(other, ["heukms", "toymod"], "其它 = hidden + 未知 category");
+        // 六组计数之和 + 其它 = 目录数(一条都不丢、一条都不双计)
+        let counted: usize = g.iter().map(|x| x.items.row_count()).sum();
+        assert_eq!(counted, full().len());
+
+        let plain = build_nav_groups(&[&FRPC, &AIRSNIP], &[]);
+        assert_eq!(plain.len(), 6, "无 hidden/未知分类 → 不给空的「其它」壳");
+    }
+
+    /// **闸④(N9 图标三轨口径 + 真图标在场)**(D31 原文):
+    /// ① 在册且非红线的四个模块必须命中**真图标**(`app:<id>`,NavPhotos 有像素)——
+    ///    拿空轨/generic 冒充在册就是这条要红的;
+    /// ② 红线名单(openidea/rammap/recordly/heukms)解析值**永不是 app: 轨**,
+    ///    openidea 走 rt: 声明回落 → 未在册矢量 → generic;
+    /// ③ 任何 id 解析非空(「缺图就空白」静默不存在),组头同样收口 generic。
+    #[test]
+    fn icon_tracks_resolve_and_never_blank() {
+        // ① 入库轨四张:值面必须就是 app:<id>(UI 的 NavPhotos 命中同一串)
+        for id in ["frpc", "airsnip", "flclash", "nanazip"] {
+            assert_eq!(
+                nav_icon(id),
+                format!("app:{id}"),
+                "在册非红线模块必须出真图标"
+            );
+        }
+        // ② 红线族:永不 app: 轨;openidea = rt: 声明回落(i:code 未收编 → generic)
+        assert_eq!(nav_icon("openidea"), ICON_GENERIC);
+        for redline in ["rammap", "recordly", "heukms"] {
+            assert!(!nav_icon(redline).starts_with("app:"), "{redline} 不许入库");
+            assert_eq!(nav_icon(redline), ICON_GENERIC);
+        }
+        // ③ 未登记 id 也在轨上,一律 generic 非空
+        assert_eq!(nav_icon("whoever"), ICON_GENERIC);
+        // 在册名直放(固定件五枚 + 既有档)
+        for n in ["workbench", "settings", "logs", "about", "toolbox"] {
+            assert_eq!(resolve_icon_track(&format!("i:{n}")), n);
+        }
+        // 组头:hanxi 六枚矢量名都未收编百工图柄池 → generic(不空白、不伪造)
+        for meta in navreg::GROUP_META {
+            assert_eq!(
+                group_icon(meta.icon),
+                ICON_GENERIC,
+                "组 {} 的图标口径",
+                meta.key
+            );
+        }
+        assert_eq!(group_icon(navreg::GROUP_OTHER), ICON_GENERIC);
+        // 形状留位:三轨口径下任何轨值解析出的 icon 永不为空串
+        let tracks = ["app:nope", "rt:x|i:nope", "rt:noPipe", "i:", "", "box"];
+        for t in tracks {
+            assert!(!resolve_icon_track(t).is_empty(), "轨值 {t:?} 解析成了空白");
+        }
+        // 入库清单与红线名单互斥(哪天有人往 ICON_STORED 塞红线家,这条直接红)
+        assert_eq!(
+            ICON_STORED,
+            ["frpc", "airsnip", "flclash", "nanazip"].as_slice()
+        );
+        for redline in ["openidea", "rammap", "recordly", "heukms"] {
+            assert!(!ICON_STORED.contains(&redline), "{redline} 按 D31 永不入库");
+        }
+        // 三处清单对账:ICON_STORED ⊂ NavPhotos.has() 臂(app-icons.slint,集成闸在 ui_lib
+        // c13_nav_presentation_gates 逐名验 photo 尺寸>0);这里钉 registry 轨值一侧
+        for id in ICON_STORED {
+            assert_eq!(
+                navreg::icon_track(id),
+                format!("app:{id}"),
+                "registry 轨值与入库表漂了"
+            );
+        }
+        // 已注册的全部 id:解析值非空(注册表一侧的「不空白」总账)
+        let ids = navreg_registry_ids();
+        assert!(ids.iter().all(|id| !nav_icon(id).is_empty()));
+    }
+
+    /// 假目录 + 真注册表混合的 id 集(断言「注册表里每个 id 都有轨值且非空」)。
+    fn navreg_registry_ids() -> Vec<String> {
+        bg_modules::Registry::from_inventory()
+            .catalog()
+            .into_iter()
+            .map(|e| e.id.to_string())
+            .collect()
+    }
+
+    /// **N8 自动展开判据闸**(机主 2026-12-05 经主会话点名要钉的不变量):
+    /// 选中模块所在组 = 且仅是 `module_group_key` 的那一个 —— 泵 `open` 臂
+    /// 只准展开它;首页/设置页(无选中)不调这条定位器,任何组都不动。
+    /// 钉住的失败模式:自动展开取错组(取了首组/取了别的组)、一个模块出现在
+    /// 两个组里(双计)、hidden 模块的所在组与装桶判据漂成两份(档案 #2)。
+    #[test]
+    fn selected_module_group_is_unique_and_matches_membership() {
+        let g = build_nav_groups(&full(), &[]);
+        for e in full() {
+            let key = module_group_key(e.category, e.hidden);
+            let hits: Vec<String> = g
+                .iter()
+                .filter(|x| x.items.iter().any(|i| i.id == e.id))
+                .map(|x| x.key.to_string())
+                .collect();
+            assert_eq!(
+                hits,
+                vec![key.to_string()],
+                "{} 的所在组必须唯一且等于成员判据",
+                e.id
+            );
+        }
+        // hidden 的所在组 = other,绝不落进六组(装桶与定位器同一口径)
+        assert_eq!(module_group_key("system", true), navreg::GROUP_OTHER);
+        assert_eq!(module_group_key("developer", false), "developer");
+        assert_eq!(module_group_key("toys", false), navreg::GROUP_OTHER);
+    }
+
+    /// **N4 闸:「常用与最近」名单 → 行模型**。钉住的失败模式:
+    /// MRU 顺序被目录序顶掉(分区就该念"最近")、名单里的陌生 id 渲成空壳行
+    /// (拿视图当存在性证明)、分区行图标/说明与组内行不同源(两处徽标漂移)。
+    #[test]
+    fn recent_items_follow_mru_and_drop_unknown() {
+        let ids = || vec!["frpc".to_string(), "airsnip".to_string()];
+        let r = recent_items(&full(), &ids());
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].id, "frpc", "顺序 = MRU 序(最近在前)");
+        assert_eq!(r[1].id, "airsnip");
+        // 与组内行同源:图标/说明 = 同一解析函数产物
+        assert_eq!(r[0].icon, nav_icon("frpc"));
+        assert!(!r[0].description.is_empty());
+        // 陌生 id(卸载残留/坏档)整行丢弃,不给空壳
+        let mut dirty = ids();
+        dirty.push("ghost".to_string());
+        let r2 = recent_items(&full(), &dirty);
+        assert_eq!(r2.len(), 2);
+        assert!(r2.iter().all(|x| x.id != "ghost"));
+        // 空名单 = 空表(UI 侧整段不实例化)
+        assert_eq!(recent_items(&full(), &[]).len(), 0);
+    }
+
+    /// N9 建组时 icon 字段的值面:逐行下发解析值(不是轨值,也不是空)。
+    #[test]
+    fn built_items_carry_resolved_icons() {
+        let g = build_nav_groups(&full(), &[]);
+        for x in &g {
+            assert_eq!(x.icon, ICON_GENERIC, "组 {} 表头图标", x.key);
+            for it in x.items.iter() {
+                assert!(!it.icon.is_empty(), "{} 行图标空白", it.id);
+                assert!(!it.description.is_empty(), "{} 悬停说明空壳", it.id);
+                let want = nav_icon(&it.id);
+                assert_eq!(it.icon, want.as_str(), "行图标必须 = nav_icon 解析值");
+                assert_eq!(it.status, "absent", "seed 初值与旧 seed_catalog 同档");
+            }
+        }
+        // 真图标在场(不许整轨 generic 冒充「做过 N9」):app: 前缀的行 = 有像素的入库档
+        let stored = g
+            .iter()
+            .flat_map(|x| x.items.iter())
+            .filter(|it| it.icon.starts_with("app:"))
+            .count();
+        assert_eq!(stored, ICON_STORED.len(), "入库轨命中数必须等于入库清长度");
+    }
+}

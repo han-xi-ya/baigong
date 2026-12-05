@@ -19,6 +19,15 @@ pub enum Command {
     Quit { force: bool },
     /// 打开数据目录(坑#0:迁移失败面板的一键出口)
     OpenDataDir,
+    /// 取消在跑的下载/安装(D33)。**只翻取消位**,停手由引擎在下一个检查点自己做;
+    /// 该模块没有在跑的单时如实回执失败,不代答成功。
+    CancelInstall { module: String },
+    /// 检查百工自身有没有新版(C14;设置页「关于与更新」那一组)。
+    CheckSelfUpdate,
+    /// 开/关「长任务完成时发系统通知」(B12;落 `state/app.json`)。
+    SetNotifyTerminal { on: bool },
+    /// 开/关开机自启(A7;HKCU `...\Run` 只写自己那一个值名,不碰 HKLM)。
+    SetAutostart { on: bool },
 
     // ── 托管三件套:35 模块共用(module 为路由键) ──
     Hosted {

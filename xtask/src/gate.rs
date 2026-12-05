@@ -152,24 +152,106 @@ pub fn dialect() -> i32 {
     verdict("dialect", over, &format!("≤{DIALECT_CAP} 行"))
 }
 
+/// 数字单源对照表:`docs/FACTS.md` 的 key ↔ 代码里的常量/条目数。
+///
+/// 为什么值得把这些数纳进闸门:它们全是**屏上会说话**的数(日志保留几档、最近使用几条、
+/// 侧栏几个组、入库几张图标)。文档与代码漂一个,机主按文档排期就排错 —— 与档案 #25
+/// ("把工具的显示文本当系统事实")同族,只是方向反过来:这次是代码漂了没人响。
+enum Src {
+    /// `const NAME: _ = <表达式>;` 取 RHS 求值(支持十进制字面量与 `*`)
+    Const(&'static str),
+    /// 在 `NAME = …;` 这个声明块内数 `marker` 出现的次数(数组条目/结构体条目)。
+    /// 必须限定在块内:整文件数 `GroupMeta {` 会把结构体定义本身也算进去(6 组 → 7)。
+    Count(&'static str, &'static str),
+    /// 声明块内 `"…"` 字符串常量的个数(数引号除以 2,比挑一个分隔符稳)。
+    QuotedItems(&'static str),
+}
+
+const FACT_TABLE: &[(&str, &str, Src)] = &[
+    (
+        "registry-planned",
+        "crates/bg-modules/src/registry.rs",
+        Src::Const("REGISTRY_PLANNED"),
+    ),
+    (
+        "log-keep-files",
+        "crates/bg-kernel/src/logging.rs",
+        Src::Const("KEEP_FILES"),
+    ),
+    (
+        "log-max-file-bytes",
+        "crates/bg-kernel/src/logging.rs",
+        Src::Const("MAX_FILE_BYTES"),
+    ),
+    (
+        "log-max-parts",
+        "crates/bg-kernel/src/logging.rs",
+        Src::Const("MAX_PARTS"),
+    ),
+    (
+        "log-max-line-bytes",
+        "crates/bg-kernel/src/logging.rs",
+        Src::Const("MAX_LINE_BYTES"),
+    ),
+    (
+        "recent-max",
+        "crates/bg-app/src/settings.rs",
+        Src::Const("RECENT_MAX"),
+    ),
+    (
+        "nav-groups",
+        "crates/bg-modules/src/registry.rs",
+        Src::Count("GROUP_META", "key: \""),
+    ),
+    (
+        "icon-stored",
+        "crates/bg-app/src/host_view.rs",
+        Src::QuotedItems("ICON_STORED"),
+    ),
+];
+
 pub fn facts() -> i32 {
     let root = workspace_root();
     let facts = match fs::read_to_string(root.join("docs/FACTS.md")) {
         Ok(t) => t,
         Err(_) => return report("facts", "docs/FACTS.md 缺失"),
     };
-    let lib = match fs::read_to_string(root.join("crates/bg-modules/src/registry.rs")) {
-        Ok(t) => t,
-        Err(_) => return report("facts", "crates/bg-modules/src/registry.rs 缺失"),
-    };
-    let code = extract_const(&lib, "REGISTRY_PLANNED");
-    let doc = extract_fact(&facts, "registry-planned");
-    match (code, doc) {
-        (Some(c), Some(d)) if c == d => {
-            println!("gate(facts): OK (registry-planned = {c})");
-            0
+    let mut bad = 0usize;
+    let mut cache: Vec<(String, String)> = Vec::new();
+    for (key, rel, kind) in FACT_TABLE {
+        let src = match cache.iter().find(|(p, _)| p == rel) {
+            Some((_, t)) => t.clone(),
+            None => match fs::read_to_string(root.join(rel)) {
+                Ok(t) => {
+                    cache.push((rel.to_string(), t.clone()));
+                    t
+                }
+                Err(_) => {
+                    bad += 1;
+                    eprintln!("gate(facts): {rel} 缺失(key = {key})");
+                    continue;
+                }
+            },
+        };
+        let code = match kind {
+            Src::Const(name) => extract_expr(&src, name),
+            Src::Count(decl, marker) => count_in_block(&src, decl, marker),
+            Src::QuotedItems(decl) => count_in_block(&src, decl, "\"").map(|n| n / 2),
+        };
+        let doc = extract_fact(&facts, key);
+        match (code, doc) {
+            (Some(c), Some(d)) if c == d => println!("gate(facts): {key} = {c} OK"),
+            (c, d) => {
+                bad += 1;
+                eprintln!("gate(facts): {key} 不一致: 代码 {c:?} vs 文档 {d:?}({rel})");
+            }
         }
-        (c, d) => report("facts", &format!("不一致: 代码 {c:?} vs 文档 {d:?}")),
+    }
+    if bad == 0 {
+        println!("gate(facts): OK ({} 个数字单源全对)", FACT_TABLE.len());
+        0
+    } else {
+        report("facts", &format!("{bad} 个数字与文档不一致"))
     }
 }
 
@@ -186,17 +268,6 @@ fn verdict(gate: &str, violations: usize, ok_msg: &str) -> i32 {
 fn report(gate: &str, msg: &str) -> i32 {
     eprintln!("gate({gate}): {msg}");
     1
-}
-
-fn extract_const(src: &str, name: &str) -> Option<u64> {
-    src.lines()
-        .find(|l| l.contains("const") && l.contains(name))
-        .and_then(|l| {
-            l.split('=')
-                .nth(1)
-                .map(|r| r.chars().filter(|c| c.is_ascii_digit()).collect::<String>())
-        })
-        .and_then(|n| n.parse().ok())
 }
 
 fn extract_fact(src: &str, key: &str) -> Option<u64> {
@@ -227,4 +298,54 @@ fn member_manifest(root: &Path, crate_name: &str) -> Option<PathBuf> {
     ]
     .into_iter()
     .find(|p| p.exists())
+}
+
+/// 取 `const NAME … = RHS;` 的 RHS 并求值。支持十进制字面量(含 `_` 分隔)与 `*`。
+/// 旧实现是"把行里所有数字字符连起来",遇到 `32 * 1024 * 1024` 会得出 3210241024 ——
+/// 那正是本闸门要防的漂移的反面:闸门自己算错。
+fn extract_expr(src: &str, name: &str) -> Option<u64> {
+    let line = src
+        .lines()
+        .find(|l| l.contains("const") && l.contains(name) && l.contains('='))?;
+    let rhs = line.split('=').skip(1).collect::<Vec<_>>().join("=");
+    let rhs = rhs.split(';').next().unwrap_or("").trim();
+    let mut acc: u64 = 1;
+    let mut cur = String::new();
+    let mut expect_factor = true;
+    for tok in rhs.split_whitespace() {
+        if tok == "*" {
+            expect_factor = true;
+            continue;
+        }
+        if !expect_factor {
+            return None; // 两个数连着写:表达式不认识,宁可报不一致
+        }
+        cur.clear();
+        for c in tok.chars() {
+            if c.is_ascii_digit() {
+                cur.push(c);
+            } else if c != '_' {
+                return None; // 不是纯数字(引用了别的常量/函数),不猜
+            }
+        }
+        let n: u64 = cur.parse().ok()?;
+        acc *= n;
+        expect_factor = false;
+    }
+    if expect_factor {
+        None // 末尾挂了个 `*`
+    } else {
+        Some(acc)
+    }
+}
+
+/// 在 `NAME` 的声明(到第一个 `];` 或行尾 `;`)范围内数 `marker`。
+/// 找不到声明就返回 None → 闸门报"不一致",而不是悄悄数 0 蒙过去。
+fn count_in_block(src: &str, decl: &str, marker: &str) -> Option<u64> {
+    let at = src.find(decl)?;
+    let tail = &src[at..];
+    let end = tail
+        .find("];")
+        .unwrap_or_else(|| tail.find(';').unwrap_or(tail.len().min(4000)));
+    Some(tail[..end].matches(marker).count() as u64)
 }

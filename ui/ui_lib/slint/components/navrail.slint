@@ -1,4 +1,4 @@
-// NavRail:模块中心列表(宫格改列表 + 折叠,波 1 裁决)+ 底部设置入口。
+// NavRail:两层折叠导航(C13/D30' 方案 A)+ 底部固定区(设置入口)。
 //
 // 本轮补的三件事(机主 2026-12-04「友好、精致、人性化」):
 //   1. 键盘可达 —— 上一版每一行只有一个 TouchArea,鼠标点得动、Tab 永远走不到,
@@ -11,16 +11,51 @@
 //   3. 底部写清捷径(Ctrl+K 搜索 / Esc 回工作台),这两个键 main.slint 真接了,
 //      不是装饰话术。
 //
+// C13(N8+N9+N10,D30'/D40'/D41')在此契约上一次性落了四件事:
+//   · 两层:单栏 rail_w=200px 不动,条目按 GROUP_META 六组分组建头,组头可折叠;
+//     折叠态是**后端下发的事实**(open 位 = settings 的 nav_open_groups 回灌,
+//     泵经 host_view::build_nav_groups 装配),UI 不自存状态、不硬编组题(§1 纪律)。
+//     hidden 模块归「其它」尾组(D30 更正:不再只靠搜索穿透)。
+//   · 选中态从平铺下标改成 module id(selected-module):下标在嵌套模型下必漂
+//     (档案 #2),id 与 command("open", id) 三入口同路,一个事实一个形状。
+//   · 图标:NavItem/ModuleCard 各加 icon 字段(两契约此前均无,UI-NAV §9.3 实测)。
+//     值是**已解析的可渲染图柄名**(host_view::nav_icon 按三轨口径解析:入库轨未
+//     到货一律回 generic「box」),UI 只按名查 path 表,不出现 id→图 的名单。
+//   · 悬停文字:每行把 hover(on, 文案, x, y) 送出去,延时点亮由泵的单次定时器
+//     管(slint::Timer::singleshot,drop 即停);文案 = NavWords.hover_text 对
+//     已下发字段的纯函数(D41':不新增 description 字段,不引入 hanxi 长文案)。
+//
 // 状态词表与 components/hosted-console.slint 的 status_text 必须同词(同一动作全站同名);
 // 那张表在 ReleaseTableView 的文件里,这里只能镜像一份并标注 —— 已上报主会话:
 // 建议把「status → 人话 + 色档」提到共享 global,两边各一份迟早会漂。
 import { Theme } from "../theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Glyphs } from "button.slint";
+import { NavPhotos } from "app-icons.slint";
 
 export struct NavItem {
     id: string,
     name: string,
-    status: string,      // absent|stopped|running|external|unknown
+    status: string,      // absent|stopped|running|external|unmanaged|unknown
     has_update: bool,
+    // N9:可渲染图柄名(button.slint BtnGlyph 的字符串面;空/未知名由
+    // Glyphs.by_name 回 box —— 「缺图就空白」是 D31 红线,这里永不空白)。
+    // 入库轨命中值 `app:<id>` 走 NavPhotos.photo 像素档(编译期内嵌,见 app-icons.slint)。
+    icon: string,
+    // N10/D32 原文:一句话功能说明,单源 = bg_modules::CatalogEntry.description
+    // (裁剪口径成文在 registry,UI 只直显不再截;空 = 走合成兜底句,见 hover_text)。
+    description: string,
+}
+
+// N8 组头(D30' 四段中的「分组」段):键/中文题/图柄/开合/组内行,全部后端下发。
+// 排序、组序、开合判据都不在 UI(host_view::build_nav_groups 装配,判据单源
+// registry::GROUP_META 对齐 hanxi navigation.ts:16-21)。
+export struct NavGroup {
+    key: string,         // network|system|desktop|efficiency|media|developer|other
+    title: string,       // 组中文题(后端下发,UI 不硬编 —— §1 纪律)
+    icon: string,        // 图柄名(同 NavItem.icon 口径)
+    open: bool,          // 折叠记忆的回灌档(settings.nav_open_groups → 泵写模型)
+    items: [NavItem],
 }
 
 // 焦点环配色:与按钮同一档(hanxi tokens.css:121/286 --focus-ring 浅 α.8 / 深 α.65)
@@ -28,7 +63,10 @@ global RailFocus {
     out property <color> ring: Theme.teal.with-alpha(Theme.is-dark ? 0.65 : 0.8);
 }
 
-global NavWords {
+// 词表单源:屏读句(tip)/行尾短词(badge)/悬停句(hover_text)/组头句(group_tip)。
+// export 理由:C13 回归闸要从 Rust 侧直接调纯函数(ui_lib::NavWords);
+// 产品路径上 main.slint 折叠命令时也会读它 —— 词表只许这一份(档案 #2)。
+export global NavWords {
     // 行尾短词:只在「有事」时出现,未装 / 已停不打字(满屏状态字等于没有状态字)
     public pure function badge(it: NavItem) -> string {
         if (it.has_update) { return "有更新"; }
@@ -53,9 +91,48 @@ global NavWords {
         if (it.status == "absent") { return it.name + " 还没安装,打开后可以装。"; }
         return it.name + " 状态未知,打开页面再取一次。";
     }
+    // 悬停视觉档的状态半句(D41' 口径:名字 + 组中文 + 状态)。
+    // 与上面 tip() 的屏读句互不覆盖:tip 说「为什么是这颗点」,这里只报身份三件套。
+    // 状态词逐档点名(含 unmanaged —— 落空就是对新形态说谎,同徽标纪律):
+    public pure function state_word(status: string) -> string {
+        if (status == "running") { return "运行中"; }
+        if (status == "external") { return "外部运行中"; }
+        if (status == "stopped") { return "已装未运行"; }
+        if (status == "unmanaged") { return "系统包 · 不托管进程"; }
+        if (status == "absent") { return "未安装"; }
+        return "状态未知";
+    }
+    // 悬停浮层文案(D32 原文口径,两级):
+    //   主文案 = **name · description**(hanxi AppSidebar.vue:309 `${s.title} · ${s.desc}`
+    //     同形制)—— description 是单源下发的一句话,说的是「这个模块干什么」;
+    //   兜底 = name · 组中文 · 状态 —— 只给没有 description 的行(未注册模块、占位行)。
+    // 机主要的是「知道它干嘛」:状态句答不了这个问题,所以说明在场时**顶掉**状态档;
+    // 屏读句(tip)不受影响,两套各说各的(互不覆盖,D32 §10.4)。
+    public pure function hover_text(it: NavItem, group: string) -> string {
+        if (it.description != "") {
+            return it.name + " · " + it.description;
+        }
+        return it.name + " · " + group + " · "
+            + (it.has_update ? "有更新可装" : NavWords.state_word(it.status));
+    }
+    // 组头悬停档:「网络与传输 · 2 个模块」(hanxi AppNavRail.vue:158 的 title 同语义,
+    // 数值由模型现场派生,不是第二份账)
+    public pure function group_tip(title: string, count: int) -> string {
+        return title + " · " + count + " 个模块";
+    }
 }
 
-// 一行 = 可聚焦的导航项(工作台 / 模块 / 设置共用)
+// 组头折叠箭头(16 网格,与 Glyphs 同描边风格;展开=向下,折叠=向右)。
+// 这不是「后端事实」,是 expander 位的纯呈现函数,所以允许住在 UI(§1 纪律划的是
+// 数据面,装饰性几何不在此列 —— 同 button.slint 的 path 表)。
+global RailChevron {
+    public pure function path(open: bool) -> string {
+        if (open) { return "M4.5 6.25 8 9.75 11.5 6.25"; }
+        return "M6.25 4.5 9.75 8 6.25 11.5";
+    }
+}
+
+// 一行 = 可聚焦的导航项(工作台 / 组头 / 模块 / 设置共用)
 component RailRow inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
@@ -64,7 +141,19 @@ component RailRow inherits Rectangle {
     in property <color> dot-color: Theme.ok;
     in property <string> badge: "";
     in property <string> tip: "";
+    // N9 图柄名(空 = box 回落;来源口径见 NavItem.icon)
+    in property <string> icon: "";
+    in property <length> indent: 0px;        // 组内行右移一档(层级感,不是新度量)
+    // 组头档:折叠箭头 + 计数(计数 = items.length,模型派生,非第二份账)
+    in property <bool> expander: false;
+    in property <bool> expanded: false;
+    in property <int> count: -1;
+    // N10 悬停文案(hover_text/group_tip 的产物;空 = 该行不申报悬停)
+    in property <string> hover-text: "";
     callback picked();
+    // on=false 必须发得出:悬停即收是红线(定时器不随离开停 = 常驻空转,
+    // hanxi「切后台绝不空转」的同一判据,D32 §10.4-3)
+    callback hover(on: bool, text: string, x: length, y: length);
 
     height: Theme.row_h;
     min-width: 0px;
@@ -97,6 +186,9 @@ component RailRow inherits Rectangle {
         ta := TouchArea {
             clicked => {
                 fs.focus();
+                // 点击当帧收悬停:泵侧定时器由 main.slint 的 off 臂同步撤销,
+                // 否则「点完才亮」的迟到浮层会把已切走的页盖一层旧话(D32 红线 3)。
+                root.hover(false, "", 0px, 0px);
                 root.picked();
             }
         }
@@ -104,19 +196,45 @@ component RailRow inherits Rectangle {
             x: 0; y: 0;
             width: parent.width;
             height: parent.height;
-            padding-left: Theme.gap_sm;
+            padding-left: Theme.gap_sm + root.indent;
             padding-right: Theme.gap_sm;
             spacing: Theme.gap_sm;
-            dotcell := Rectangle {
-                width: Theme.gap_sm + Theme.gap_xs;   // 12px 点槽,与模块行对齐
+            iconcell := Rectangle {
+                width: Theme.btn_icon_size;   // 16px 图柄槽(N9 前这格是 12px 纯点槽)
                 horizontal-stretch: 0;
+                // 入库轨像素档(N9):photo 命中 `app:<id>` → 位图;空像不占位。
+                // 像素编译期内嵌(app-icons.slint),这里只做名 → 已嵌资源的选取。
+                appicon := Image {
+                    x: 0; y: (parent.height - Theme.btn_icon_size) / 2;
+                    width: Theme.btn_icon_size;
+                    height: Theme.btn_icon_size;
+                    source: NavPhotos.photo(root.icon);
+                    visible: NavPhotos.has(root.icon);
+                }
+                iconpath := Path {
+                    visible: !NavPhotos.has(root.icon);   // 未命中入库轨 → 矢量图柄(名表见 Glyphs)
+                    x: 0; y: (parent.height - Theme.btn_icon_size) / 2;
+                    width: Theme.btn_icon_size;
+                    height: Theme.btn_icon_size;
+                    viewbox-x: 0; viewbox-y: 0;
+                    viewbox-width: 16; viewbox-height: 16;
+                    commands: Glyphs.commands(Glyphs.by_name(root.icon));
+                    stroke: root.active ? Theme.teal
+                        : root.muted ? Theme.text_3 : Theme.text_2;
+                    stroke-width: Theme.btn_icon_stroke;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
                 dot := Rectangle {
                     visible: root.show-dot;
                     background: root.dot-color;
-                    width: Theme.gap_sm;
-                    height: Theme.gap_sm;
+                    width: Theme.gap-sm;
+                    height: Theme.gap-sm;
                     border-radius: Theme.gap-sm / 2;
-                    y: (parent.height - self.height) / 2;
+                    // 状态点改挂图柄右下角(徽标位):红点三态(亮/灭/失败保持)的
+                    // 判据与配色一个都没动,只是不再独占整槽(N9 落点)。
+                    x: parent.width - self.width + Theme.gap-xs / 2;
+                    y: (parent.height - self.height) / 2 + self.height / 2;
                 }
             }
             nametxt := Text {
@@ -130,12 +248,37 @@ component RailRow inherits Rectangle {
                 overflow: elide;
             }
             Rectangle { horizontal-stretch: 1; }
+            // 组头计数:数字是 items.length 的现场派生,0 也要显 —— 「空组」本身
+            // 是可见事实(六个栏位固定,D30' 草图 ①),不许藏。
+            if root.count >= 0: counttxt := Text {
+                text: root.count;
+                color: Theme.text_3;
+                font-size: Theme.font_xs;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+            }
             if root.badge != "": badgetxt := Text {
                 text: root.badge;
                 color: root.badge == "有更新" ? Theme.warn : Theme.text_3;
                 font-size: Theme.font_xs;
                 vertical-alignment: center;
                 horizontal-stretch: 0;
+            }
+            if root.expander: chevcell := Rectangle {
+                width: Theme.btn_icon_size;
+                horizontal-stretch: 0;
+                chevpath := Path {
+                    x: 0; y: (parent.height - Theme.btn_icon_size) / 2;
+                    width: Theme.btn_icon_size;
+                    height: Theme.btn_icon_size;
+                    viewbox-x: 0; viewbox-y: 0;
+                    viewbox-width: 16; viewbox-height: 16;
+                    commands: RailChevron.path(root.expanded);
+                    stroke: Theme.text_3;
+                    stroke-width: Theme.btn_icon_stroke;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
             }
         }
     }
@@ -152,16 +295,53 @@ component RailRow inherits Rectangle {
             return EventResult.reject;
         }
     }
+    // N10 悬停沿:Slint 1.19 的 TouchArea **没有** entered/exited 回调
+    // (i-slint-compiler-1.19.1/builtin_elements.rs 实测无此二名),且 `changed`
+    // 只准挂本元素自有的 property(跨元素 changed 直接语法错,已实测)——
+    // 用局部镜像位承接,沿变当帧读 absolute-position(含 ScrollView 滚动偏移,
+    // 浮层才不跟丢行)。
+    property <bool> hover-edge: ta.has-hover;
+    changed hover-edge => {
+        if (root.hover-text != "") {
+            root.hover(hover-edge, root.hover-text,
+                       root.absolute-position.x + root.width,
+                       root.absolute-position.y);
+        }
+    }
 }
 
 export component NavRail inherits Rectangle {
-    in property <[NavItem]> items;
+    in property <[NavGroup]> groups;
+    // N4「常用与最近」分区(hanxi AppSidebar.vue:203-206 同位):MRU 前 N 条,
+    // 名单与条数上限(≤6)全在装配根(settings::recent_modules → host_view::recent_items),
+    // UI 只渲染下发值;空名单 = 整段不实例化(不留空壳,档案 #25)。
+    in property <[NavItem]> recents;
     // N1(UI-NAV P1):首页必须从任何页面可达 —— 固定「工作台」项(品牌字已删,不再兼作手柄)
     in property <bool> home_selected: false;
-    in-out property <int> selected: -1;
+    // N8:选中态改 module id(平铺下标与嵌套模型并存必漂,档案 #2;
+    // 空串 = 无模块选中,即工作台/设置档)
+    in property <string> selected-module: "";
+    // D40':固定件的图柄名也由装配根下发(工作台/设置两行不再 UI 自造);
+    // 未下发 = 空串 → Glyphs.by_name 回 box,不空白。
+    in property <string> home-icon: "";
+    in property <string> settings-icon: "";
     callback home-picked();
-    callback picked(index: int);
+    // 语义改 id:三入口(首页卡片 / 搜索面板 / 侧栏行)折出的 command("open", id) 同路
+    callback picked(id: string);
+    callback group-toggled(key: string);
+    // 分组区视口高度(可测位):回归闸 `nav_c13::group_viewport_fills_to_bottom` 用它
+    // 钉「视口铺到底栏」—— 视口本身不许缩水,内容超过视口才允许出滚动条。
+    out property <length> viewport-height: sv.height;
+    // 调试/闸用:视口下沿与底栏上沿(同一坐标空间 = railvl 子项 y)。
+    // 闸 `group_viewport_fills_to_bottom` 断言 `bottom-block-y >= viewport-bottom`
+    // —— 分组内容「穿到底栏文字后面」(A-NIGHT/10 复核缺陷)当场红。
+    out property <length> viewport-y: sv.y;
+    out property <length> viewport-bottom: sv.y + sv.height;
+    // 底栏块 = 收口条 + 捷径 + 设置:两条边都透传,闸用「贴住块首、不越文字」夹逼。
+    out property <length> bottom-block-y: bottomgap.y;
+    out property <length> bottom-text-y: shortcuts.y;
     callback open-settings();
+    callback hover(on: bool, text: string, x: length, y: length);
 
     width: Theme.rail_w;
     background: Theme.chrome; // hanxi 外壳层:与内容区分色
@@ -174,28 +354,103 @@ export component NavRail inherits Rectangle {
         padding: Theme.gap_sm;
         spacing: Theme.gap_xs / 2;   // 2px:行缝比行内间距小一档,列表才成「一组」
         // 品牌字(旧 brand := Text "百工" + 它下面 8px 垫块)已删:窗口标题栏已有「百工」,
-        // 左上角再写一遍是占地。删的是整块,不是只删文字留白 —— 实测(target/logo/{before,after}-RailLight.png
+        // 左上角再写一遍是占地。删的是整块,不是只删文字留块 —— 实测(target/logo/{before,after}-RailLight.png
         // 逐像素取「工作台」选中底色带):行带从 y 44..83 抬到 y 8..47,回收 36px
         // (品牌 Text 实高 28px + 垫块 8px),底部「设置/捷径」块不动,多出的 36px 全进列表可用高度。
         // 回首页手柄只剩下面那条固定「工作台」行(品牌字原本也调 home-picked(),删掉不丢功能);
         // 屏读名称由各行 accessible-label 承担,窗口标题另有「百工」,不靠这块品牌字。
+        // ── 四段之「置顶」段(D30' 更正):工作台固定,独立于组,永不折叠 ──
         RailRow {
             label: "工作台";
+            icon: root.home-icon;
             active: root.home_selected;
             tip: "回到模块清单;按 Esc 也从任何页面回到这里。";
+            hover-text: self.tip;
             picked => { root.home-picked(); }
+            hover(o, t, x, y) => { root.hover(o, t, x, y); }
         }
-        for it[idx] in root.items: RailRow {
-            label: it.name;
-            active: idx == root.selected;
-            show-dot: it.has_update || it.status == "running" || it.status == "external";
-            dot-color: it.has_update ? Theme.warn
-                : it.status == "external" ? Theme.info : Theme.ok;
-            badge: NavWords.badge(it);
-            tip: NavWords.tip(it);
-            picked => { root.picked(idx); }
+        // ── N4「常用与最近」分区:工作台之下、分组之上;行与组内行同控件同路由 ──
+        // 标题是 chrome 文案(与「Ctrl+K 搜索」同类),条目事实全部后端下发。
+        if root.recents.length > 0: recvl := VerticalLayout {
+            spacing: Theme.gap_xs / 2;
+            // Text 不吃 padding-left(实测警告:仅布局元素有效)→ 包一层 Rectangle 让缩进
+            Rectangle {
+                height: reclab.preferred-height;
+                horizontal-stretch: 0;
+                vertical-stretch: 0;
+                reclab := Text {
+                    x: Theme.gap_sm; y: 0;
+                    width: parent.width - Theme.gap_sm;
+                    text: "常用与最近";
+                    color: Theme.text_3;
+                    font-size: Theme.font_xs;
+                }
+            }
+            for it in root.recents: RailRow {
+                label: it.name;
+                icon: it.icon;
+                active: it.id == root.selected-module;
+                show-dot: it.has_update || it.status == "running" || it.status == "external";
+                dot-color: it.has_update ? Theme.warn
+                    : it.status == "external" ? Theme.info : Theme.ok;
+                badge: NavWords.badge(it);
+                tip: NavWords.tip(it);
+                hover-text: NavWords.hover_text(it, "常用与最近");
+                picked => { root.picked(it.id); }
+                hover(o, t, x, y) => { root.hover(o, t, x, y); }
+            }
         }
-        Rectangle { vertical-stretch: 1; }
+        // ── 四段之「分组」+「其它」段:唯一可滚区(底栏块因此永不滚出视野,D30')──
+        sv := ScrollView {
+            vertical-stretch: 1;
+            min-height: 0px;
+            groupvl := VerticalLayout {
+                spacing: Theme.gap_xs / 2;
+                for g in root.groups: VerticalLayout {
+                    spacing: Theme.gap_xs / 2;
+                    RailRow {
+                        label: g.title;
+                        icon: g.icon;
+                        expander: true;
+                        expanded: g.open;
+                        count: g.items.length;
+                        tip: NavWords.group_tip(g.title, g.items.length);
+                        hover-text: self.tip;
+                        picked => { root.group-toggled(g.key); }
+                        hover(o, t, x, y) => { root.hover(o, t, x, y); }
+                    }
+                    // 折叠 = 组内行整段不实例化(不是 visible:false —— 上一版实测过
+                    // 布局对隐藏子项仍留槽,占高就是没折叠)
+                    if g.open: VerticalLayout {
+                        spacing: Theme.gap_xs / 2;
+                        for it in g.items: RailRow {
+                        indent: Theme.gap_md;
+                        label: it.name;
+                        icon: it.icon;
+                        active: it.id == root.selected-module;
+                        show-dot: it.has_update || it.status == "running" || it.status == "external";
+                        dot-color: it.has_update ? Theme.warn
+                            : it.status == "external" ? Theme.info : Theme.ok;
+                        badge: NavWords.badge(it);
+                        tip: NavWords.tip(it);
+                        hover-text: NavWords.hover_text(it, g.title);
+                        picked => { root.picked(it.id); }
+                        hover(o, t, x, y) => { root.hover(o, t, x, y); }
+                        }
+                    }
+                }
+            }
+        }
+        // 旧 `Rectangle { vertical-stretch: 1; }` 垫块已删(C13 回归,主会话真机图证):
+        // 它和上面的 ScrollView 同为 stretch=1,会把剩余高度**对半分** —— 分组视口
+        // 只拿到一半,recents 每多一行就再吃一组的位置,底部留 ~200px 空白而滚动条
+        // 悬在中间(留白+半视口 = 高度绑定错,不是内容超量)。底栏本就靠 sv 独占
+        // stretch 沉底,垫块是平铺列表时代的遗物,两层下只剩拆台作用。
+        // 视口收口条(A-NIGHT/10 复核:半裁的组行贴着捷径文字,视觉上像叠字):
+        // 视口下沿与底栏上沿之间留一口 gap_sm 的干净 chrome 带,滚动内容到此为止。
+        bottomgap := Rectangle { height: Theme.gap_sm; vertical-stretch: 0; }
+        // ── 四段之「底栏固定区」:捷径 + 设置不滚不折(B15 的日志/关于/工具箱/MCP
+        //    条目在此之后追加,同样独立于 groups —— 本任务不建那份模型)──
         // 捷径说明:两个键 main.slint 都真接了(rootkeys.key-pressed)。
         // Slint 1.19 的 Text 没有 line-height,两行就拆两个 Text 交给 VerticalLayout 排
         shortcuts := VerticalLayout {
@@ -216,9 +471,12 @@ export component NavRail inherits Rectangle {
         Rectangle { height: Theme.gap_sm; vertical-stretch: 0; }
         RailRow {
             label: "设置";
+            icon: root.settings-icon;
             muted: true;
             tip: "配色与数据目录都在这里。";
+            hover-text: self.tip;
             picked => { root.open-settings(); }
+            hover(o, t, x, y) => { root.hover(o, t, x, y); }
         }
     }
 }

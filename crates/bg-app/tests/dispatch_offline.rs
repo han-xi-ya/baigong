@@ -257,3 +257,225 @@ async fn recv(sub: &mut bg_rpc::Subscriber) -> Event {
     .await
     .expect("Reply 超时(回路线断)")
 }
+
+/// D33 命令面两条判据:
+/// ① **没在跑的安装被取消必须如实失败** —— 代答成功就是让用户以为按钮有用(档案 #17/#18 同族);
+/// ② 在跑时取消 → 回执 ok 且**翻的正是那一单的一位**(引擎靠它收手)。
+/// 回执 channel 带模块名也在这里钉:泵要靠它把话落回**那一页**,不能落当前页。
+#[test]
+fn cancel_install_command_is_honest_about_inflight() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (router, _rx) = Router::new(16);
+    let tag = format!("bgcancel_{}", std::process::id());
+    let core = std::sync::Arc::new(Core {
+        runtime: tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+        router: router.clone(),
+        registry: std::sync::Arc::new(bg_modules::Registry::from_inventory()),
+        versions_root: std::env::temp_dir().join(format!("{tag}_versions")),
+        data_root: std::env::temp_dir().join(format!("{tag}_data")),
+        state_root: std::env::temp_dir().join(format!("{tag}_state")),
+        guards: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
+        hosted_inflight: std::sync::Mutex::new(Default::default()),
+        kill_tokens: std::sync::Mutex::new(Default::default()),
+        radar_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    });
+    let mut sub = router.subscribe();
+    let module = "cancel-probe-mod";
+
+    // ① 无在跑单:如实失败
+    rt.block_on(async {
+        bootstrap::dispatch(
+            &core,
+            Command::CancelInstall {
+                module: module.into(),
+            },
+        )
+        .await;
+        let Event::Reply { channel, json } = recv(&mut sub).await else {
+            panic!("应回 Reply")
+        };
+        assert_eq!(channel, format!("cancel:{module}"), "回执必须带模块路由键");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            v.get("error").is_some(),
+            "没有在跑的安装却回执成功 = 假账: {v}"
+        );
+    });
+
+    // ② 在跑:命中并翻位
+    let ticket = bg_app::installctl::begin(module);
+    assert!(
+        !ticket.cancel.is_cancelled(),
+        "刚登记的单不该生下来就被取消"
+    );
+    rt.block_on(async {
+        bootstrap::dispatch(
+            &core,
+            Command::CancelInstall {
+                module: module.into(),
+            },
+        )
+        .await;
+        let Event::Reply { json, .. } = recv(&mut sub).await else {
+            panic!("应回 Reply")
+        };
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(v.get("error").is_none(), "在跑单必须命中: {v}");
+        assert_eq!(v["cancelling"].as_str(), Some(module));
+    });
+    assert!(
+        ticket.cancel.is_cancelled(),
+        "命令翻的必须是这一单那一位(否则引擎永远等不到)"
+    );
+
+    // 收单后摘牌:再取消回到①那一档
+    drop(ticket);
+    assert!(!bg_app::installctl::has(module), "Ticket drop 必须摘牌");
+    assert!(!bg_app::installctl::cancel(module));
+}
+/// B12 开关的命令面两条判据:① 落盘真的生效(读侧唯一入口看得见),② 回执 channel 与
+/// 档位对得上。为什么不测 UI:屏上那两颗钮只是把这个布尔取反送进来,值不值得写由这里定。
+#[test]
+fn notify_terminal_roundtrip_is_persisted_and_reported() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (router, _rx) = Router::new(16);
+    let tag = format!("bgnotify_{}", std::process::id());
+    let state = std::env::temp_dir().join(format!("{tag}_state"));
+    let _ = std::fs::remove_dir_all(&state);
+    let core = std::sync::Arc::new(Core {
+        runtime: tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+        router: router.clone(),
+        registry: std::sync::Arc::new(bg_modules::Registry::from_inventory()),
+        versions_root: std::env::temp_dir().join(format!("{tag}_versions")),
+        data_root: std::env::temp_dir().join(format!("{tag}_data")),
+        state_root: state.clone(),
+        guards: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
+        hosted_inflight: std::sync::Mutex::new(Default::default()),
+        kill_tokens: std::sync::Mutex::new(Default::default()),
+        radar_stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    });
+    let mut sub = router.subscribe();
+
+    // 出厂档 = 开(长任务通知默认发)
+    assert!(bg_app::settings::notify_terminal(&state));
+
+    rt.block_on(async {
+        bootstrap::dispatch(&core, Command::SetNotifyTerminal { on: false }).await;
+        let Event::Reply { channel, json } = recv(&mut sub).await else {
+            panic!("应回 Reply")
+        };
+        assert_eq!(channel, "notify");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            v["notify_terminal"].as_bool(),
+            Some(false),
+            "回执要说真档: {v}"
+        );
+    });
+    assert!(
+        !bg_app::settings::notify_terminal(&state),
+        "回执说关了,盘上必须真的关了"
+    );
+
+    // 与另两个写口共存:改通知不许抹掉折叠记忆/最近使用(同一份 app.json)
+    bg_app::settings::set_nav_group_open(&state, "desktop", true).unwrap();
+    bg_app::settings::push_recent(&state, "airsnip").unwrap();
+    rt.block_on(async {
+        bootstrap::dispatch(&core, Command::SetNotifyTerminal { on: true }).await;
+        let Event::Reply { json, .. } = recv(&mut sub).await else {
+            panic!()
+        };
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["notify_terminal"].as_bool(), Some(true));
+    });
+    let s = bg_app::settings::load(&state);
+    assert!(s.notify_terminal);
+    assert_eq!(
+        s.nav_open_groups,
+        vec!["desktop".to_string()],
+        "改通知抹了折叠记忆"
+    );
+    assert_eq!(
+        s.recent_modules,
+        vec!["airsnip".to_string()],
+        "改通知抹了最近使用"
+    );
+    let _ = std::fs::remove_dir_all(&state);
+}
+/// 脱敏单源收口的**接线证明**(B10):`main.rs` 给每个在册模块装的是
+/// `bg_kernel::logging::redact_line`,这条在同等构造下必须得到同一个结果。
+/// 钉的失败模式:接缝装了但装的是恒等函数(或压根没装)→ 托管进程输出的 token
+/// 明文进环形缓冲、进事件、进 UI,而 `bg-rpc` 自己的单测照样绿(它只测接缝本身)。
+#[test]
+fn module_log_lines_are_redacted_by_the_shared_rule() {
+    let (router, _rx) = Router::new(16);
+    // 与 main.rs 同一份规则、同一个装法
+    let mask: bg_rpc::flow::LineMask = std::sync::Arc::new(bg_kernel::logging::redact_line);
+    for entry in bg_modules::Registry::from_inventory().catalog() {
+        router.set_mask(entry.id, mask.clone());
+    }
+    let mut sub = router.subscribe();
+
+    let secret = "frpc --token=abc123PLACEHOLDER --server_addr=x:7000";
+    router.emit_buffered(Event::LogLine {
+        module: "frpc".into(),
+        level: 0,
+        line: secret.into(),
+    });
+    router.pump();
+
+    let mut got: Vec<String> = Vec::new();
+    while let Some(ev) = sub.try_recv() {
+        // 只收 LogLine,其余事件(回执等)不参与这条判据
+        got.extend(match ev {
+            Event::LogLine { line, .. } => Some(line),
+            _ => None,
+        });
+    }
+    assert_eq!(got.len(), 1, "日志行应投递一条,实得 {got:?}");
+    assert!(
+        !got[0].contains("abc123PLACEHOLDER"),
+        "明文密钥进了事件:{:?}",
+        got[0]
+    );
+    assert!(
+        got[0].contains("***"),
+        "打码标记应留在原位(键名不许一起抹掉):{:?}",
+        got[0]
+    );
+}
+
+/// 没装钩子时必须**原样透传** —— 这条钉的是"默认恒等"那一档确实存在,
+/// 否则上一条绿了也可能只是因为规则被硬编在 LogFlow 里、与装配根无关。
+#[test]
+fn unmasked_flow_passes_lines_through_unchanged() {
+    let (router, _rx) = Router::new(16);
+    let mut sub = router.subscribe();
+    let line = "plain output token=notMaskedHere";
+    router.emit_buffered(Event::LogLine {
+        module: "frpc".into(),
+        level: 0,
+        line: line.into(),
+    });
+    router.pump();
+    let got = loop {
+        let Some(ev) = sub.try_recv() else { continue };
+        match ev {
+            Event::LogLine { line, .. } => break line,
+            _ => continue,
+        }
+    };
+    assert_eq!(got, line, "未装钩子的流不该动内容");
+}

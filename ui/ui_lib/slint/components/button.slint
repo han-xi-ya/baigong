@@ -73,6 +73,15 @@ export enum BtnGlyph {
     inbox,    // 空的、但没坏(空态图柄)
     link,     // 打开外部页面(版本表逐版本 Release 钮;旧写法是文本「↗」,
               // 与满屏矢量图标不成一套语言,2026-12-04 收编)
+    // ── C13/N9(D40')固定件五枚 + 回落一枚 ──
+    // 名字不是 UI 自造的口径:导航行/底栏条目的 icon 值由装配根从 registry 的
+    // 三轨口径解析后下发(见 bg_app::host_view::nav_icon),UI 只按名取 path。
+    workbench, // 工作台(侧栏置顶固定件)
+    logs,      // 日志页(底栏)
+    about,     // 关于页(底栏;hanxi 用 info 圆 i 同形)
+    toolbox,   // 工具箱(底栏聚合口)
+    box,       // generic 徽标:缺图/无合规来源的唯一回落档,永不空白
+               // (hanxi FALLBACK_MODULE_ICON = i:box 同口径)
 }
 
 // 导出理由见上:未导出的 global 外部取不到(实测报 "No exported type called 'Glyphs'")
@@ -93,7 +102,41 @@ export global Glyphs {
         if (g == BtnGlyph.inbox) { return "M2.4 8.8h3.1l1 2h3l1-2h3.1 M2.4 8.8 4.4 3.1h7.2l2 5.7v4.1H2.4Z"; }
         // 外链:右上开口的方框 + 指向右上角的箭头(16 网格 / 1.5 描边,与其余图标同语言)
         if (g == BtnGlyph.link) { return "M9.5 3.5h-5a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-5 M8.5 7.5 13.5 2.5 M10.5 2.5h3v3"; }
+        // ── C13(D40')五枚固定件 + generic 回落;全部 16 网格、1.5 描边、圆头,与上表同语言 ──
+        // 盒形 = hanxi i:box(cube)同形:俯视立方体,顶三条棱汇聚中心
+        if (g == BtnGlyph.box) { return "M8 2.2 13.4 5.1v5.8L8 13.8 2.6 10.9V5.1Z M2.6 5.1 8 8l5.4-2.9 M8 8v5.8"; }
+        // 工作台 = 窗口框 + 左栏分隔(两层导航落点自身的隐喻,与旧品牌字位同形)
+        if (g == BtnGlyph.workbench) { return "M2.5 3.5h11v9h-11Z M6.2 3.5v9"; }
+        // 日志 = 三行文本,末行短收(区别于满屏横线即「列表」档)
+        if (g == BtnGlyph.logs) { return "M3.2 4.5h9.6 M3.2 8h9.6 M3.2 11.5h6"; }
+        // 关于 = 圆 + i(上点竖笔);圆环 path 与 check/alert 同参,不另造度量
+        if (g == BtnGlyph.about) { return "M8 14.4a6.4 6.4 0 1 0 0-12.8a6.4 6.4 0 0 0 0 12.8 M8 7.3v4.4 M8 4.7v.2"; }
+        // 工具箱 = 提箱(箱体 + 提手 + 中缝)
+        if (g == BtnGlyph.toolbox) { return "M2.8 6h10.4v7.5H2.8Z M5.8 6V4h4.4v2 M2.8 8.8h10.4"; }
         return "";
+    }
+    // 名 → 图柄:名表单源在装配根(host_view::nav_icon 已按 ATLAS 过滤,UI 侧这层
+    // 只是查找表)。未知名/空名一律回 box —— 「缺图就空白」是 D31 红线,静默降级成
+    // generic 徽标才是口径;能进这张表的枚数 = 上面 BtnGlyph 的枚数。
+    public pure function by_name(n: string) -> BtnGlyph {
+        if (n == "refresh") { return BtnGlyph.refresh; }
+        if (n == "play") { return BtnGlyph.play; }
+        if (n == "stop") { return BtnGlyph.stop; }
+        if (n == "window") { return BtnGlyph.window; }
+        if (n == "download") { return BtnGlyph.download; }
+        if (n == "trash") { return BtnGlyph.trash; }
+        if (n == "settings") { return BtnGlyph.settings; }
+        if (n == "search") { return BtnGlyph.search; }
+        if (n == "check") { return BtnGlyph.check; }
+        if (n == "alert") { return BtnGlyph.alert; }
+        if (n == "inbox") { return BtnGlyph.inbox; }
+        if (n == "link") { return BtnGlyph.link; }
+        if (n == "workbench") { return BtnGlyph.workbench; }
+        if (n == "logs") { return BtnGlyph.logs; }
+        if (n == "about") { return BtnGlyph.about; }
+        if (n == "toolbox") { return BtnGlyph.toolbox; }
+        if (n == "box") { return BtnGlyph.box; }
+        return BtnGlyph.box;
     }
 }
 

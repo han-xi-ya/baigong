@@ -13,10 +13,11 @@ use std::time::Duration;
 use bg_rpc::{Command, Event, HostedCommand, Router, Subscriber, ThemeMode};
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 use ui_lib::{
-    AppWindow, HostedState, ModuleCard as UiModuleCard, NavItem, Page, SearchHit, SettingsState,
+    AppWindow, HostedState, ModuleCard as UiModuleCard, NavTip, Page, SearchHit, SettingsState,
     Theme, ThemeChoice,
 };
 
+use crate::host_view;
 use crate::Core;
 
 /// KeepAlive/composables 教训的封装:**drop 即停**(ARCHITECTURE §2 OnceTimer)。
@@ -28,6 +29,18 @@ impl OnceTimer {
         t.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(interval_ms as u64),
+            handler,
+        );
+        Self(t)
+    }
+    /// 单发版:`delay_ms` 后跑一次 handler,Drop 即撤销(与 [`every`] 同一条 RAII 纪律)。
+    /// 存在的理由 = N10 悬停浮层的"到点才亮"必须可被 hover-off / 切页 / 点击掐掉:
+    /// 拿裸 `slint::Timer` 到处起步,迟到的点亮就会挂在一个已经离开的行上。
+    pub fn after(delay_ms: u32, handler: impl FnMut() + 'static) -> Self {
+        let t = slint::Timer::default();
+        t.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(delay_ms as u64),
             handler,
         );
         Self(t)
@@ -413,6 +426,10 @@ pub struct UiModels {
     /// 为什么挂在泵而不挂 `Core`:`Core` 是跨线程的装配根(它不该知道"屏上写着什么"),
     /// 而这份账的语义**就是**屏幕现状 —— 写侧只有落屏点(总览落地 / 轮询广播)。
     pub status_ledger: StatusLedger,
+    /// N10 悬停浮层的**单发计时器句柄**(450ms)。为什么挂在泵:浮层的"到点才亮"这件事
+    /// 必须能被下一次 hover-off / 切页 / 点击**撤销** —— 句柄不攥在谁手里,迟到的点亮
+    /// 就会挂在一个已经离开的行上(与 N3「失活页四斩」同族坑)。
+    pub hover_timer: Rc<RefCell<Option<OnceTimer>>>,
 }
 
 impl UiModels {
@@ -531,15 +548,12 @@ pub fn seed_catalog(win: &AppWindow, core: &Core) -> UiModels {
             latest: "".into(),
             pre: false,
             hidden: e.hidden,
-        })
-        .collect();
-    let navs: Vec<NavItem> = cards
-        .iter()
-        .map(|c| NavItem {
-            id: c.id.clone(),
-            name: c.name.clone(),
-            status: c.status.clone(),
-            has_update: false,
+            // N10:一句话说明随目录下发(取材 hanxi catalog.go,口径见 registry 注释),
+            // 首页卡片与悬停浮层共用同一份,不在 UI 侧另拼。
+            description: e.description.into(),
+            // N9:图标名由装配根解析(轨口径单源 `bg_modules::registry::icon_track`)。
+            // 解析不出来就是 generic 盒,**空白格不存在于这套口径**。
+            icon: host_view::nav_icon(e.id).into(),
         })
         .collect();
 
@@ -550,9 +564,22 @@ pub fn seed_catalog(win: &AppWindow, core: &Core) -> UiModels {
         tx: core.router.command_sender(),
         state_root: core.state_root.clone(),
         status_ledger: Arc::new(Mutex::new(HashMap::new())),
+        hover_timer: Rc::new(RefCell::new(None)),
     };
+    // N8 两层导航:组表/组序/组内排序/折叠态全在装配根算好(host_view::build_nav_groups),
+    // UI 纯渲染 —— 与"呈现事实不在 UI 侧另算"的 §1 纪律同条。折叠记忆从 app.json 读,
+    // 无记忆 = 空表 = 全折叠(出厂态)。
+    let groups = host_view::build_nav_groups(
+        &entries,
+        &crate::settings::load(&core.state_root).nav_open_groups,
+    );
     win.set_cards(ModelRc::from(Rc::new(VecModel::from(cards))));
-    win.set_nav_items(ModelRc::from(Rc::new(VecModel::from(navs))));
+    win.set_nav_groups(ModelRc::from(Rc::new(VecModel::from(groups))));
+    // N4 侧栏「常用与最近」分区(空名单整段不实例化,判据在 host_view::recent_items)
+    host_view::paint_recents(win, &entries, &core.state_root);
+    // 固定页的图标(未写 = 空 = 回落 box,这里显式给以免两处口径)
+    win.set_home_icon("workbench".into());
+    win.set_settings_icon("settings".into());
     win.set_search_hits(ModelRc::from(models.hits.clone()));
     let hosted = win.global::<HostedState>();
     hosted.set_versions(ModelRc::from(Rc::new(
@@ -581,8 +608,11 @@ pub fn restore_theme(win: &AppWindow, state_root: &std::path::Path) {
 }
 
 /// UI 语义事件 → bg_rpc::Command(枚举折叠,无字符串反射出 UI)。
-pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
+pub fn wire_commands(win: &AppWindow, core: &Core, models: &UiModels) {
     let weak = win.as_weak();
+    // 目录条目克隆进来给「常用与最近」重建用(&'static 内容,克隆的只是引用表)。
+    // 每次 open 整体重建而不是增量插一行:名单是持久偏好,≤6 行,换整表没有中间态。
+    let catalog_entries = core.registry.catalog();
     let models = models.clone();
     win.on_command(move |name, module, arg, ctx| {
         let Some(win) = weak.upgrade() else { return };
@@ -833,9 +863,11 @@ pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
 
             // ── 路由:页面归属由 Rust 决定,UI 只报意图 ──
             "settings" => {
-                win.set_selected_nav(-1);
+                clear_hover(&models, &win);
+                win.set_selected_module("".into());
                 win.set_page(Page::Settings);
                 fill_terminate_no_ask(&win, &models);
+                fill_self_page(&win, &models);
                 return;
             }
             "close-settings" => {
@@ -844,21 +876,45 @@ pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
             }
             "home" => {
                 // N1:任何页面一步回工作台;模块上下文保留,重进不丢高亮依据
-                win.set_selected_nav(-1);
+                clear_hover(&models, &win);
+                win.set_selected_module("".into());
                 win.set_page(Page::Home);
                 return;
             }
             "open" => {
-                let navs = win.get_nav_items();
-                let Some(i) = (0..navs.row_count())
-                    .find(|&i| navs.row_data(i).is_some_and(|n| n.id == module))
-                else {
+                // N8:选中态改成"模块 id"而不是行下标(两层导航下行下标要跨组算,
+                // 而 id 是目录单源 —— 组开合、排序变化都不会让高亮跑位)。
+                let Some(name) = host_view::nav_name(&win, module.as_str()) else {
                     return;
                 };
-                win.set_selected_nav(i as i32);
+                clear_hover(&models, &win);
+                win.set_selected_module(module.clone());
                 win.set_current_module(module.clone());
-                win.set_current_module_name(navs.row_data(i).map(|n| n.name).unwrap_or_default());
+                win.set_current_module_name(name);
                 win.set_page(Page::Hosted);
+                // N8 收尾(2026-12-05 与 C13 对齐):选中的模块所在组必须展开,否则高亮
+                // 藏在折叠组里 = 屏上没有可见高亮(机主看到的"点了没反应"那一族)。
+                // 判据在装配根(`group_key_of_module` 扫模型行,不查第二份目录账),UI 仍纯渲染;
+                // 落盘走与手折同一条写口(幂等)。home/settings/close-settings 不碰这里
+                // = 无选中时不自动展开任何组。
+                if let Some(g) = host_view::group_key_of_module(&win, module.as_str()) {
+                    if !crate::settings::nav_group_open(&models.state_root, &g) {
+                        if let Err(e) =
+                            crate::settings::set_nav_group_open(&models.state_root, &g, true)
+                        {
+                            tracing::warn!(%e, group = g, "所在组展开落盘失败(本次仍展开)");
+                        }
+                        host_view::nav_set_open(&win, &g, true);
+                    }
+                }
+                // N4:记一次"用过"(MRU ≤6,落 app.json)。落盘失败**不影响进页** ——
+                // 最近使用是便利,不是事实;把它做进路由的失败路径就是本末倒置。
+                if let Err(e) = crate::settings::push_recent(&models.state_root, module.as_str()) {
+                    tracing::warn!(%e, module = module.as_str(), "最近使用落盘失败(不影响本次进入)");
+                }
+                // 名单变了 → 分区立刻跟上(不等下一次进首页/重启):
+                // 机主刚点过的模块该马上出现在「常用与最近」里,这是这个分区的唯一用途。
+                host_view::paint_recents(&win, &catalog_entries, &models.state_root);
                 // N2:回绑该页仓,不清空不重拉;在途操作恢复忙态,首进才拉 Overview
                 let page = models.page(&module);
                 bind_page(&win, &page.borrow());
@@ -949,6 +1005,85 @@ pub fn wire_commands(win: &AppWindow, _core: &Core, models: &UiModels) {
                 },
                 "搜索",
             ),
+            // 取消在跑的安装/下载(D33):登记表命中与否由命令面说真话,这里只投递。
+            "cancel-install" => send_platform(
+                &win,
+                &models,
+                Command::CancelInstall {
+                    module: module.to_string(),
+                },
+                "取消",
+            ),
+            // N8 折叠:UI 只报"要点哪一组",开合态与落盘由泵定(记忆走 app.json 的
+            // `nav_open_groups`,与主题/no_ask 同一个"读最新→改一位→整体写回"口)。
+            "toggle-group" => {
+                clear_hover(&models, &win);
+                let key = arg.to_string();
+                let on = !crate::settings::nav_group_open(&models.state_root, &key);
+                if let Err(e) = crate::settings::set_nav_group_open(&models.state_root, &key, on) {
+                    // 落盘失败**不回滚界面**:这次展开是真的,只是下次启动回默认。
+                    // 报一条 warn 就够 —— 把"没记住"说成"点坏了"是另一种谎报。
+                    tracing::warn!(%e, group = key, "折叠记忆落盘失败(本次仍生效)");
+                }
+                host_view::nav_set_open(&win, &key, on);
+            }
+            // N10 悬停浮层:text/x/y 由 UI 当帧自写(呈现事实不过命令通道),
+            // 泵只管"到点才亮"与撤销 —— 计时句柄攥在 UiModels 里,任何一次
+            // hover-off / 切页 / 点击都能掐掉它(否则迟到点亮挂在离开的行上)。
+            "nav-hover-on" => {
+                *models.hover_timer.borrow_mut() = Some(OnceTimer::after(450, {
+                    // 握 weak 而不是 clone:AppWindow 不可克隆,且浮层不该在窗销毁后复活
+                    let tip_weak = weak.clone();
+                    move || {
+                        if let Some(w) = tip_weak.upgrade() {
+                            w.global::<NavTip>().set_show(true)
+                        }
+                    }
+                }));
+            }
+            "nav-hover-off" => {
+                *models.hover_timer.borrow_mut() = None;
+                win.global::<NavTip>().set_show(false);
+            }
+            // C14:检查自身新版。先置"检查中…"再投递 —— 一次 GitHub 往返要几秒,
+            // 不给在途档就是"点了没反应",机主会连点(与安装钮同一纪律)。
+            "check-self-update" => {
+                let s = win.global::<SettingsState>();
+                s.set_self_checking(true);
+                s.set_self_check_text("正在检查百工自身的新版…".into());
+                s.set_self_check_failed(false);
+                send_platform(&win, &models, Command::CheckSelfUpdate, "检查更新");
+            }
+            // B12:开关落盘(arg 只接受 on/off,别的值一律拒,不猜)
+            "notify-toggle" => {
+                let on = match parse_switch_arg(arg.as_str()) {
+                    Some(v) => v,
+                    None => {
+                        settings_message(
+                            &win,
+                            &format!("通知开关只接受 on/off,收到:{}", arg.as_str()),
+                            true,
+                        );
+                        return;
+                    }
+                };
+                send_platform(&win, &models, Command::SetNotifyTerminal { on }, "通知设置");
+            }
+            // A7:开机自启开关(与通知开关同一参数口径:只认 on/off)
+            "autostart-toggle" => {
+                let on = match parse_switch_arg(arg.as_str()) {
+                    Some(v) => v,
+                    None => {
+                        settings_message(
+                            &win,
+                            &format!("自启开关只接受 on/off,收到:{}", arg.as_str()),
+                            true,
+                        );
+                        return;
+                    }
+                };
+                send_platform(&win, &models, Command::SetAutostart { on }, "开机自启");
+            }
             other => tracing::warn!(other, "未识别的 UI 命令"),
         }
     });
@@ -1204,18 +1339,45 @@ fn tone_of(value: &serde_json::Value, failed_default: bool) -> i32 {
     }
 }
 
+/// 设置页「关于与更新」那一组的静态档(C14/B12):版本号、VERSION_INFO 注入档、通知开关。
+/// 全从装配根读,Slint 侧零字面量;**每次进设置页重读一次**,因为开关是本页自己改的,
+/// 从别处回来必须显示最新档位(不重读就会出现"钮面写着关闭通知、实际已经关了")。
+fn fill_self_page(win: &AppWindow, models: &UiModels) {
+    let v = crate::selfupdate::self_version_json();
+    let s = win.global::<SettingsState>();
+    s.set_self_version(v["version"].as_str().unwrap_or("").into());
+    s.set_self_stamp(v["exe_stamp"].as_str().unwrap_or("").into());
+    s.set_notify_terminal(crate::settings::notify_terminal(&models.state_root));
+    // A7:自启档位一律**回读注册表**,不读内存里的"上次点了什么" ——
+    // 机主可能用别的东西(安装器、注册表编辑器)改过它,屏上说的必须是盘上的事实。
+    let name = crate::bootstrap::autostart_value_name();
+    match bg_win32::registry::get_autostart(&name) {
+        Ok(Some(target)) => {
+            s.set_autostart_on(true);
+            s.set_autostart_target(slint::SharedString::from(target.to_string_lossy().as_ref()));
+        }
+        Ok(None) => {
+            s.set_autostart_on(false);
+            s.set_autostart_target("".into());
+        }
+        // 读不到 = 不知道。档位清空并说明,不拿 false 冒充"没配自启"
+        Err(e) => {
+            s.set_autostart_on(false);
+            s.set_autostart_target(format!("读取失败：{e}").into());
+        }
+    }
+}
+
 /// 设置页那一组的显示档:名单(module id)→ 模块显示名顿号串。
 /// 名字取自导航条目(单源 = 目录),条目里没有(隐藏模块)就直显 id —— 不编显示名。
 fn fill_terminate_no_ask(win: &AppWindow, models: &UiModels) {
     let ids = crate::settings::load(&models.state_root).terminate_no_ask;
-    let navs = win.get_nav_items();
+    // 名字只从导航条目取(单源 = 目录);条目里没有(隐藏模块)直显 id,不编显示名。
     let names: Vec<String> = ids
         .iter()
         .map(|id| {
-            (0..navs.row_count())
-                .filter_map(|i| navs.row_data(i))
-                .find(|n| n.id == id.as_str())
-                .map(|n| n.name.to_string())
+            host_view::nav_name(win, id)
+                .map(|n| n.to_string())
                 .unwrap_or_else(|| id.clone())
         })
         .collect();
@@ -1226,20 +1388,14 @@ fn fill_terminate_no_ask(win: &AppWindow, models: &UiModels) {
 /// 回设置页之前的落点:有模块上下文回托管页(回绑仓,不重拉),否则回首页。
 fn goto_module_or_home(win: &AppWindow, models: &UiModels) {
     let module = win.get_current_module();
-    let navs = win.get_nav_items();
-    let found = (!module.as_str().is_empty())
-        .then(|| (0..navs.row_count()).find(|&i| navs.row_data(i).is_some_and(|n| n.id == module)))
-        .flatten();
-    match found {
-        Some(i) => {
-            win.set_selected_nav(i as i32);
-            win.set_page(Page::Hosted);
-            bind_page(win, &models.page(module.as_str()).borrow());
-        }
-        None => {
-            win.set_selected_nav(-1);
-            win.set_page(Page::Home);
-        }
+    let found = !module.as_str().is_empty() && host_view::nav_contains(win, module.as_str());
+    if found {
+        win.set_selected_module(module.clone());
+        win.set_page(Page::Hosted);
+        bind_page(win, &models.page(module.as_str()).borrow());
+    } else {
+        win.set_selected_module("".into());
+        win.set_page(Page::Home);
     }
 }
 
@@ -1323,6 +1479,92 @@ fn settings_message(win: &AppWindow, text: &str, failed: bool) {
     s.set_busy(false);
     s.set_message(text.into());
     s.set_message_failed(failed);
+}
+
+/// N10:撤销在途的悬停计时并把浮层收掉。切页、点组头、hover-off 都走这里 ——
+/// 浮层留在一个已经离开的行上,就是"说的是别的模块"的假信息。
+fn clear_hover(models: &UiModels, win: &AppWindow) {
+    *models.hover_timer.borrow_mut() = None;
+    win.global::<NavTip>().set_show(false);
+}
+
+/// 这条回执是不是"用户取消"档(D33⑤:取消不是失败,不标红行、不走红条)。
+/// 前缀单源 = `bg_artifact::Error::CANCELLED_PREFIX`,装配根的话术是"前缀 + 安装 <版本>"。
+fn is_cancelled_receipt(error: &str) -> bool {
+    error.starts_with(bg_artifact::Error::CANCELLED_PREFIX)
+}
+
+/// 把 `selfupdate::check()` 的回执折成(屏上文案, 是否失败档)。纯函数,六档可离线穷举。
+///
+/// 失败档只有两档:`unreachable`(拿不到远端事实)与 `indeterminate`(拿到了但读不懂)。
+/// `empty_release`/`update_no_asset` 是"查到了但这次没有可用件",属如实陈述,不许转红
+/// (档案 #18 同族:把"没有"和"查不到"压成一种)。文案一律用引擎的 `label`,
+/// 泵只补"最新 X"与原因括注,不另造档位词。
+fn self_update_receipt(value: &serde_json::Value) -> (String, bool) {
+    if let Some(error) = value.get("error").and_then(|v| v.as_str()) {
+        return (format!("检查失败：{error}"), true);
+    }
+    let status = value["status"].as_str().unwrap_or("indeterminate");
+    let label = value["label"].as_str().unwrap_or("检查结果未知");
+    let latest = value["latest"].as_str().unwrap_or("");
+    let reason = value["reason"].as_str().unwrap_or("");
+    let mut text = label.to_string();
+    if status == "update_available" && !latest.is_empty() {
+        text.push_str(&format!("：最新 {latest}"));
+    }
+    if !reason.is_empty() {
+        text.push_str(&format!("（{reason}）"));
+    }
+    (text, matches!(status, "unreachable" | "indeterminate"))
+}
+
+/// 开关类命令的参数档(B12 通知 / A7 自启共用):只认 on/off,别的值一律拒
+/// —— 不猜、不把脏值落盘。
+fn parse_switch_arg(arg: &str) -> Option<bool> {
+    match arg {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// 长任务终态补一条**系统通知**(B12)。页内回执那条道始终说话,这里只是加一张
+/// "人不在窗口前也看得见"的嘴,所以它**绝不影响主链**:
+/// - 托盘图标不在场 → 安静跳过。这不是失败:[`bg_win32::notify::tray_attached`] 的
+///   `Ok(false)` 档就是为此准备的(托盘起失败时页内回执仍然说事实);
+/// - 文案过不了闸(内嵌 NUL/超 255)或投递失败 → 只记 debug,不改回执、不弹窗。
+///
+/// 静默档:`sound=false` + 尊重 quiet time —— 装卸/扫描的回执常常一条接一条,
+/// 每次叭一声就是轰炸。
+/// 这一条终态该不该发气泡(B12 两道前置里的①,单独成可测判据):
+/// ① 机主的开关(关了就安静)② 托盘图标在场(见 `balloon` 内注释)。
+/// 两道都必须在**投递之前**判完:投出去再失败就只剩日志,机主分不清"没开"与"没送达"。
+fn notify_allowed(state_root: &std::path::Path) -> bool {
+    crate::settings::notify_terminal(state_root)
+}
+
+fn balloon(models: &UiModels, title: &str, body: &str, level: bg_win32::notify::Level) {
+    // ① 开关
+    if !notify_allowed(&models.state_root) {
+        return;
+    }
+    let Ok(true) = bg_win32::notify::tray_attached() else {
+        return;
+    };
+    let clipped: String = body.chars().take(200).collect();
+    match bg_win32::notify::Notification::new(title, clipped, level) {
+        Ok(mut req) => {
+            req.sound = false;
+            req.respect_quiet_time = true;
+            match bg_win32::notify::show(&req) {
+                Ok(()) => tracing::info!(title, "系统通知已投递外壳(外壳是否显示由系统决定)"),
+                Err(e) => {
+                    tracing::debug!(%e, "系统通知未发出(页内回执已说话,不影响主链)");
+                }
+            }
+        }
+        Err(e) => tracing::debug!(%e, "系统通知文案被闸拒"),
+    }
 }
 
 /// 把在途请求的忙态写进页仓;仅当前页回绑可见(N2)。
@@ -1458,17 +1700,8 @@ pub fn pump_once(weak: &Weak<AppWindow>, router: &Router, sub: &mut Subscriber, 
 /// `installed` = 已装版本串:只有总览能给(它数过账本);轮询不带账本事实,传 `None`
 /// 就是不动这一位(拿"没有"当"空的"会把已装显示抹掉)。
 fn set_badge_status(win: &AppWindow, module: &str, status: &str, installed: Option<&str>) {
-    let navs = win.get_nav_items();
-    for i in 0..navs.row_count() {
-        let Some(mut item) = navs.row_data(i).filter(|n| n.id == module) else {
-            continue;
-        };
-        if item.status != status {
-            item.status = status.into();
-            navs.set_row_data(i, item);
-        }
-        break;
-    }
+    // 导航侧交给唯一写入体(两层结构下"找那一行"的账只在 host_view 一处算)。
+    host_view::nav_paint(win, module, Some(status), None);
     let cards = win.get_cards();
     for i in 0..cards.row_count() {
         let Some(mut item) = cards.row_data(i).filter(|c| c.id == module) else {
@@ -1567,14 +1800,7 @@ fn apply_instance_status(
 /// 红点与卡片"最新版"落位(导航行 + 首页卡片同一判据,不分两套)。
 /// `to` 为空 = 灭灯(已追平/未装/远端故障都不该亮)。
 fn set_update_flag(win: &AppWindow, module: &str, to: &str, pre: bool) {
-    let navs = win.get_nav_items();
-    for i in 0..navs.row_count() {
-        if let Some(mut item) = navs.row_data(i).filter(|n| n.id == module) {
-            item.has_update = !to.is_empty();
-            navs.set_row_data(i, item);
-            break;
-        }
-    }
+    host_view::nav_paint(win, module, None, Some(!to.is_empty()));
     let cards = win.get_cards();
     for i in 0..cards.row_count() {
         if let Some(mut item) = cards.row_data(i).filter(|c| c.id == module) {
@@ -1609,14 +1835,20 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                     .expect("matching pending request")
             };
             if let Some(error) = reply.0.get("error") {
+                // **取消不是失败**(D33⑤、档案 #32「不许把三种结局压成两种颜色」):
+                // 用户按了停止之后把版本行标红 = 谎称"这台装坏了"。话术档位单源在
+                // `bootstrap::hosted_install`(`Error::Cancelled` → "已取消安装 …")。
+                let cancelled = error.as_str().is_some_and(is_cancelled_receipt);
                 {
                     let page_ref = models.page(&module);
                     let mut page = page_ref.borrow_mut();
                     page.busy = false;
                     // 安装失败:该版本行标红(§2.2 state=3;红行驻留到重试成功或追平,
                     // hanxi 失败只有 toast(ManagedVersionPanel),行级红点为百工新增 §1-6)
-                    if let HostedCommand::Install { version: Some(v) } = &call {
-                        page.failed_version = Some(v.clone());
+                    if !cancelled {
+                        if let HostedCommand::Install { version: Some(v) } = &call {
+                            page.failed_version = Some(v.clone());
+                        }
                     }
                 }
                 let error = error.as_str().unwrap_or("操作失败");
@@ -1634,8 +1866,36 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                     return;
                 }
                 let prefix = pending.completion.as_deref().unwrap_or(action_name(&call));
-                message(win, models, &module, &format!("{prefix}：{error}"), true);
+                // 中性档给取消(true = 红条口径,只留给真故障;与上面不标红同一条判据 D33⑤)
+                message(
+                    win,
+                    models,
+                    &module,
+                    &format!("{prefix}：{error}"),
+                    !cancelled,
+                );
                 paint_install_rows(win, models, &module);
+                // B12:装卸是长任务,终态失败也要在人不在窗口前时看得见。**取消不是故障**,
+                // 单独走信息档(否则用户按了停止还被弹一条红色错误 = 又一份假账)。
+                if matches!(
+                    call,
+                    HostedCommand::Install { .. } | HostedCommand::Uninstall { .. }
+                ) {
+                    balloon(
+                        models,
+                        if cancelled {
+                            bg_artifact::Error::CANCELLED_PREFIX
+                        } else {
+                            "操作失败"
+                        },
+                        &format!("{module} {prefix}：{error}"),
+                        if cancelled {
+                            bg_win32::notify::Level::Info
+                        } else {
+                            bg_win32::notify::Level::Error
+                        },
+                    );
+                }
                 return;
             }
             if call == HostedCommand::Overview {
@@ -1675,6 +1935,19 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                 // 安装成功 = 该模块红行清账(旧失败不许挂在新事实上)
                 if matches!(call, HostedCommand::Install { .. }) {
                     models.page(&module).borrow_mut().failed_version = None;
+                }
+                // B12:装卸成功的这一刻就是终态事实(后面的静默重拉只是读新状态,
+                // 不重复出通知)。
+                if matches!(
+                    call,
+                    HostedCommand::Install { .. } | HostedCommand::Uninstall { .. }
+                ) {
+                    balloon(
+                        models,
+                        "操作完成",
+                        &format!("{module}：{}成功", action_name(&call)),
+                        bg_win32::notify::Level::Info,
+                    );
                 }
                 // 动作结果不能写版本模型；明确发新请求获取动作后的事实(后台照发,N2)。
                 submit_hosted(
@@ -1716,6 +1989,79 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                     ),
                 }
             }
+            // 取消命令的回执(D33)。channel 带模块名(与 `module:<id>` 同一手法),因为
+            // 回执本身不带模块,而这句话必须落在**那一页**的反馈条上 —— 用户可能已经切页,
+            // 拿当前页当目标就是把 A 模块的取消说成 B 模块的。
+            ch if ch.strip_prefix("cancel:").is_some() => {
+                let module = ch["cancel:".len()..].to_string();
+                let value = serde_json::from_str::<serde_json::Value>(&json)
+                    .unwrap_or(serde_json::Value::Null);
+                match value.get("error").and_then(|v| v.as_str()) {
+                    // 没在跑的安装:如实报,不伪装成"已取消"
+                    Some(error) => message(win, models, &module, error, true),
+                    None => message(
+                        win,
+                        models,
+                        &module,
+                        "已请求取消：等当前这一段收手，已下载的部分会被清干净",
+                        false,
+                    ),
+                }
+            }
+            // A7:自启设置回执。档位与指向都用**引擎回读**的值写屏,不拿请求参数冒充结果。
+            "autostart" => {
+                let value = serde_json::from_str::<serde_json::Value>(&json)
+                    .unwrap_or(serde_json::Value::Null);
+                let s = win.global::<SettingsState>();
+                match value.get("error").and_then(|v| v.as_str()) {
+                    Some(error) => settings_message(win, error, true),
+                    None => {
+                        let on = value["enabled"].as_bool().unwrap_or(false);
+                        let target = value["target"].as_str().unwrap_or("");
+                        s.set_autostart_on(on);
+                        s.set_autostart_target(target.into());
+                        settings_message(
+                            win,
+                            &if on {
+                                format!("开机自启已开启：{target}")
+                            } else {
+                                "开机自启已关闭".to_string()
+                            },
+                            false,
+                        );
+                    }
+                }
+            }
+            // C14:自身新版检查的回执。话术单源是 `selfupdate::Status::label`,
+            // 泵只拼接不另造档位;判"能不能说已是最新"必须看 determinate 档,
+            // 不许把"不可达/判不了"写成"已是最新"(档案 #18 本体)。
+            "selfupdate" => {
+                let s = win.global::<SettingsState>();
+                s.set_self_checking(false);
+                let value = serde_json::from_str::<serde_json::Value>(&json)
+                    .unwrap_or(serde_json::Value::Null);
+                let (text, failed) = self_update_receipt(&value);
+                s.set_self_check_text(text.into());
+                s.set_self_check_failed(failed);
+            }
+            // B12:通知开关落盘结果。UI **不乐观改档** —— 只在成功后写,
+            // 失败时屏上仍是真的那一档(把没落盘的偏好显示成已生效就是假账)。
+            "notify" => {
+                let value = serde_json::from_str::<serde_json::Value>(&json)
+                    .unwrap_or(serde_json::Value::Null);
+                match value.get("error").and_then(|v| v.as_str()) {
+                    Some(error) => settings_message(win, error, true),
+                    None => {
+                        let on = value["notify_terminal"].as_bool().unwrap_or(false);
+                        win.global::<SettingsState>().set_notify_terminal(on);
+                        settings_message(
+                            win,
+                            &format!("长任务完成时{}发系统通知", if on { "会" } else { "不再" }),
+                            false,
+                        );
+                    }
+                }
+            }
             // 雷达收口:只报"判定几台/几台有新版/几台失败",不推断有无(hanxi 同口径)
             "radar" => {
                 let value = serde_json::from_str::<serde_json::Value>(&json)
@@ -1737,12 +2083,8 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                let navs = win.get_nav_items();
-                for i in 0..navs.row_count() {
-                    let Some(item) = navs.row_data(i) else {
-                        continue;
-                    };
-                    let id = item.id.to_string();
+                let ids = host_view::nav_ids(win);
+                for id in ids {
                     if failed.iter().any(|f| *f == id) {
                         continue; // 失败模块不清账,下次成功扫描再定
                     }
@@ -1770,6 +2112,18 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                     text.push_str(&format!("；{errors} 个判定失败(保持原状态):{detail}"));
                 }
                 settings_message(win, &text, errors > 0);
+                // 扫描是后台长任务(启动 20s 后自动跑一轮 + 手动检查),人常常不在窗口前
+                // ——B12 的原始场景就是这条。
+                balloon(
+                    models,
+                    "检查更新",
+                    &text,
+                    if errors > 0 {
+                        bg_win32::notify::Level::Warning
+                    } else {
+                        bg_win32::notify::Level::Info
+                    },
+                );
             }
             // 方言动作回执(spec action 钮的通道,PagePolish 契约):结果落该模块页
             // 的操作反馈行,不再黑洞;方言自报的 {"ok":false,"reason":…} 边界回执
@@ -2413,10 +2767,295 @@ pub fn smoke_open(win: &AppWindow, _core: &Core, module: &str) {
         }
     });
 }
+/// 调试冒烟:**一串**按时刻投递的 UI 命令(`BG_SMOKE_COMMAND="a|@1500 b:c"`)。
+/// 每一项 = `[@毫秒] 名字[:arg]`,不带 `@` 的按序号错开 50ms。为什么要多条而不是一条:
+/// "下载中途点取消"这类**时序**行为必须按顺序投好几条才能取证(open → install →
+/// cancel-install → 抓图),单条钩子只能验静态档位。全部仍走 `invoke_command` 产品入口。
+#[cfg(debug_assertions)]
+pub fn smoke_commands(win: &AppWindow, spec: &str) {
+    let weak = win.as_weak();
+    for (i, item) in spec.split('|').enumerate() {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let (delay_ms, rest) = match item.strip_prefix('@') {
+            Some(tail) => match tail.split_once(char::is_whitespace) {
+                Some((ms, cmd)) => (ms.parse::<u64>().unwrap_or(0), cmd.trim().to_string()),
+                None => (0, String::new()),
+            },
+            None => ((i as u64) * 50, item.to_string()),
+        };
+        if rest.is_empty() {
+            tracing::warn!(item, "BG_SMOKE_COMMAND 里有一项 @毫秒 后面没跟命令,已跳过");
+            continue;
+        }
+        let (name, arg) = match rest.split_once(':') {
+            Some((n, a)) => (n.to_string(), a.to_string()),
+            None => (rest.clone(), String::new()),
+        };
+        tracing::info!(delay_ms, name, arg, "冒烟:已排入一条 UI 命令");
+        let module = if name == "open" {
+            arg.clone()
+        } else {
+            String::new()
+        };
+        let weak = weak.clone(); // 每一项各自攥一份 weak(循环里不能移同一个)
+        slint::Timer::single_shot(Duration::from_millis(delay_ms), move || {
+            if let Some(win) = weak.upgrade() {
+                win.invoke_command(
+                    name.clone().into(),
+                    if module.is_empty() {
+                        win.get_current_module()
+                    } else {
+                        module.clone().into()
+                    },
+                    arg.clone().into(),
+                    "".into(),
+                );
+            }
+        });
+    }
+}
+
+/// 调试冒烟:把**真光标**移到主窗客户区某点(`BG_SMOKE_HOVER="x,y@延时"`),
+/// 让 Slint 走它自己的 hover 沿 —— 悬停浮层(N10)只有这条真路径能拍到,
+/// 从泵侧硬置 `NavTip.show` 验的是泵,不是"悬停会亮"这件事本身。
+/// 移过去之前先记下原位置,`BG_SMOKE_HOVER_KEEP_MS`(默认 4000)后还回去:
+/// 取证不许把机主的鼠标停在别人按钮上。
+#[cfg(all(debug_assertions, windows))]
+pub fn smoke_hover(cx: i32, cy: i32, delay_ms: u64, keep_ms: u64) {
+    slint::Timer::single_shot(Duration::from_millis(delay_ms), move || {
+        let mine = bg_win32::window::windows_for_pid(std::process::id());
+        let Some(hwnd) = mine
+            .iter()
+            .find(|w| w.title.contains(bg_kernel::PRODUCT.name_cn))
+            .or_else(|| mine.first())
+            .map(|w| w.hwnd)
+        else {
+            tracing::warn!("BG_SMOKE_HOVER:本进程没有窗,不动光标");
+            return;
+        };
+        let (left, top, _w, _h) = match bg_win32::window::window_rect(hwnd) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(%e, "BG_SMOKE_HOVER:取窗矩形失败");
+                return;
+            }
+        };
+        let back = bg_win32::window::cursor_pos().ok();
+        // 客户区点 → 屏幕点:窗矩形左上角就是窗口原点(无边框客户区差由调用方给坐标时自行算)
+        if let Err(e) = bg_win32::window::set_cursor_pos(left + cx, top + cy) {
+            tracing::warn!(%e, "BG_SMOKE_HOVER:移光标失败");
+            return;
+        }
+        tracing::info!(
+            cx,
+            cy,
+            screen = left + cx,
+            "冒烟:光标已移到客户区点(悬停沿应触发)"
+        );
+        slint::Timer::single_shot(Duration::from_millis(keep_ms), move || {
+            if let Some((x, y)) = back {
+                let _ = bg_win32::window::set_cursor_pos(x, y);
+                tracing::info!("冒烟:光标已还回原位");
+            }
+        });
+    });
+}
+
+/// 调试冒烟:抓屏档(`BG_SMOKE_SHOT_MODE=screen`)。
+/// 为什么必须有一档抓**屏幕合成面**而不是 PrintWindow:悬停浮层是独立原生窗
+/// (`PopupWindow`),不在主窗的设备上下文里,PrintWindow 只画主窗 —— 拍不到浮层。
+/// 抓的是主窗矩形(浮层总在窗内),所以它同时是"主窗 + 浮层"的合成证据。
+#[cfg(all(debug_assertions, windows))]
+fn capture_screen_png(path: &str, hwnd: isize) {
+    let (left, top, right, bottom) = match bg_win32::window::window_rect(hwnd) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(%e, "冒烟截图:取窗矩形失败");
+            return;
+        }
+    };
+    let (w, h) = (right - left, bottom - top);
+    match bg_win32::window::capture_rect_rgba(left, top, w, h) {
+        Ok((_w, _h, bgra)) => {
+            let mut rgba = bgra;
+            for px in rgba.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
+            let file = match std::fs::File::create(path) {
+                Ok(f) => f,
+                Err(e) => {
+                    tracing::warn!(%e, path, "冒烟截图建文件失败");
+                    return;
+                }
+            };
+            let mut buf = std::io::BufWriter::new(file);
+            let mut enc = png::Encoder::new(&mut buf, w as u32, h as u32);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let coded = enc
+                .write_header()
+                .and_then(|mut writer| writer.write_image_data(&rgba));
+            match coded {
+                Ok(()) => {
+                    let _ = std::io::Write::flush(&mut buf);
+                    tracing::info!(path, w, h, "冒烟截图(屏幕合成面)已落盘");
+                }
+                Err(e) => tracing::warn!(%e, path, "冒烟截图编码失败"),
+            }
+        }
+        Err(e) => tracing::warn!(%e, "冒烟截图抓屏失败"),
+    }
+}
+
+#[cfg(all(debug_assertions, windows))]
+pub fn smoke_shot(path: String, delay_ms: u64) {
+    slint::Timer::single_shot(Duration::from_millis(delay_ms), move || {
+        // 句柄**到点才取**:Slint 的窗口是第一轮事件循环才真建出来的,`show()` 之后
+        // 立刻枚举会拿不到(实测)。只取自己 pid 的窗 —— 按标题找会在"调试旁路 + 机主
+        // 日用实例并存"时抓到别人的窗,那张图就是假证据。
+        let mine = bg_win32::window::windows_for_pid(std::process::id());
+        let Some(hwnd) = mine
+            .iter()
+            .find(|w| w.title.contains(bg_kernel::PRODUCT.name_cn))
+            .or_else(|| mine.first())
+            .map(|w| w.hwnd)
+        else {
+            tracing::warn!(path, "BG_SMOKE_SHOT:本进程没有可抓的窗");
+            return;
+        };
+        if std::env::var("BG_SMOKE_SHOT_MODE").as_deref() == Ok("screen") {
+            capture_screen_png(&path, hwnd);
+            return;
+        }
+        match bg_win32::window::print_window_rgba(hwnd) {
+            Ok((w, h, bgra)) => {
+                // PrintWindow 给的是 BGRA(32bpp DIB),PNG 要 RGBA —— 逐像素换序
+                let mut rgba = bgra;
+                for px in rgba.as_chunks_mut::<4>().0 {
+                    px.swap(0, 2);
+                }
+                let mut buf = std::io::BufWriter::new(match std::fs::File::create(&path) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        tracing::warn!(%e, path, "冒烟截图建文件失败");
+                        return;
+                    }
+                });
+                let mut enc = png::Encoder::new(&mut buf, w, h);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                let coded = enc
+                    .write_header()
+                    .and_then(|mut writer| writer.write_image_data(&rgba));
+                match coded {
+                    Ok(()) => {
+                        let _ = std::io::Write::flush(&mut buf);
+                        tracing::info!(path = path.as_str(), w, h, "冒烟截图已落盘");
+                    }
+                    Err(e) => tracing::warn!(%e, path = path.as_str(), "冒烟截图编码失败"),
+                }
+            }
+            Err(e) => tracing::warn!(%e, "冒烟截图抓窗失败(窗口没建好?)"),
+        }
+    });
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 六档自检结果 → 屏上档位。钉的是"查不到 ≠ 没有新版 ≠ 已是最新"。
+    #[test]
+    fn self_update_receipt_tiers_are_not_flattened() {
+        let mk = |status: &str, extra: serde_json::Value| {
+            let mut v = serde_json::json!({"status": status, "label": format!("L:{status}")});
+            if let Some(o) = extra.as_object() {
+                for (k, val) in o {
+                    v[k] = val.clone();
+                }
+            }
+            v
+        };
+        // 失败档只有两档
+        for s in ["unreachable", "indeterminate"] {
+            let (text, failed) = self_update_receipt(&mk(s, serde_json::json!({})));
+            assert!(failed, "{s} 必须是失败档");
+            assert_eq!(text, format!("L:{s}"));
+        }
+        // "查到了但没可用件"/"空列表"不许转红
+        for s in ["up_to_date", "empty_release", "update_no_asset"] {
+            let (_, failed) = self_update_receipt(&mk(s, serde_json::json!({})));
+            assert!(!failed, "{s} 不是故障档");
+        }
+        // 有新版:带上版本号;原因括注只在非空时出现
+        let (text, failed) = self_update_receipt(&mk(
+            "update_available",
+            serde_json::json!({"latest": "0.2.0", "reason": "预发布不计"}),
+        ));
+        assert!(!failed);
+        assert_eq!(text, "L:update_available：最新 0.2.0（预发布不计）");
+        // 命令面直接报错(没有 status 字段)也必须是失败档
+        let (text, failed) = self_update_receipt(&serde_json::json!({"error": "网络断了"}));
+        assert!(failed);
+        assert_eq!(text, "检查失败：网络断了");
+        // 字段缺失不许 panic,也不许当成"已是最新"
+        let (text, failed) = self_update_receipt(&serde_json::Value::Null);
+        assert!(failed, "读不出档 = 判不了,必须转失败");
+        assert_eq!(text, "检查结果未知");
+    }
+
+    /// 通知开关只认 on/off:脏值一律拒,不落到"猜一个档"。
+    /// B12 前置①:开关关掉后,任何终态都不该再走投递路径。
+    /// 只测 `set_notify_terminal` 落盘是不够的 —— 落盘对了但 `notify_allowed` 没读它,
+    /// 机主按了「关闭通知」还是会被打扰(那颗钮就成了装饰品)。
+    #[test]
+    fn notify_switch_gates_the_balloon_path() {
+        let root = std::env::temp_dir().join(format!("bg_balloon_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(notify_allowed(&root), "出厂该是开");
+        crate::settings::set_notify_terminal(&root, false).unwrap();
+        assert!(!notify_allowed(&root), "关了还允许投递 = 开关是装饰品");
+        crate::settings::set_notify_terminal(&root, true).unwrap();
+        assert!(notify_allowed(&root), "重新开启必须立刻恢复投递档");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn switch_arg_accepts_only_on_off() {
+        for good in ["on", "off"] {
+            assert!(parse_switch_arg(good).is_some(), "{good} 必须被接受");
+        }
+        assert_eq!(parse_switch_arg("on"), Some(true));
+        assert_eq!(parse_switch_arg("off"), Some(false));
+        for bad in ["", "true", "ON", "0", "1", "关"] {
+            assert_eq!(parse_switch_arg(bad), None, "{bad} 不该被接受");
+        }
+    }
+
+    /// 取消档判据(D33⑤)必须认得装配根实际拼出来的那句话。
+    /// 谁改了 `hosted_install` 的话术把前缀弄丢,这条就红 —— 红行/红条会静默回来。
+    #[test]
+    fn cancelled_receipt_reads_as_cancel_not_failure() {
+        let assembled = format!("{}安装 1.2.3", bg_artifact::Error::CANCELLED_PREFIX);
+        assert!(
+            is_cancelled_receipt(&assembled),
+            "装配根的取消话术必须落进取消档"
+        );
+        assert!(is_cancelled_receipt(&format!(
+            "{}安装 1.2.3(解包/落位段)",
+            bg_artifact::Error::CANCELLED_PREFIX
+        )));
+        // 真故障不许落进这一档
+        assert!(!is_cancelled_receipt("下载失败: 连接超时"));
+        assert!(!is_cancelled_receipt(
+            "磁盘余量不足[下载]: 需 1 字节,可用 0 字节 (versions)"
+        ));
+        assert!(!is_cancelled_receipt("落位失败: 布局锚点缺失"));
+    }
 
     fn obs(status: &str, pid: Option<u32>) -> Observed {
         Observed {

@@ -1,0 +1,30 @@
+{
+  "page": "home",
+  "selected_module": "",
+  "home-icon": "workbench",
+  "settings-icon": "settings",
+  "nav_groups": [
+    { "key": "network", "title": "网络与传输", "icon": "box", "open": false, "items": [
+      { "id": "frpc", "name": "frp 联调", "status": "running", "has_update": false, "icon": "app:frpc", "description": "管理 frp 内网穿透项目、多实例进程与本地版本" },
+      { "id": "flclash", "name": "FlClash 代理", "status": "absent", "has_update": false, "icon": "app:flclash", "description": "收纳 Clash 系代理客户端 FlClash" }
+    ] },
+    { "key": "system", "title": "系统管理", "icon": "box", "open": false, "items": [
+      { "id": "nanazip", "name": "NanaZip 压缩", "status": "unmanaged", "has_update": false, "icon": "app:nanazip", "description": "安装、升级和卸载 NanaZip 官方 stable MSIX 完整版" }
+    ] },
+    { "key": "desktop", "title": "桌面增强", "icon": "box", "open": false, "items": [
+      { "id": "airsnip", "name": "AirSnip 截图", "status": "stopped", "has_update": false, "icon": "app:airsnip", "description": "托管 1 MB 原生截图标注工具 AirSnip" }
+    ] },
+    { "key": "efficiency", "title": "效率办公", "icon": "box", "open": false, "items": [] },
+    { "key": "media", "title": "媒体影音", "icon": "box", "open": false, "items": [] },
+    { "key": "developer", "title": "开发者工具", "icon": "box", "open": false, "items": [
+      { "id": "openidea", "name": "OpenIDEA", "status": "external", "has_update": true, "icon": "box", "description": "收纳 OpenIDEA（Rust 内核、IntelliJ 风格 IDE）" }
+    ] }
+  ],
+  "cards": [
+    { "id": "airsnip", "name": "AirSnip 截图", "category": "桌面增强", "status": "stopped", "installed": "1.1.1", "latest": "", "pre": false, "hidden": false, "icon": "app:airsnip", "description": "托管 1 MB 原生截图标注工具 AirSnip" },
+    { "id": "flclash", "name": "FlClash 代理", "category": "网络与传输", "status": "absent", "installed": "", "latest": "", "pre": false, "hidden": false, "icon": "app:flclash", "description": "收纳 Clash 系代理客户端 FlClash" },
+    { "id": "frpc", "name": "frp 联调", "category": "网络与传输", "status": "running", "installed": "0.61.1", "latest": "", "pre": false, "hidden": false, "icon": "app:frpc", "description": "管理 frp 内网穿透项目、多实例进程与本地版本" },
+    { "id": "nanazip", "name": "NanaZip 压缩", "category": "系统管理", "status": "unmanaged", "installed": "7.0.1882.0", "latest": "", "pre": false, "hidden": false, "icon": "app:nanazip", "description": "安装、升级和卸载 NanaZip 官方 stable MSIX 完整版" },
+    { "id": "openidea", "name": "OpenIDEA", "category": "开发者工具", "status": "external", "installed": "0.2.3", "latest": "0.3.0", "pre": false, "hidden": false, "icon": "box", "description": "收纳 OpenIDEA（Rust 内核、IntelliJ 风格 IDE）" }
+  ]
+}

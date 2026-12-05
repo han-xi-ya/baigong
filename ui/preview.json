@@ -1,12 +1,58 @@
 {
-  "nav_items": [
-    { "id": "airsnip", "name": "AirSnip 截图", "status": "stopped", "has_update": false },
-    { "id": "frpc", "name": "frp 联调", "status": "absent", "has_update": false },
-    { "id": "openidea", "name": "OpenIDEA", "status": "absent", "has_update": false }
-  ],
   "page": "hosted",
-  "selected_nav": 0,
-  "current_module": "airsnip",
+  "selected_module": "airsnip",
+  "home-icon": "workbench",
+  "settings-icon": "settings",
+  "nav_groups": [
+    {
+      "key": "desktop",
+      "title": "桌面增强",
+      "icon": "box",
+      "open": true,
+      "items": [
+        {
+          "id": "airsnip",
+          "name": "AirSnip 截图",
+          "status": "stopped",
+          "has_update": false,
+          "icon": "app:airsnip",
+          "description": "托管 1 MB 原生截图标注工具 AirSnip"
+        }
+      ]
+    },
+    {
+      "key": "network",
+      "title": "网络与传输",
+      "icon": "box",
+      "open": false,
+      "items": [
+        {
+          "id": "frpc",
+          "name": "frp 联调",
+          "status": "absent",
+          "has_update": false,
+          "icon": "app:frpc",
+          "description": "管理 frp 内网穿透项目、多实例进程与本地版本"
+        }
+      ]
+    },
+    {
+      "key": "developer",
+      "title": "开发者工具",
+      "icon": "box",
+      "open": false,
+      "items": [
+        {
+          "id": "openidea",
+          "name": "OpenIDEA",
+          "status": "absent",
+          "has_update": false,
+          "icon": "box",
+          "description": "收纳 OpenIDEA（Rust 内核、IntelliJ 风格 IDE）"
+        }
+      ]
+    }
+  ],
   "current_module_name": "AirSnip 截图",
   "HostedState.installed": "1.1.1",
   "HostedState.status": "stopped",
@@ -23,11 +69,25 @@
   "HostedState.has_main_window": true,
   "HostedState.has_stdout_log": true,
   "HostedState.actions": [
-    { "id": "shot", "label": "截图" },
-    { "id": "pin", "label": "贴图" },
-    { "id": "settings", "label": "打开设置面板" }
+    {
+      "id": "shot",
+      "label": "截图"
+    },
+    {
+      "id": "pin",
+      "label": "贴图"
+    },
+    {
+      "id": "settings",
+      "label": "打开设置面板"
+    }
   ],
-  "HostedState.row-actions": [{ "id": "set_active", "label": "设为使用版本" }],
+  "HostedState.row-actions": [
+    {
+      "id": "set_active",
+      "label": "设为使用版本"
+    }
+  ],
   "HostedState.band_install": "open_dir",
   "HostedState.band_data": "open_config_dir",
   "HostedState.band_shortcut": "",
@@ -60,57 +120,141 @@
   "HostedState.kill-identity-notes": "",
   "HostedState.kill-grace-text": "约 2 秒",
   "HostedState.kill-descendants": [
-    { "pid": "9001", "name": "ping.exe", "depth": 1 },
-    { "pid": "9002", "name": "conhost.exe", "depth": 2 }
+    {
+      "pid": "9001",
+      "name": "ping.exe",
+      "depth": 1
+    },
+    {
+      "pid": "9002",
+      "name": "conhost.exe",
+      "depth": 2
+    }
   ],
   "SettingsState.terminate-no-ask": "AirSnip 截图",
   "HostedState.versions": [
     {
-      "version": "1.1.1", "tag": "v1.1.1",
-      "installed": true, "is_current": true, "is_running": false, "is_pre": false,
-      "size_text": "717 KB", "date_text": "2026-11-20", "arch_text": "x64",
-      "form_text": "zip", "digest_text": "官方 SHA-256", "note": "",
+      "version": "1.1.1",
+      "tag": "v1.1.1",
+      "installed": true,
+      "is_current": true,
+      "is_running": false,
+      "is_pre": false,
+      "size_text": "717 KB",
+      "date_text": "2026-11-20",
+      "arch_text": "x64",
+      "form_text": "zip",
+      "digest_text": "官方 SHA-256",
+      "note": "",
       "release_url": "https://github.com/bd-dxg/airsnip/releases/tag/v1.1.1",
-      "state": 1, "state_text": "已安装", "progress": -1
+      "state": 1,
+      "state_text": "已安装",
+      "progress": -1
     },
     {
-      "version": "1.1.0", "tag": "v1.1.0",
-      "installed": false, "is_current": false, "is_running": false, "is_pre": false,
-      "size_text": "698 KB", "date_text": "2026-10-05", "arch_text": "x64",
-      "form_text": "zip", "digest_text": "官方 SHA-256", "note": "",
+      "version": "1.1.0",
+      "tag": "v1.1.0",
+      "installed": false,
+      "is_current": false,
+      "is_running": false,
+      "is_pre": false,
+      "size_text": "698 KB",
+      "date_text": "2026-10-05",
+      "arch_text": "x64",
+      "form_text": "zip",
+      "digest_text": "官方 SHA-256",
+      "note": "",
       "release_url": "https://github.com/bd-dxg/airsnip/releases/tag/v1.1.0",
-      "state": 0, "state_text": "可安装", "progress": -1
+      "state": 0,
+      "state_text": "可安装",
+      "progress": -1
     },
     {
-      "version": "1.0.0", "tag": "v1.0.0",
-      "installed": false, "is_current": false, "is_running": false, "is_pre": false,
-      "size_text": "1024 KB", "date_text": "2026-08-01", "arch_text": "x64、arm64",
-      "form_text": "7z、zip", "digest_text": "弱摘要(SHA-1/MD5)", "note": "",
+      "version": "1.0.0",
+      "tag": "v1.0.0",
+      "installed": false,
+      "is_current": false,
+      "is_running": false,
+      "is_pre": false,
+      "size_text": "1024 KB",
+      "date_text": "2026-08-01",
+      "arch_text": "x64、arm64",
+      "form_text": "7z、zip",
+      "digest_text": "弱摘要(SHA-1/MD5)",
+      "note": "",
       "release_url": "https://github.com/bd-dxg/airsnip/releases/tag/v1.0.0",
-      "state": 0, "state_text": "可安装", "progress": -1
+      "state": 0,
+      "state_text": "可安装",
+      "progress": -1
     },
     {
-      "version": "0.14.0", "tag": "v0.14.0-beta.1",
-      "installed": false, "is_current": false, "is_running": false, "is_pre": true,
-      "size_text": "3.1 GB", "date_text": "2026-09-14", "arch_text": "arm64",
-      "form_text": "exe", "digest_text": "无摘要", "note": "仅 ARM 包",
+      "version": "0.14.0",
+      "tag": "v0.14.0-beta.1",
+      "installed": false,
+      "is_current": false,
+      "is_running": false,
+      "is_pre": true,
+      "size_text": "3.1 GB",
+      "date_text": "2026-09-14",
+      "arch_text": "arm64",
+      "form_text": "exe",
+      "digest_text": "无摘要",
+      "note": "仅 ARM 包",
       "release_url": "https://github.com/bd-dxg/airsnip/releases/tag/v0.14.0-beta.1",
-      "state": 0, "state_text": "可安装", "progress": -1
+      "state": 0,
+      "state_text": "可安装",
+      "progress": -1
     },
     {
-      "version": "0.13.0", "tag": "v0.13.0",
-      "installed": false, "is_current": false, "is_running": false, "is_pre": false,
-      "size_text": "—", "date_text": "—", "arch_text": "—",
-      "form_text": "—", "digest_text": "—", "note": "无匹配资产",
+      "version": "0.13.0",
+      "tag": "v0.13.0",
+      "installed": false,
+      "is_current": false,
+      "is_running": false,
+      "is_pre": false,
+      "size_text": "—",
+      "date_text": "—",
+      "arch_text": "—",
+      "form_text": "—",
+      "digest_text": "—",
+      "note": "无匹配资产",
       "release_url": "",
-      "state": 0, "state_text": "可安装", "progress": -1
+      "state": 0,
+      "state_text": "可安装",
+      "progress": -1
     }
   ],
   "HostedState.log_lines": [
-    { "line": "截图热键已注册 Ctrl+Shift+A", "level": 0, "ts": "09:14:02" },
-    { "line": "输出目录 %APPDATA%\\airsnip\\shots，格式 png", "level": 0, "ts": "09:14:02" },
-    { "line": "显示器 2 未就绪，本次仅抓主屏", "level": 1, "ts": "09:15:41" },
-    { "line": "已保存 shot-2026-11-20-091541.png (717 KB)", "level": 0, "ts": "09:15:41" },
-    { "line": "收到退出请求，已释放热键与剪贴板监听", "level": 0, "ts": "09:22:07" }
-  ]
+    {
+      "line": "截图热键已注册 Ctrl+Shift+A",
+      "level": 0,
+      "ts": "09:14:02"
+    },
+    {
+      "line": "输出目录 %APPDATA%\\airsnip\\shots，格式 png",
+      "level": 0,
+      "ts": "09:14:02"
+    },
+    {
+      "line": "显示器 2 未就绪，本次仅抓主屏",
+      "level": 1,
+      "ts": "09:15:41"
+    },
+    {
+      "line": "已保存 shot-2026-11-20-091541.png (717 KB)",
+      "level": 0,
+      "ts": "09:15:41"
+    },
+    {
+      "line": "收到退出请求，已释放热键与剪贴板监听",
+      "level": 0,
+      "ts": "09:22:07"
+    }
+  ],
+  "SettingsState.self-version": "0.0.1",
+  "SettingsState.self-stamp": "embedded",
+  "SettingsState.self-check-text": "已是当前最新版（0.0.1）",
+  "SettingsState.self-check-failed": false,
+  "SettingsState.self-checking": false,
+  "SettingsState.notify-terminal": true
 }

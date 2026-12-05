@@ -13,6 +13,8 @@
 //    焦点环配色与按钮同一档(浅 α.8 / 深 α.65,hanxi tokens.css:121/286)。
 //    缺 Theme.focus_ring token,已上报主会话;这里先按同一式子合成,不是魔法数。
 import { Theme } from "../theme.slint";
+import { Glyphs } from "button.slint";
+import { NavPhotos } from "app-icons.slint";
 import { VersionBadge, FormChip } from "badges.slint";
 
 global RowFocus {
@@ -28,6 +30,14 @@ export struct ModuleCard {
     latest: string,    // 雷达新版(可空)
     pre: bool,
     hidden: bool,
+    // N9(D40 更正口径按 D31 原文):与 NavItem 同一解析 —— 装配根 host_view::nav_icon
+    // 出「app:<id>」(入库真图标,NavPhotos 命中)或矢量名;空/未知名 → box generic,
+    // 永不空白。
+    icon: string,
+    // N10/D32 原文单源:副标题直显这一句(卡片副标题与悬停共用一份 description,
+    // §10.4-6 一处数据两处消费;此前这里直显 category 裸键 "network" 是半吊子呈现,
+    // 换成说明后才答得出「这模块是干嘛的」)。空 = 回落 category,不留空行。
+    description: string,
 }
 
 // 更新标记:琥珀点 + 话,点与词同一基线(点 = Theme.gap_sm = 8px,与导航栏同一尺寸)
@@ -98,13 +108,45 @@ export component ModuleCardRow inherits Rectangle {
             spacing: Theme.gap_md;
             padding-left: Theme.gap_md;
             padding-right: Theme.gap_md;
+            // N9 图标位:16px 图柄槽(与导航行同一张 path 表、同一枚枚名口径),
+            // 槽宽走 token(与导航 iconcell 同值),不做第二份度量。
+            iconcell := Rectangle {
+                min-width: Theme.btn_icon_size;
+                max-width: Theme.btn_icon_size;
+                horizontal-stretch: 0;
+                iconpath := Path {
+                    visible: !NavPhotos.has(root.card.icon);   // 未命中入库轨才挂矢量(同 navrail 口径)
+                    x: 0; y: (parent.height - Theme.btn_icon_size) / 2;
+                    width: Theme.btn_icon_size;
+                    height: Theme.btn_icon_size;
+                    viewbox-x: 0; viewbox-y: 0;
+                    viewbox-width: 16; viewbox-height: 16;
+                    commands: Glyphs.commands(Glyphs.by_name(root.card.icon));
+                    stroke: Theme.text_2;
+                    stroke-width: Theme.btn_icon_stroke;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
+                // N9 入库轨像素档(同 navrail RailRow.iconcell:命中 app:<id> 走真图标)
+                appicon := Image {
+                    x: 0; y: (parent.height - Theme.btn_icon_size) / 2;
+                    width: Theme.btn_icon_size;
+                    height: Theme.btn_icon_size;
+                    source: NavPhotos.photo(root.card.icon);
+                    visible: NavPhotos.has(root.card.icon);
+                }
+            }
             texts := VerticalLayout {
                 horizontal-stretch: 0;
                 vertical-stretch: 0;
                 alignment: center;
                 spacing: 0px;
                 Text { text: root.card.name; color: Theme.text_1; font-size: Theme.font_md; }
-                Text { text: root.card.category; color: Theme.text_3; font-size: Theme.font_xs; }
+                Text {
+                    text: root.card.description != "" ? root.card.description : root.card.category;
+                    color: Theme.text_3;
+                    font-size: Theme.font_xs;
+                }
             }
             Rectangle { horizontal-stretch: 1; min-width: 0px; }
             // 右组:版本胶囊 → 更新标记,两者只隔一口 gap_sm(上一版中间还夹着一个

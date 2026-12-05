@@ -65,24 +65,40 @@ fn airsnip_full_chain_from_github() {
         let zip = root.join(&asset.name);
         let url = asset.browser.clone().unwrap_or_else(|| asset.url.clone());
         let mut shown = 0u32;
-        fetch::download_blocking(&url, asset.digest.as_deref(), &zip, |done, total| {
-            if shown < 3 {
-                let t = if total == 0 {
-                    "?".to_string()
-                } else {
-                    total.to_string()
-                };
-                println!("PROGRESS {done}/{t}");
-                shown += 1;
-            }
-        })
+        // D33/B8 新签名:取消位 + 策略(联网件按生产默认档,预检留默认 = 无探针跳过)
+        let cancel = bg_artifact::Cancel::new();
+        let opts = fetch::DownloadOpts::default();
+        fetch::download_blocking(
+            &url,
+            asset.digest.as_deref(),
+            &zip,
+            &cancel,
+            &opts,
+            |done, total| {
+                if shown < 3 {
+                    let t = if total == 0 {
+                        "?".to_string()
+                    } else {
+                        total.to_string()
+                    };
+                    println!("PROGRESS {done}/{t}");
+                    shown += 1;
+                }
+            },
+        )
         .expect("download");
         println!("DOWNLOADED {} bytes", zip.metadata().unwrap().len());
 
         // 4) 事务落位(Tree::install:staging→锚点剥壳→rename→meta.json)
         let t = Tree::open(root.join("versions"), spec);
         let dest = t
-            .install(&zip, &latest.version, asset.digest.as_deref())
+            .install(
+                &zip,
+                &latest.version,
+                asset.digest.as_deref(),
+                &cancel,
+                Default::default(),
+            )
             .expect("install");
         let exe = dest.join(&spec.process.exe);
         assert!(exe.exists(), "锚点 exe 未落位");
