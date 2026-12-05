@@ -1,7 +1,7 @@
 # 百工功能模块与取舍总表
 
 > 版本：2026-12-03。源码身份全集 53 项，全部逐项列出。表内“建议”“优先级”“复杂度”是规划判断，不是机主批准；除已排除项，具体实施范围见 [DECISIONS.md](DECISIONS.md) 的批准记录。
-> 当前百工仅注册 AirSnip、frpc、OpenIDEA，完成边界见 [BASELINE.md](BASELINE.md)。下面列的是源功能与建议去向，不能读成已完成清单。
+> 当前百工注册 5 项（AirSnip 截图、FlClash 代理、frp 联调、NanaZip 压缩、OpenIDEA；显示名逐字取 `spec.rs` 的 `name_cn`，2026-12-06 复核更正，原文只列了三家），完成边界见 [BASELINE.md](BASELINE.md)。下面列的是源功能与建议去向，不能读成已完成清单。
 
 ## 1. 读表规则与计数
 

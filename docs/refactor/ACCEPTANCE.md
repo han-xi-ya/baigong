@@ -302,6 +302,15 @@
 
 | A-NIGHT/18 自检新版打到真仓（D49 定案后复跑） | 隔离实例，`SELF_REPO = han-xi-ya/baigong` | `settings → check-self-update`，20s 抓帧 | 预期：仓连上了但一条 release 都没有 → 必须落 `empty_release` 档，说"没有任何版本记录"并带出仓地址；**不得**转红（那不是故障），**更不得**说"已是最新"。实际相符：灰字「远端没有任何版本记录（https://github.com/han-xi-ya/baigong 没有任何 release）」 | `target/n8-settings-page.png`（同帧还带出六组全折叠的出厂态）；闸 `unreachable_and_empty_are_distinct_and_never_claim_latest` | PASS | 临时根已删 |
 
+### 11.3 2026-12-06 夜间批 12/13（N5 页签件 / N9 尾 `rt:` 提取轨 / T25 发布链 / 台账复核改口）
+
+| 用例 | 前置 | 动作/判据 | 预期与实测 | 结论 | 备注 |
+|---|---|---|---|---|---|
+| A-NIGHT/30 N5 页签组件（离线） | 无网络、无消费者（frpc 未获准 = 预期） | `cargo test -p ui-lib --test tab_strip` + `cargo build -p ui-lib`（零 warning）+ clippy | 预期：空/单/多三档渲染面、←/→ 首尾环移、Home/End、`last_emit==current==shown` 同账、陌生键 Rejected、深浅两档六色两两不等且 WCAG 达标、真溢出时选中那颗几何全在视口内、UI 内零显示字符串 | 实测 1 passed；`cargo build -p ui-lib` 零 warning；clippy `-D warnings` 干净 | 首个消费者接线样例已随子任务汇报归档；真机截图属 N6 复验面，本批未出 |
+| A-NIGHT/31 N9 尾 `rt:` 提取轨（原语 + 两处显示面同源） | 只读本机真 PE，零写入零临时件 | `cargo test -p bg-win32`（lib 119 + iconfile 10 + gdi 1）；`cargo test -p bg-app --lib runtimeicons`（6）；`ui_navigation::runtime_icon_paint_scenarios` | 预期：尺寸=请求、alpha 有非零、七档失败无静默（**全透明必须报错**）、只读可证（长度/mtime/创建时间不变）、GDI/USER 零漂移；刷新面**只改图标两格**，撤像素回落矢量不空白，陌生 id 不波及他行 | 实测全绿。**变异验证**：往刷新函数塞一行 `it.status = "running"` → 当场红「刷新图标不许动 status 格」 | 现场证据：自家 `baigong.exe` 与 kernel32/msvcrt/win32u 都是 `NoIconResource` —— 宿主不嵌图标，正是这条轨要存在的理由 |
+| A-NIGHT/32 T25 发布链检查面 | 只读 GitHub API；不发布不打 tag 不改版本号 | `cargo test -p bg-app --test self_version`（16）+ `cargo test -p xtask`（24）+ `cargo xtask release --check` | 预期：资产形制表驱动（`baigong.exe`/`notes.txt`/大小写错/`.msi`/`baigong-.zip` 全不命中且落 `update_no_asset` 并点名期望名）；五处版本同源；「未测」不得算进"通过" | 实测 16 + 24 绿；`release --check` 报真缺口：**版本号仍是占位 0.0.1**（D43② 未裁）、真仓零条 release ⇒ 形制从没被真发布验证过（⑦⑧如实"未测"）。**实改验红**：模板改 `baigong-0.0.9.zip` → 同源项 + 形制表两条红 | 数字单源第 12 个 `release-probe-releases=100`；首发资产必须逐字叫 `baigong-<版本>.zip` |
+| A-NIGHT/33 台账复核改口（只读审计） | 无 | 按符号名数消费点，逐条对撞 PLAN/README/MODULES 的"已实施"声明 | 实测改口四处：PLAN 的 N4「直达已落地」→ 直达半条不成立（指 D51）；PLAN 的 C13「`rt:` 只留形状不实现」→ 已实现；README「根属性 20→8」→ 实测 15 个 in/out + 6 个 out 派生；MODULES 在册 3 家 → 5 家（显示名逐字取 `spec.rs` 的 `name_cn`）。**审计方法本身差点造假案**：按模块名数 `jobobject::` 得 0，会误判"进程树兜底没接"，实际 S4 流程真接了 → 方法记进档案 #39 | PASS | 复核口径：数消费点用符号名，不用模块名 |
+
 ### 11.2 2026-12-06 夜间批 9（A1 三形态 / B8 续传 / D45 / N8 尾 / 体积闸 / N4 改判）
 
 | 用例 | 前置 | 动作/判据 | 预期与实测 | 证据 | 结论 | 备注 |
