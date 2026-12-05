@@ -5,10 +5,17 @@
 //! **零副作用**:不发 PowerShell、不装/卸/激活、不写注册表、不建快捷方式、不弹窗;网络只在
 //! [`Module::update_check`] 走引擎 fetch。接线点清单、摘要硬闸与展示档的分层论证、各闸的 hanxi
 //! 出处全文见 `spec.rs`(方言 ≤300 行是 xtask dialect 闸,长文只写一处)。
+//! **预算口径**:那条闸只数**本文件**的行数(`xtask/src/gate.rs::DIALECT_CAP`,读的是
+//! `<模块目录>/mod.rs`;`spec.rs`/`status.rs` 不计)。所以超预算的处置顺序是「再拆一个子文件」,
+//! **绝不是删注释凑数**(注释是判据出处,删了就把"为什么这么写"丢了)。
 //! **三态判定链拆在 `status.rs`**(2026-12-04 收方言预算:拆的是文件不是判据,类型/话术/闸序
-//! 一字未改,`mod.rs` re-export 后装配根与测试的引用面不变)。
+//! 一字未改,`mod.rs` re-export 后装配根与测试的引用面不变;本文件 305 → 232 行)。
 //! **不覆写 `rpc`**:差异全是数据(Spec 直读)或纯函数(装配根直调),无 RPC 投影的行为面;
-//! `Spec::actions` 的 `packages.remove_cache` 由装配根在 `hosted_action` 截获并调 [`remove_cached`]。
+//! `Spec::actions` 的 `packages.remove_cache` 由装配根在 `hosted_action_package` 截获并调
+//! [`remove_cached`] —— **2026-12-06 批 A 已接**(`pkgchan::SystemPackages::remove_cached` 是这里
+//! 的唯一装配根调用点,`pkgchan::remove_cache` 负责档位与话术;闸 `bg-app/tests/msix_orchestration.rs`)。
+//! ⚠ 留一条待办:这条**通用**操作今天住在 nanazip 方言里,第二家包渠道模块(eartrumpet/TTB)
+//! 接进来时要把它提到装配根或 bg-artifact,否则"通用面走某一家方言"就是形态与代码分家。
 
 pub mod spec;
 pub mod status;

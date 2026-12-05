@@ -10,19 +10,21 @@
 //! ## 需要 bg-app 配合的接线点(逐函数;bg-modules 不链接 bg-win32,执行归装配根)
 //!
 //! **进度口径(2026-12-06 逐条查装配根消费点得出,不凭印象。D35/D36 已批准开工,本清单
-//! 不是"待批准"的自述)**:已接 = 3/4/5/6;未接 = 1(装/卸,`hosted_call` 仍走
-//! `pkgchan::refuse` 给拒语)与 2(`packages.remove_cache` 在 bg-app 零调用点)——
-//! **装配根装卸链接线进行中**。每接完一条就把对应标记改口(带实测日期);
-//! 反向也一样:没接上不许先写已接。
+//! 不是"待批准"的自述)**:**已接 = 1/2/3/4/5/6 全六条** —— 1 的装卸链落在
+//! `bootstrap::hosted_action_package` + `pkgchan::{preflight_install, install_from_bundle, uninstall}`,
+//! 2 的删缓存落在 `pkgchan::remove_cache`(类型化命令 `HostedCommand::RemoveCache` 同步在场)。
+//! 上一版这段写的是"已接 3/4/5/6,未接 1/2",那是 2026-12-06 早间的读数,当天批 A 落地后作废
+//! (改口要带日期与证据 —— 踩坑档案 #41)。
+//! 每接完一条就把对应标记改口;反向也一样:没接上不许先写已接。
 //!
-//! 1. **【未接·进行中】** `bg_app::bootstrap::hosted_call` —— `HostedCommand::Install` 按
+//! 1. **【已接·2026-12-06 批 A】** `bg_app::bootstrap::hosted_call` —— `HostedCommand::Install` 按
 //!    `spec.install_channel.proof() == InstalledProof::PackageRegistration` 分叉到包渠道链:
 //!    `PackageCache::lease(Install) → fetch 下载 → commit(expect=size+sha256)→ plan_install
 //!    → PackageCache::deploy`,其中 `packagecache::Deployer` 适配器映射
 //!    `bg_win32::apppackage::install_with`(装后回查在引擎里已硬闸);
 //!    `HostedCommand::Uninstall` 分叉到 `lease(Uninstall) → PackageCache::unregister`,
 //!    `Unregister` 适配器映射 `apppackage::uninstall`(**绝不在这里删缓存**)。
-//! 2. **【未接·进行中】** `bg_app::bootstrap::hosted_action` —— `open_dir` 对包渠道要揭示
+//! 2. **【已接·2026-12-06 批 A】** `bg_app::bootstrap::hosted_action` —— `open_dir` 对包渠道要揭示
 //!    `bg_modules::nanazip::cache(root)?.root()`(落位目录根本不存在);`set_active` 不适用
 //!    (无 active 指针,真相在系统注册);`create_shortcut` 必须缺席(`shortcut_name` 空串);
 //!    新动词 `packages.remove_cache`(`Spec::actions` 已声明)→ `nanazip::remove_cached`。
@@ -259,12 +261,15 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         id: "packages.remove_cache".into(),
         label: "删除安装包缓存".into(),
         proof_class: ProofClass::SyncReceipt,
-        // **Unwired(实测 2026-12-06:`bg_modules::nanazip::remove_cached` 在 bg-app 零调用点)**:
-        // 执行体 `PackageCache::remove_cached` 在引擎里已就绪;D35 已批准开工,装配根那半条链
-        // (版本参数 + 与卸载的钮序)**接线进行中,但没接上就不许先标 Wired** ——
-        // 标 Wired 就是"明知未接线还摆一颗只能拿拒语的钮"—— 与档案 #32 同一条纪律;
-        // 接线完成后改回 Wired 即回显,UI 侧零改动(`ActionSupport` 头注原话)。
-        served: bg_artifact::spec::ActionSupport::Unwired,
+        // **Wired(2026-12-06 批 A 落地,改口带实测)**:装配根那半条链已进 HEAD ——
+        // `bootstrap::hosted_action_package` 的 `"packages.remove_cache"` 臂 →
+        // `pkgchan::remove_cache`(缓存根推导 + 版本形制闸 + 零注册改动回执),
+        // 类型化命令面 `HostedCommand::RemoveCache{version}` 与泵侧两处同批落地
+        // (`pump.rs:1137-1141`、`:1441-1443`)。离线闸:`bg-app/tests/msix_orchestration.rs`
+        // (`remove_cache_never_touches_registration` 等四条)。
+        // 此前那句"`remove_cached` 在 bg-app 零调用点"是 2026-12-06 早间的实况,现已作废;
+        // 留这条注释的改口记录,不按旧读数派工(踩坑档案 #41)。
+        served: bg_artifact::spec::ActionSupport::Wired,
         // title_for 留空:实例状态词表(stopped/starting/running/external…)对零托管进程
         // 形态无一行适用,回落 ProofClass 话术即可,不编造分态文案
         title_for: vec![],

@@ -1191,10 +1191,13 @@ fn capability_gate_scenarios() {
             "actions": cap["actions"],
         }),
     );
-    // ① 三处消费面都寻不到假入口
+    // ① 假入口一处都不许有;真入口一处都不许少
     let all = [ui.toolbar_ids(), ui.row_action_ids()].concat();
     let band = ui.band_view();
-    for doomed in ["import_local", "create_shortcut"] {
+    // `create_shortcut` 仍在"撤下声明"名单里:spec 不声明 ⇒ 任何形态都不许进页仓。
+    // (2026-12-06 批 B 前这里还圈着 `import_local`,它已换到对面,见下面那条反向断言。)
+    {
+        let doomed = "create_shortcut";
         assert!(
             !all.iter().any(|i| i == doomed)
                 && !band.0.eq_ignore_ascii_case(doomed)
@@ -1204,6 +1207,13 @@ fn capability_gate_scenarios() {
             "{doomed} 不该以任何形态进页仓:{all:?} {band:?}"
         );
     }
+    // `import_local` **2026-12-06 批 B 起换边站**:能力位进场(装配根 importctl 已落地)、
+    // 下发面有这一行 ⇒ 页仓必须寻得到它。这里反过来钉,是因为本文件的历史教训就是
+    // "数据层有、渲染层没有"(那颗孤零零的「唤窗」):接线只接一半比不接更坏。
+    assert!(
+        all.iter().any(|i| i == "import_local"),
+        "已接线并下发的 import_local 必须进页仓(下发面有、渲染面没有 = 半截接线):{all:?} {band:?}"
+    );
     // ② 槽位与真 spec 对得上:字段带三条各归其位,工具条只剩命令钮,行内只剩 set_active
     // **2026-12-04 机主撤下「贴图」钮**(`bg-modules/src/airsnip/spec.rs` 的 actions 里
     // pin 已删,台账 `commands.table` 的 40002 原样保留)→ 下发面天然只剩 shot/settings。
@@ -1220,11 +1230,22 @@ fn capability_gate_scenarios() {
             .collect::<Vec<String>>(),
         "工具条 = slot toolbar 的那批"
     );
-    assert_eq!(
-        ui.toolbar_ids(),
-        vec!["shot".to_string(), "settings".to_string()],
-        "工具条当前就是这两颗(撤 pin 后的实况)"
-    );
+    // 2026-12-06 批 B:`import_local` 能力位进场且作用面 = Module ⇒ 它进工具条。
+    // 这里按**排序后**比集合:成员名单要钉死,下发顺序不钉(顺序由 spec 声明面决定,
+    // 上面那条派生断言已经管住一致性,再钉一遍就是把两个事实写进同一处)。
+    {
+        let mut tb = ui.toolbar_ids();
+        tb.sort();
+        assert_eq!(
+            tb,
+            vec![
+                "import_local".to_string(),
+                "settings".to_string(),
+                "shot".to_string()
+            ],
+            "工具条当前就是这三颗(撤 pin 后 + 批 B 接线后的实况)"
+        );
+    }
     assert_eq!(
         ui.row_action_ids(),
         vec!["set_active".to_string()],
@@ -1658,12 +1679,13 @@ fn terminate_button_reaches_all_declaring_modules() {
             );
         }
     }
-    // 在册的五个托管模块里,四个解包形态(airsnip/openidea/frpc/flclash)都该走到
-    // "声明了"这一支;第五个 nanazip 是包渠道形态(零托管进程、无外部实例分档),
-    // 落在 silent 那一支 —— 数量变了说明模块表动了,这条闸的覆盖面要跟着人核对,不许静默缩水。
+    // 在册的七个托管模块里,六个解包/裸 EXE/双层锚点形态(airsnip/openidea/frpc/flclash/rufus/bcu)
+    // 都该走到"声明了"这一支;第七个 nanazip 是包渠道形态(零托管进程、无外部实例分档),
+    // 落在 silent 那一支 —— 数量变了说明模块表动了,这条闸的覆盖面要跟着人核对,不许静默缩水
+    // (2026-12-06 批 B:rufus 进册 5→6、bcu 进册 6→7;核对口径同 `terminate_action.rs`)
     assert_eq!(
         declaring + silent,
-        5,
+        7,
         "在册托管模块数变了(现判出 {declaring} 个有钮 + {silent} 个无钮):按边表核对新模块的分档"
     );
     assert!(

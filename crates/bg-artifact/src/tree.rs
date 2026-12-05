@@ -373,7 +373,10 @@ fn is_imported_token(tail: &str) -> bool {
     };
     let b = rest.as_bytes();
     // 档一:12 位小写十六进制
-    if b.len() == 12 && b.iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c)) {
+    if b.len() == 12
+        && b.iter()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+    {
         return true;
     }
     // 档二:8 位数字 + '-' + 6 位数字
@@ -787,14 +790,14 @@ mod tests {
         assert!(is_imported_token("imported-ba7816bf8f01"));
         assert!(is_imported_token("imported-20261206-041500"));
         for bad in [
-            "imported-BA7816BF8F01", // 大写十六进制:hanxi 正则只要小写
-            "imported-ba7816bf8f0",  // 少一位
-            "imported-ba7816bf8f012",// 多一位
+            "imported-BA7816BF8F01",   // 大写十六进制:hanxi 正则只要小写
+            "imported-ba7816bf8f0",    // 少一位
+            "imported-ba7816bf8f012",  // 多一位
             "imported-20261206041500", // 少了中间那个 '-'
-            "imported-",             // 空尾
-            "imported",              // 连前缀都不完整
-            "1.2.3",                 // 真版本不是令牌
-            "imported-zzzzzzzzzzzz", // 非十六进制
+            "imported-",               // 空尾
+            "imported",                // 连前缀都不完整
+            "1.2.3",                   // 真版本不是令牌
+            "imported-zzzzzzzzzzzz",   // 非十六进制
         ] {
             assert!(!is_imported_token(bad), "{bad:?} 不该被认成导入令牌");
         }

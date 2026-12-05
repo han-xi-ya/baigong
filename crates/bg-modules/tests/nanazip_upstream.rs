@@ -306,7 +306,7 @@ fn to_release(u: &'static Upstream) -> Release {
     }
 }
 
-/// 1) 资产名形制:每个入列版本的命中资产**逐字**等于 `NanaZip_<tag>.msixbundle`
+/// 判据 1) 资产名形制:每个入列版本的命中资产**逐字**等于 `NanaZip_<tag>.msixbundle`
 /// (大小写、下划线、`.msixbundle` 后缀都是证物的一部分),且与 spec 前后缀常量拼出的
 /// 形状一致;整个取证窗口里 20 个四段 stable tag 无一例外,拒因也必须落在预期的那一重闸上。
 #[test]
@@ -355,7 +355,7 @@ fn asset_name_shape_matches_every_current_stable_release() {
     }
 }
 
-/// 2) 形状预筛的松紧边界:spec 的 glob 必须**只**放行 `NanaZip_*.msixbundle`,
+/// 判据 2) 形状预筛的松紧边界:spec 的 glob 必须**只**放行 `NanaZip_*.msixbundle`,
 /// 把同 release 并列的 preview 整套、历史包族名形制、`NanaZipPackage_*` 预安装包、
 /// License `.xml`、`_Binaries.zip`、`_DebugSymbols.*`、`.cer` 全挡在外面。
 /// (取证事实:stable 7.0.1832.0 起一个 release 就挂着两套 msixbundle —— 靠 glob 选档
@@ -369,7 +369,7 @@ fn prefilter_glob_admits_only_the_stable_bundle_shape() {
     );
     let mut admitted = 0usize;
     for x in CORPUS.iter().flat_map(|u| u.assets) {
-        let hit = glob_match(&pat, x);
+        let hit = glob_match(pat, x);
         let is_stable_bundle = x.starts_with("NanaZip_") && x.ends_with(".msixbundle");
         assert_eq!(hit, is_stable_bundle, "{x}: glob 判据走偏");
         assert!(
@@ -394,7 +394,7 @@ fn prefilter_glob_admits_only_the_stable_bundle_shape() {
     );
 }
 
-/// 3) 摘要口径:GitHub `digest` 与**发布正文**的 SHA-256 互不为来源却同值 ⇒ "官方摘要"成立;
+/// 判据 3) 摘要口径:GitHub `digest` 与**发布正文**的 SHA-256 互不为来源却同值 ⇒ "官方摘要"成立;
 /// 上游正文还按资产名成对点名(`MSIX Package:` / `License XML:` / `Portable package:`)。
 /// 反过来,没有 `digest` 的旧线必须落到"无摘要"档并被硬闸整版拒 —— 不许拿别处的数补位。
 #[test]
@@ -444,7 +444,7 @@ fn official_digest_is_cross_confirmed_by_release_body() {
     }
 }
 
-/// 4) 双层 bundle 的架构规则:百工侧做的是**可用性判定**,不是选档 ——
+/// 判据 4) 双层 bundle 的架构规则:百工侧做的是**可用性判定**,不是选档 ——
 /// 整包原样缓存、整包交给部署栈(x64 与 arm64 并列时由 Windows 挑内层包),
 /// 所以"两个架构都在"与"只有 x64"走同一条放行路径,只有纯 arm 才拒。
 /// 上游侧的架构证据只到资产名(`NanaZipPackage_<v>_x86_x64_arm64.msixbundle`,2021-2023):
@@ -488,7 +488,7 @@ fn architecture_gate_is_availability_not_selection() {
     );
 }
 
-/// 5) 身份三元组现值:与**两个**互不为来源的证物对齐 ——
+/// 判据 5) 身份三元组现值:与**两个**互不为来源的证物对齐 ——
 /// a. 本机在册包(Store 签名,版本 == 当前上游 stable tag)的 Publisher / Applications Id / AUMID;
 /// b. 上游历史资产名 `40174MouriNaruto.NanaZip_<ver>_gnj4mf6z9tkrc.msixbundle` 里自带的
 ///    包名 + 发布者哈希后缀(与本机注册无关,证的是"上游侧同名同哈希")。

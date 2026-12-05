@@ -238,18 +238,18 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
                 // 兜底令牌 manager.go:368-376,版本目录出现新条目即可回读),
                 // 不是投递消息——不许退化到默认档 Unprovable 反过来说"无法确认"。
                 proof_class: ProofClass::SyncReceipt,
-                // scope=Version:宾语是"某一个版本的落位"(airsnip 同判,导入前
-                // 运行中拒绝是 hanxi 硬前置 service.go:328-331「Rufus 正在运行,
-                // 请先退出再导入」——external 态同拒,同处判据含 StateExternal)。
-                scope: bg_artifact::spec::ActionScope::Version,
-                served: ActionSupport::Unwired,
+                // scope=Module(2026-12-06 与 airsnip 同批改口,理由同档:版本是导入的**产出**
+                // 不是宾语,挂 Version 时"百工什么都没装"这一档没有行可点,而那正是导入的唯一用处)。
+                // 运行中拒绝仍是硬前置(hanxi service.go:328-331「Rufus 正在运行,请先退出再导入」,
+                // external 态同拒)——那条在 importctl 的守卫里,不靠作用面表达。
+                scope: bg_artifact::spec::ActionScope::Module,
+                served: ActionSupport::Wired,
                 title_for: vec![
                     ("absent".into(), "收纳本机已有的 Rufus 便携 exe 或所在目录(源旁 rufus.ini 若在场,便携配置一并迁入)".into()),
                     ("stopped".into(), "收纳本机已有的 Rufus 便携 exe(官方形制:rufus.exe / rufus-版本p.exe;非 x64 架构变体与 .sig 拒收)".into()),
                     ("running".into(), "Rufus 正在运行,请先退出再导入(运行中的 exe 被系统独占,拷贝必然失败)".into()),
-                    ("external".into(), "检测到外部 Rufus 实例在运行,请先退出再导入(运行中的 exe 被系统独占)".into()),
+                    ("external".into(), "检测到外部 Rufus 实例在运行,请先退出再导入(运行中的 exe 被系统独占,拷贝会当场失败)".into()),
                 ],
-                ..Default::default()
             },
             // 「打开位置」钮(rufus.ts:10-12 注「「打开位置」钮依赖已装版本清单」+
             // :69-72 runOpenDir;service.go:361-380 OpenDir 只收目录)与

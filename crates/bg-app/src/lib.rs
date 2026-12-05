@@ -32,6 +32,10 @@ pub struct Core {
 
 pub mod bootstrap;
 pub mod host_view;
+/// 导入本机已装副本的引擎件(D52 批 B):源目录闸 + 复制事务 + 账本落笔 + 话术单源。
+/// dispatch 臂在 `bootstrap::hosted_action` 的 `"import_local"`;能力位由各模块 spec 的
+/// `ToolAction::served` 决定(装配根不另起名单)。
+pub mod importctl;
 /// D33 在跑安装的取消位登记表(装配根一半;引擎侧消费位在 bg-artifact)。
 pub mod installctl;
 pub mod pkgchan;

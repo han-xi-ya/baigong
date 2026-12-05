@@ -292,6 +292,17 @@ pub async fn activate(spec: &'static Spec, probe: Arc<dyn PackageProbe>) -> Repl
 /// 这一半步里**不该有**的动作:一律给可分辨的拒语,不返回成功。
 /// 文案里点名"哪一半没接",机主才知道不是坏了而是还没做。
 pub fn refuse(spec: &Spec, method: &str) -> Reply {
+    // **闸**:这句拒语只属于"这条形态根本没有对象"的动词(启动/停止/唤窗)。
+    // 装/卸/删缓存/激活 2026-12-06 批 A 已落装配根,走到这里就是分叉漏了一条 ——
+    // 宁可当场炸,也不要给屏上一句"还没做"的假事实(档案 #28/#41 同族)。
+    debug_assert!(
+        !matches!(
+            method,
+            "安装" | "卸载" | "删除安装包缓存" | "packages.remove_cache" | "激活"
+        ),
+        "已接线的动词不许走 refuse:method={method:?} module={}",
+        spec.id
+    );
     Reply::err(format!(
         "{} 是包渠道形态(MSIX):{} 的接线还没做(包渠道零托管进程,启停/唤窗没有对象;\
          已接的是 安装 / 卸载 / 删缓存 / 激活,见 TASKS-NANAZIP.md §8)",

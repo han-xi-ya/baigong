@@ -289,13 +289,21 @@ fn spec_declares_package_channel_facts() {
     );
     // 落位面如实留空(该形态没有这些事实,不是漏填)
     assert!(s.layout.anchor.is_empty() && s.layout.tree_prefix.is_empty());
-    // 唯一声明的第四个动词在只读半步里**未接线** → 不下发、不执行
+    // 唯一声明的第四个动词:**2026-12-06 批 A 已接线** → 下发、可执行
+    // (装配根 `bootstrap::hosted_action_package` 的 `"packages.remove_cache"` 臂 →
+    //  `pkgchan::remove_cache`;类型化命令 `HostedCommand::RemoveCache{version}`;
+    //  离线闸 `bg-app/tests/msix_orchestration.rs`)。这条断言在只读半步时期钉的是
+    //  "未接线不许标可用",接线落地后必须跟着翻向 —— 否则它就成了"把能用的钉成不能用"。
     let a = s
         .actions
         .iter()
         .find(|a| a.id == "packages.remove_cache")
         .expect("remove_cache 必须在动作表里");
-    assert_eq!(a.served, ActionSupport::Unwired, "未接线就不许标成可用");
+    assert_eq!(
+        a.served,
+        ActionSupport::Wired,
+        "装卸链已落地,能力位必须跟着进场"
+    );
     assert_eq!(a.proof_class, ProofClass::SyncReceipt);
 }
 

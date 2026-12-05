@@ -284,8 +284,8 @@ fn capabilities_carry_the_new_action_rows() {
         "下发条数必须等于可服务条数(多一条 = 假入口,少一条 = 闸太狠)"
     );
     assert!(
-        !rows.iter().any(|r| r["id"] == "import_local"),
-        "未接线的 import_local 不得下发"
+        rows.iter().any(|r| r["id"] == "import_local"),
+        "import_local 已接线(2026-12-06 批 B:装配根 importctl)⇒ 必须下发;能力位与实现面同源,不许分家"
     );
     let cs = rows
         .iter()
@@ -427,9 +427,11 @@ fn storage_actions_refuse_honestly_when_nothing_is_installed() {
             "未装时的拒绝不许落账"
         );
 
-        // import_local:能力位 Unwired → 引擎不接管(bootstrap::hosted_action 的闸门),
-        // 原样落方言层拿**给人看的中文**拒语(宁拒不假;旧回执是
-        // `unknow airsnip dialect method: import_local`,半英文 + 拼写错误,2026-12-04 机主截图)
+        // import_local:**2026-12-06 批 B 起由装配根接管**(引擎件 importctl)。
+        // 这条闸的原意不变 —— 拒语必须是给人看的中文、不许裸抛英文、失败话术不许含"成功"
+        // (旧回执是 `unknow airsnip dialect method: import_local`,半英文 + 拼写错误,
+        // 2026-12-04 机主截图)—— 只是来源从方言层换成装配根:这里 `args` 是 Null,
+        // 没给 `path` 就不许猜一个目录去复制,拒语要**点名缺哪一位宾语**。
         bootstrap::dispatch(
             &core,
             Command::Module {
@@ -446,10 +448,14 @@ fn storage_actions_refuse_honestly_when_nothing_is_installed() {
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         let err = v["error"]
             .as_str()
-            .unwrap_or_else(|| panic!("import_local 必须到达方言层回执面(不假装成功),实得 {v}"));
+            .unwrap_or_else(|| panic!("import_local 缺宾语必须拒手(不假装成功),实得 {v}"));
         assert!(
-            err.contains("import_local"),
-            "拒语要保留可诊断的技术信息(方法名):{err}"
+            err.contains("args.path"),
+            "拒语要保留可诊断的技术信息(缺的是哪一位参数):{err}"
+        );
+        assert!(
+            !err.contains("还没有接上实现") && !err.contains("dialect method"),
+            "已接线的动词不许再落回方言层'没接线'那句拒语(旧读数冒充现状,档案 #41):{err}"
         );
         assert!(
             err.chars()
@@ -686,13 +692,21 @@ fn module_action_and_hosted_share_the_permit() {
 fn row_scoped_actions_are_declared_on_the_spec_surface() {
     use bg_artifact::spec::ActionScope;
     let spec = bg_modules::airsnip::spec();
-    for id in ["set_active", "uninstall", "import_local"] {
+    for id in ["set_active", "uninstall"] {
         assert_eq!(
             action(id, &spec.actions).scope,
             ActionScope::Version,
             "{id} 的宾语是某一个版本,必须在 spec 上声明成 Version"
         );
     }
+    // **import_local 反过来**(2026-12-06 批 B 接线时改口,理由留档在 airsnip spec):
+    // 版本是导入的**产出**不是宾语;挂 Version 时钮只落在版本行上,而"本机装了、百工什么都没装"
+    // 这一档(导入的唯一用处)根本没有行可点。所以它必须留在 Module 作用面。
+    assert_eq!(
+        action("import_local", &spec.actions).scope,
+        ActionScope::Module,
+        "import_local 的宾语是源目录,作用面必须是 Module(否则这条动作锁死在最该用它的场景之外)"
+    );
     // 全局动作不许被顺手标成 Version(标了就是"给它塞一个没意义的版本参数")
     // `pin` 不在名单里:它 2026-12-04 起不在声明面(机主「不要贴图按钮」),
     // 动作不在声明面上,"作用面"就没有宾语可问。贴图若被加回声明面,
@@ -741,13 +755,13 @@ fn capabilities_publish_the_scope_key() {
     assert_eq!(need("uninstall"), "version");
     assert_eq!(need("open_repo"), "module");
     assert_eq!(need("open_dir"), "module");
-    // `create_shortcut` 已撤下声明,连 scope 键都不该有(下发面没有这一行 = UI 无从渲染);
-    // 同一条判据也挡掉了未接线的 import_local
+    // import_local 接线后走 Module 作用面(源目录不是版本),下发必须带这一位 ——
+    // UI 靠它决定这颗钮摆工具条还是摆版本行,不靠 id 名单猜(判据单源在 spec)
+    assert_eq!(need("import_local"), "module");
+    // `create_shortcut` 已撤下声明,连 scope 键都不该有(下发面没有这一行 = UI 无从渲染)
     assert!(
-        !rows
-            .iter()
-            .any(|r| r["id"] == "create_shortcut" || r["id"] == "import_local"),
-        "撤下/未接线的动作不得出现在下发面:{:?}",
+        !rows.iter().any(|r| r["id"] == "create_shortcut"),
+        "撤下声明的动作不得出现在下发面:{:?}",
         rows.iter()
             .filter_map(|r| r["id"].as_str())
             .collect::<Vec<_>>()

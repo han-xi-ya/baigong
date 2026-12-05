@@ -557,6 +557,11 @@ async fn hosted_action(
                 "open_dir" | "create_shortcut" | "set_active" | "uninstall" => {
                     Some(Reply::err(format!("落位目录不可判读：{e}")))
                 }
+                // 导入要往托管根里**写**,读不出落位根就不知道往哪写、也判不了"源目录
+                // 在不在托管根之内"(那条闸依赖根路径)——一律不动手,零创建。
+                "import_local" => Some(Reply::err(format!(
+                    "落位目录不可判读，导入不落笔：{e}（导入要写托管根，读不出根路径就没有安全落点）"
+                ))),
                 // 强杀:目录判读不出来就无从知道"外部实例跑在哪",一律拒手不猜
                 m if m == crate::host_view::TERMINATE_ACTION => {
                     Some(Reply::ok(&serde_json::json!({
@@ -650,6 +655,33 @@ async fn hosted_action(
                 Err(e) => Reply::err(format!("打开仓库页面失败：{e}")),
             },
         }),
+        // ── 导入本机已装副本(D52 批 B;引擎件在 [`crate::importctl`])──
+        // 宾语是**源目录**不是版本号:版本是导入的**产出**,所以这条不走
+        // `version_or_refuse`(那会把"选哪一版"的语义塞给一个还没有版本的动作)。
+        // 顺序判据都在 importctl 里(先开单再守卫、运行中零创建、重解析点拒、自我导入拒);
+        // 这里只补装配根该说的两句:没有宾语、以及读不出落位根时不许动手。
+        "import_local" => {
+            let Some(src) = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            else {
+                return Some(Reply::err(format!(
+                    "{} 导入必须指名本机原件目录(args.path)——不给宾语就不导入,更不会替你猜一个目录",
+                    spec.name_cn
+                )));
+            };
+            let out = crate::importctl::import(
+                core,
+                &crate::importctl::ImportRequest {
+                    module_id: spec.id,
+                    source: std::path::PathBuf::from(src),
+                },
+            );
+            // 拒/败档由 payload 自带 `ok:false` + `refused` 标签(话术单源 importctl),
+            // 这里不再另起一份 Reply::err —— 两条出口写同一事实就是档案 #2 那一族。
+            Some(Reply::ok(&out.payload(spec)))
+        }
         "set_active" => {
             let Some(_permit) = HostedPermit::acquire(core, spec.id) else {
                 return Some(busy_note(spec.name_cn));

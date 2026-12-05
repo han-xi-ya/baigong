@@ -14,6 +14,8 @@ pub mod registry;
 pub mod trait_;
 
 pub mod airsnip;
+// bcu = 双层锚点(外层启动器/内层 win-x64 真身)+ 提权未接线首家:判据与实测缺口单源在 `bcu/spec.rs` 头注。
+pub mod bcu;
 pub mod flclash;
 pub mod frpc;
 // nanazip = 包渠道形态(MSIX)首家:2026-12-04 D39「只读半步」进编译(注册查询/三态/激活/雷达),

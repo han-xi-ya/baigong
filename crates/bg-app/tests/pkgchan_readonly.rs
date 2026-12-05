@@ -223,22 +223,44 @@ fn activate_requires_registration_first() {
 /// 装卸链未接线的动词:**拒绝而不是假成功**,且话术点名"哪一半没接"。
 #[test]
 fn unwired_verbs_refuse_with_the_missing_half_named() {
-    for verb in ["安装", "卸载", "启动", "停止"] {
+    // **2026-12-06 批 A 后收窄**:名单里只剩 启动/停止。安装与卸载已经接上真链
+    // (`bootstrap::hosted_action_package` + `pkgchan::install_from_bundle/uninstall`),
+    // 原来这条把"安装/卸载"也圈进来是**侥幸绿**:refuse 的措辞里带着"已接的是 安装 / 卸载 /
+    // 删缓存 / 激活",`err.contains("安装")` 因此恒真 —— 一条恒真的断言不钉任何事实,
+    // 与档案 #39(数错符号就造假案)同族。名单按现状收窄,判据跟着变严。
+    for verb in ["启动", "停止"] {
         let reply = bg_app::pkgchan::refuse(nanazip(), verb);
         let err = reply.0["error"].as_str().unwrap_or_default();
         assert!(err.contains(verb), "{verb} 的拒语要认得出是哪颗钮:{err}");
         assert!(err.contains("还没做"), "不许把未接线说成失败:{err}");
         assert!(err.contains("MSIX"), "要说清形态:{err}");
     }
+    // 反向闸:已接的四条**不该**再落到这句拒语上 —— 判据落在 `refuse` 里的
+    // `debug_assert`(见 pkgchan.rs),另有 `#[should_panic]` 用例钉住。
+    // 这里刻意不写"拒语文本里不许出现'安装'"那种断言:那句话在拒语的括号里恒在场,
+    // 断言会绿得没有意义(上一条注释说的就是这个坑)。
+}
+
+/// **已接线的动词不许走 `refuse`**:包渠道的装/卸/删缓存/激活四条 2026-12-06 已落装配根,
+/// 再落进这句"接线还没做"就是拿旧读数给屏上撒谎。`refuse` 里的 `debug_assert` 当场炸,
+/// 这条用例钉住"炸"这个行为(debug 构建是测试构建,所以闸吃得到)。
+#[test]
+#[should_panic(expected = "已接线的动词不许走 refuse")]
+fn wired_verbs_never_reach_the_unwired_refusal() {
+    let _ = bg_app::pkgchan::refuse(nanazip(), "安装");
 }
 
 /// 缺席判据的源头:包渠道 = 装卸未接线;解包形态 = 照旧可用。
 /// 这一位直接决定 UI 摆不摆「安装」钮与启停整块(漏一处就是假钮或凭空少钮)。
 #[test]
 fn channel_wired_bit_matches_form() {
+    // **2026-12-06 批 A 翻向**:包渠道装卸链已落装配根(`pkgchan::{preflight_install,
+    // install_from_bundle, uninstall, remove_cache}` + `bootstrap::hosted_action_package`,
+    // 闸在 `msix_orchestration.rs` 27 条)。这条断言原来钉的是"没接就不许标可用",
+    // 现在钉的是反面:**接了就不许继续标不可用**(反向谎报同样是把界面与实现分家)。
     assert!(
-        !bg_app::host_view::install_chain_wired(nanazip()),
-        "包渠道的装卸链还没接,不能标成可用"
+        bg_app::host_view::install_chain_wired(nanazip()),
+        "包渠道装卸链已接线,继续报 false 就是把能用的说成不能用"
     );
     assert!(
         bg_app::host_view::install_chain_wired(bg_modules::airsnip::spec()),
@@ -339,9 +361,9 @@ fn capabilities_report_the_package_channel_shape() {
     assert!(
         caps["actions"]
             .as_array()
-            .map(|a| a.is_empty())
+            .map(|a| a.len() == 1 && a[0]["id"] == "packages.remove_cache")
             .unwrap_or(false),
-        "唯一声明的 remove_cache 是 Unwired → 一条都不许下发:{caps:?}"
+        "remove_cache 已接线(2026-12-06 批 A)⇒ 只许下发这一颗,别的动词一条都不许出现:{caps:?}"
     );
     // 对照:解包形态也不能被"顺手"改成 true —— frpc 是无窗 CLI,它的主窗位同样是 false。
     // (这条不是走过场:它钉的是"这一位来自 spec,不来自形态判据";若哪天有人拿

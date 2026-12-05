@@ -177,8 +177,10 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
             // 那是**卸载**的运行中守卫话术,不属于本动作,不挪用(前端无实证 = 不编)
             title_for: Vec::new(),
             // scope 不写 = Module(flclash 本轮没有行级动作;不替没验证过的判据编值)
-            // 能力位:BG 侧导入链未落地(全仓 grep 不到 import_local 的 handler),同 airsnip 同档
-            served: ActionSupport::Unwired,
+            // 能力位:**已接线**(2026-12-06,D52 批 B)——引擎件 `bg_app::importctl`,
+            // dispatch 臂在 `bootstrap::hosted_action` 的 `"import_local"`;离线闸
+            // `bg-app/tests/import_local.rs`。判据:装配根有真 handler 才许标 Wired。
+            served: ActionSupport::Wired,
             ..Default::default()
         },
         // ── 结束外部实例(强杀,D23)──

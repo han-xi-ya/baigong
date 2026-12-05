@@ -242,7 +242,15 @@ pub const BAND_SLOTS: &[(&str, &str)] = &[
 /// 与既有纪律「明知未接线还标成可用就是谎报」同一条(`ActionSupport::Unwired`)。
 /// 接线完成后把本函数改成"按通道的实际实现档判定"即可,UI 与泵零改动。
 pub fn install_chain_wired(spec: &Spec) -> bool {
-    !crate::pkgchan::is_package_channel(spec)
+    // 2026-12-06 改口:D35/D36 的包渠道装卸链已落装配根(`pkgchan::install_from_bundle`/
+    // `uninstall`/`remove_cache` + `bootstrap::hosted_action_package`,离线闸
+    // `bg-app/tests/msix_orchestration.rs` 27 条)。这条判据原先硬编码成"包渠道 = 没接",
+    // 那是 D39 只读半步时期的实况;**继续返回 false 就变成反向谎报**(把能用的说成不能用)。
+    // 判据的正确形状 = 实现面在场,而实现面是编译期在场的(装配根直接调 pkgchan),
+    // 所以这里对两种形态都放行。函数保留的理由:它是 UI/泵读这一事实的**唯一入口**
+    // (`bootstrap.rs` 下发键 `install_wired`),将来某家真要按模块收口,改这一处。
+    let _ = spec;
+    true
 }
 
 /// 单条动作的能力位读数(**比较只写在这一处**):`Wired` = 有真 handler。
@@ -1275,17 +1283,18 @@ mod tests {
     #[test]
     fn capabilities_actions_carry_proof_fields() {
         let root = std::path::Path::new("D:\\bg-data");
-        // flclash 的唯一一个动作 import_local 能力位是 Unwired(2026-12-04 与 airsnip 同档,
-        // hanxi service.go:336-344 的同步回执在 BG 侧还没有实现)→ **整条下发列表为空**。
-        // 这条断言同时证明能力位不是"airsnip 专用黑名单":换个模块,同一条判据照样挡。
+        // flclash 的唯一动作 import_local **已接线**(2026-12-06 批 B:引擎件 importctl +
+        // bootstrap 的 `"import_local"` 臂)⇒ 这颗钮现在必须下发。留这条断言的理由不是
+        // 怀旧:它是"能力位不是 airsnip 专用黑名单"的反证位 —— 判据翻向时这里必须跟着翻,
+        // 否则等于拿旧读数当现状(踩坑档案 #41)。
         let cap = capabilities(bg_modules::flclash::spec(), root);
         assert!(
-            !cap["actions"]
+            cap["actions"]
                 .as_array()
                 .expect("actions 必须是数组")
                 .iter()
                 .any(|a| a["id"] == "import_local"),
-            "未接线的 flclash import_local 不得下发:{}",
+            "已接线的 flclash import_local 必须下发(判据单源 = ToolAction::served):{}",
             cap["actions"]
         );
         assert!(
@@ -1525,9 +1534,21 @@ mod tests {
     /// 唯一的动作消费面,它过滤掉了,工具条与版本行就**共用同一个判据**(旧
     /// `hosted-console.slint::BandActions.claimed()` 只挡工具条,是那颗必败钮漏进
     /// 版本行的根因)。
+    ///
+    /// 靶子从"某家模块今天恰好有一条 Unwired"换成**当场构造**:2026-12-06 批 B 把
+    /// airsnip/flclash/rufus 的 `import_local` 全翻成 Wired 之后,在册模块里已经没有
+    /// Unwired 动作可借 —— 借不到不等于闸没了,所以这里自己造一条。
+    /// (踩坑档案 #41 的反面用法:判据不许寄生在别人的现状读数的缝隙里。)
     #[test]
     fn capabilities_publish_only_serviceable_actions() {
-        let spec = bg_modules::airsnip::spec();
+        let mut spec = bg_modules::airsnip::spec().clone();
+        let target = spec
+            .actions
+            .iter_mut()
+            .find(|a| a.id == "import_local")
+            .expect("airsnip 声明面必须留着 import_local(台账不许丢)");
+        target.served = bg_artifact::spec::ActionSupport::Unwired;
+        let spec = &spec;
         let cap = capabilities(spec, std::path::Path::new("D:\\bg-data"));
         let rows = cap["actions"].as_array().expect("actions 必须是数组");
         let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
@@ -1541,7 +1562,7 @@ mod tests {
         assert_eq!(
             unwired,
             vec!["import_local"],
-            "airsnip 未接线的动作必须逐条可枚举(改成 Wired 前先补 handler)"
+            "构造的未接线动作必须逐条可枚举(这条是闸的前提,不是模块现状)"
         );
         // ② 它们一条都不在下发列表里
         for id in &unwired {
@@ -2632,6 +2653,30 @@ mod nav_presentation_tests {
         category: "system",
         description: "安装、升级和卸载 NanaZip 官方 stable MSIX 完整版",
     };
+    const RUFUS: CatalogEntry = CatalogEntry {
+        id: "rufus",
+        name_cn: "Rufus 启动盘",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        category: "system",
+        // 单源 = hanxi catalog.go:477 按 registry 的裁剪口径预裁(「：」后丢弃);
+        // 泵不再截第二次(D32 纪律,判据在 bg-modules/src/registry.rs 的 description 字段 doc)。
+        description: "托管 USB 启动盘制作工具 Rufus",
+    };
+    const BCU: CatalogEntry = CatalogEntry {
+        id: "bcu",
+        name_cn: "BC 卸载工具",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        category: "system",
+        // 单源 = hanxi catalog.go:33 按 registry 的裁剪口径预裁(「：」后丢弃);
+        // 泵不再截第二次(D32 纪律,判据在 bg-modules/src/registry.rs 的 description 字段 doc)。
+        description: "收纳批量卸载工具 Bulk Crap Uninstaller",
+    };
     const HEUKMS: CatalogEntry = CatalogEntry {
         id: "heukms",
         name_cn: "HEU KMS",
@@ -2654,7 +2699,7 @@ mod nav_presentation_tests {
     };
     fn full() -> Vec<&'static CatalogEntry> {
         vec![
-            &FRPC, &FLCLASH, &AIRSNIP, &OPENIDEA, &NANAZIP, &HEUKMS, &TOYS,
+            &FRPC, &FLCLASH, &AIRSNIP, &OPENIDEA, &NANAZIP, &RUFUS, &BCU, &HEUKMS, &TOYS,
         ]
     }
     fn item(id: &str, status: &str) -> UiNavItem {
@@ -2764,7 +2809,7 @@ mod nav_presentation_tests {
                 .unwrap_or_default()
         };
         assert_eq!(by("network"), ["flclash", "frpc"]);
-        assert_eq!(by("system"), ["nanazip"], "hidden 不进六组");
+        assert_eq!(by("system"), ["bcu", "nanazip", "rufus"], "hidden 不进六组");
         assert_eq!(by("desktop"), ["airsnip"]);
         assert_eq!(by("developer"), ["openidea"]);
         assert_eq!(by("efficiency"), Vec::<String>::new(), "空组在场且计数 0");

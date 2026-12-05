@@ -34,14 +34,15 @@ pub struct CatalogEntry {
     /// AirSnip";flclash :165 → "收纳 Clash 系代理客户端 FlClash";frpc :177 →
     /// 全句无分隔符直录;nanazip :321 → 全句直录;openidea :333 →
     /// "收纳 OpenIDEA(Rust 内核、IntelliJ 风格 IDE)"(括号是身份,留);
-    /// rufus :477 → "托管 USB 启动盘制作工具 Rufus"(「：」后是子功能列举,按口径丢弃)。
+    /// rufus :477 → "托管 USB 启动盘制作工具 Rufus"(「：」后是子功能列举,按口径丢弃);
+    /// bcu :33 → "收纳批量卸载工具 Bulk Crap Uninstaller"(同口径,「：」后丢弃)。
     pub description: &'static str,
 }
 
 // Serialize 手写而非 derive:C13/N9 要在下发 JSON 里多带一枚计算键
 // `icon = icon_track(id)`(三轨口径,见下),而 **不许**把字段补进各模块
 // spec.rs 的 ENTRY 字面量(装配根文件由主会话收口,在册每家 +1 行会撞车:
-// 现为六处 —— airsnip/flclash/frpc/nanazip/openidea/rufus)。
+// 现为七处 —— airsnip/bcu/flclash/frpc/nanazip/openidea/rufus)。
 // 表住在 registry = 单源仍在目录侧;新增结构字段时 Wire 必须同步补键
 // (漏键 = 目录消费方拿到没有 icon 的旧形制,回归闸 catalog-serializes-icon 钉住)。
 impl serde::Serialize for CatalogEntry {
@@ -358,7 +359,7 @@ mod tests {
         let reg = Registry::from_inventory();
         let json = serde_json::to_value(reg.catalog()).unwrap();
         let arr = json.as_array().unwrap();
-        assert_eq!(arr.len(), 6);
+        assert_eq!(arr.len(), 7);
         for e in arr {
             let id = e["id"].as_str().unwrap();
             assert_eq!(
@@ -409,7 +410,8 @@ mod tests {
             "安装、升级和卸载 NanaZip 官方 stable MSIX 完整版"
         ); // catalog.go:321
         assert_eq!(desc("rufus"), "托管 USB 启动盘制作工具 Rufus"); // catalog.go:477
-           // 在册即非空,且**不等于**名称或组题(拿合成句/名字冒充说明 = 这条钉死)
+        assert_eq!(desc("bcu"), "收纳批量卸载工具 Bulk Crap Uninstaller"); // catalog.go:33
+                                                                           // 在册即非空,且**不等于**名称或组题(拿合成句/名字冒充说明 = 这条钉死)
         for e in reg.catalog() {
             assert!(
                 !e.description.is_empty(),
@@ -429,11 +431,13 @@ mod tests {
     #[test]
     fn inventory_collects_skeleton_modules() {
         let reg = Registry::from_inventory();
-        // 六个已注册样例必须都在(nanazip = 包渠道形态首家,2026-12-04 只读半步进编译;
-        // rufus = 裸 EXE 交付形态首家,D52 批 B 2026-12-06)
-        for id in ["openidea", "frpc", "airsnip", "flclash", "nanazip", "rufus"] {
+        // 七个已注册样例必须都在(nanazip = 包渠道形态首家,2026-12-04 只读半步进编译;
+        // rufus = 裸 EXE 交付形态首家,D52 批 B 2026-12-06;bcu = 双层锚点首家,同日同批)
+        for id in [
+            "openidea", "frpc", "airsnip", "flclash", "nanazip", "rufus", "bcu",
+        ] {
             assert!(reg.get(id).is_some(), "module {id} 未注册");
         }
-        assert_eq!(reg.len(), 6);
+        assert_eq!(reg.len(), 7);
     }
 }

@@ -367,19 +367,22 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         // **能力位 = Unwired**:BG 侧导入链要文件选择器 + PE FileVersion 探测 + 版本令牌 +
         // 账本落位,整块未落地(本轮不做,工作量独立),`bg-app::bootstrap::hosted_action` 里
         // grep 不到这条动词的 handler,方言层 `AirSnip::rpc` 也没有 → 点了必败。
-        // 声明面留着它(这是 hanxi 早就有的服务面,是"该有什么"的台账),渲染与执行由
-        // 能力位一起出局:`host_view::capabilities` 不下发 → 工具条与版本行都拿不到这颗钮;
-        // `bootstrap::hosted_action` 不接管 → 任何直接调用都落到方言层的中文拒语。
-        // 接线完成后把本条改成 `ActionSupport::Wired` 即回显,UI 零改动。
+        // 【2026-12-06 更正】上面那句作废:导入链已落地 —— 引擎件 `bg_app::importctl`,
+        // dispatch 臂在 `bootstrap::hosted_action` 的 `"import_local"`,离线闸
+        // `bg-app/tests/import_local.rs`。声明面保留的理由不变(hanxi 早就有的服务面),
+        // 但渲染与执行现在由能力位一起**进场**:`host_view::capabilities` 下发这颗钮,
+        // 装配根接管这条动词(不再落方言层拒语)。
         ToolAction {
             id: "import_local".into(),
             label: "导入本机已有版本".into(),
             proof_class: ProofClass::SyncReceipt,
-            // **scope = Version**:导入的宾语是"某一个版本目录"(hanxi `ImportLocal(srcDir)`
-            // 收进来的就是某个版本的落位);声明成行级动作后,UI 只会在拿得到版本号的行上出钮,
-            // 引擎也拒绝无版本的导入请求 —— 作用面现在就写对,接线时不必靠回落猜。
-            scope: ActionScope::Version,
-            served: ActionSupport::Unwired,
+            // **scope = Module**(2026-12-06 从 Version 改过来,改的理由要留档):
+            // 版本是导入的**产出**,不是宾语 —— 挂 Version 作用面时钮只落在版本行上,
+            // 而"机主本机装了、百工什么都没装"这一档(恰是导入的唯一用处)根本没有行可点,
+            // 等于把这条动作锁死在它最该出现的场景之外。引擎侧也不走 `version_or_refuse`
+            // (它要的是 `args.path` 源目录);hanxi `ImportLocal(srcDir)` 收的同样是目录。
+            scope: ActionScope::Module,
+            served: ActionSupport::Wired,
             title_for: vec![
                 (
                     "absent".into(),

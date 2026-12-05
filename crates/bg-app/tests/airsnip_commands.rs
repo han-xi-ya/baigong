@@ -217,18 +217,23 @@ fn served_bit_and_execution_agree_per_verb() {
                 "{verb} 没走装配根的命令流程(回执缺 state 位):{v}"
             );
         }
-        // ② 仍未接线的动词必须**继续**拿方言层拒语:接上三颗钮不等于把闸拆了
+        // ② `import_local` 从"未接线"翻成"已接线"(2026-12-06 批 B:引擎件 importctl +
+        // bootstrap 的 `"import_local"` 臂)。这条闸的**用意不变** —— 能力位与执行面必须同一
+        // 事实 —— 只是方向翻了:现在它不许再拿方言层那句"还没有接上实现"(那是"没接线"的
+        // 事实,不是现状),而是必须走装配根、并在**没有宾语**时按装配根自己的判据拒手。
         let stale = act(&core, &mut sub, "airsnip", "import_local").await;
         assert!(
-            stale["error"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("还没有接上实现"),
-            "import_local 仍标 Unwired,执行面必须拒手:{stale}"
+            bg_app::host_view::serviceable(spec, "import_local"),
+            "import_local 的 handler 已落地,served 位必须跟着进场(判据单源 = ToolAction::served)"
+        );
+        let err = stale["error"].as_str().unwrap_or_default();
+        assert!(
+            !err.contains("还没有接上实现"),
+            "已接线的动词不许再拿'没接线'当拒语(旧读数冒充现状,踩坑档案 #41):{stale}"
         );
         assert!(
-            !bg_app::host_view::serviceable(spec, "import_local"),
-            "import_local 的 served 位不许被顺手改成 Wired"
+            err.contains("必须指名本机原件目录"),
+            "没给 args.path 就该由装配根拒手并点名缺哪一位:{stale}"
         );
         // ③ 名单没长出第三份:命令钮不进 MUTATING_ACTIONS(重拉由 state_changed 承载)
         for verb in &verbs {

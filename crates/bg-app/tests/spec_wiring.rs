@@ -274,11 +274,11 @@ fn flclash_dialect_surface_routes_from_assembly_root() {
         assert!(v["grace_ms"].is_null(), "flclash spec 档位 = None: {v}");
         assert_eq!(v["engine_default_grace_ms"], 2000);
 
-        // 动作 id `import_local`:路由可达(回执来自方言层 = 管道通)。
-        // **契约不一致点(已汇报)**:spec 声明了该动作,但 bg-modules 的
-        // FlClash::rpc 尚无 import_local handler(hanxi service.go:336-357 的
-        // ImportLocal 引擎面归 MsixInstallFlow2/后续波次),故回执如实是"未知方法"
-        // 错误——宁拒不假:钮不会拿到一个假装成功的回执。
+        // 动作 id `import_local`:**2026-12-06 批 B 起由装配根接管**(引擎件
+        // `bg_app::importctl`,臂在 `bootstrap::hosted_action`)。原来这段钉的是
+        // "回执来自方言层 = 路由可达、但实现没接上";现在钉的是反面:
+        // **不再落方言层**,而是由装配根按自己的判据拒手 —— 这里 `args` 是 Null,
+        // 没给 `path` 就不许猜一个目录去复制(宁拒不假:钮拿不到假装成功的回执)。
         bootstrap::dispatch(
             &core,
             Command::Module {
@@ -292,11 +292,14 @@ fn flclash_dialect_surface_routes_from_assembly_root() {
             panic!()
         };
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let err = v["error"].as_str().unwrap_or_default();
         assert!(
-            v["error"]
-                .as_str()
-                .is_some_and(|e| e.contains("import_local")),
-            "import_local 必须到达方言层回执面: {v}"
+            err.contains("必须指名本机原件目录"),
+            "import_local 必须由装配根点名缺哪一位宾语,不许再拿方言层'未知方法'搪塞: {v}"
+        );
+        assert!(
+            !err.contains("unknown frpc dialect method") && !err.contains("还没有接上实现"),
+            "已接线的动词不许落回方言层拒语(旧读数冒充现状,踩坑档案 #41): {v}"
         );
     });
 }

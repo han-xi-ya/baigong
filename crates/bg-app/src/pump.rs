@@ -1134,6 +1134,11 @@ fn typed_hosted_call(name: &str, arg: &str) -> Option<HostedCommand> {
         "uninstall" if !arg.is_empty() => Some(HostedCommand::Uninstall {
             version: arg.to_string(),
         }),
+        // 包渠道专用(D35):删上游安装包缓存。**必须带版本号** —— 无版本号的"删缓存"
+        // 语义不明(删全部?删当前?),一律不猜、不投(arg 空 → None → 不发命令)。
+        "remove_cache" if !arg.is_empty() => Some(HostedCommand::RemoveCache {
+            version: arg.to_string(),
+        }),
         "start" => Some(HostedCommand::Start),
         "stop" => Some(HostedCommand::Stop),
         "activate" => Some(HostedCommand::Activate),
@@ -1438,6 +1443,9 @@ fn action_name(call: &HostedCommand) -> &'static str {
         HostedCommand::Start => "启动",
         HostedCommand::Stop => "停止",
         HostedCommand::Activate => "唤窗",
+        // 包渠道专用(D35):删的是**上游安装包缓存**,不是卸载 —— 两件事绝不互相代做
+        // (hanxi `nanazip/service.go:166,348`:卸载后缓存仍保留,反过来删缓存也不动注册)。
+        HostedCommand::RemoveCache { .. } => "删除安装包缓存",
     }
 }
 
@@ -1937,9 +1945,13 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                 paint_install_rows(win, models, &module);
                 // B12:装卸是长任务,终态失败也要在人不在窗口前时看得见。**取消不是故障**,
                 // 单独走信息档(否则用户按了停止还被弹一条红色错误 = 又一份假账)。
+                // 2026-12-06 批 A:删缓存同样是长任务(收包 + 部署可能几分钟),它也在名单里 ——
+                // 少加一条就是"通知永远不出",人不在窗口前时那笔操作的终态无人知晓。
                 if matches!(
                     call,
-                    HostedCommand::Install { .. } | HostedCommand::Uninstall { .. }
+                    HostedCommand::Install { .. }
+                        | HostedCommand::Uninstall { .. }
+                        | HostedCommand::RemoveCache { .. }
                 ) {
                     balloon(
                         models,
@@ -2006,10 +2018,12 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                     refresh_runtime_icon(win, models, module.as_str());
                 }
                 // B12:装卸成功的这一刻就是终态事实(后面的静默重拉只是读新状态,
-                // 不重复出通知)。
+                // 不重复出通知)。删缓存同批进场(2026-12-06 批 A),理由同上。
                 if matches!(
                     call,
-                    HostedCommand::Install { .. } | HostedCommand::Uninstall { .. }
+                    HostedCommand::Install { .. }
+                        | HostedCommand::Uninstall { .. }
+                        | HostedCommand::RemoveCache { .. }
                 ) {
                     balloon(
                         models,
