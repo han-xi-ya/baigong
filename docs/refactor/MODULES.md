@@ -168,3 +168,19 @@
 | frpc 多项目 | hanxi 侧 `internal/modules/frpc/` 仅 `store.go`+`service.go`+`instance/*.go` 就 **1659 行**（不含 `version/`）；百工侧方言 `bg-modules/src/frpc/mod.rs:33` 的 `projects.list` 是**桩**（返回 `{projects: [], wired: false}`），且**全仓无消费点**（`grep projects.list crates/bg-app ui` 零命中） | 批 D 的 XL 件，**今晚不开**：一个夜里做不完 store+instance+配置生成三件，硬做只会留半截桩。桩本身没上屏 ⇒ 不构成谎报，但台账不许写"已接" |
 | 提权通路 | `bg_win32::elevate` 的 `run_elevated`/`is_elevated` 产品侧**零消费点**（2026-12-06 复核） | rufus/bcu 这类"管理员才动得了"的模块，能力位必须留 `Unwired` 直到装配根接上；先接通路再接模块，否则屏上会出现按下去没反应的钮 |
 | 页签件（N5） | `tab-strip.slint` 已交付并带 `TabStripProbe` 验收件，**产品路径无人实例化**（组件文件自述：`:279`） | frpc 多项目是它的第一个消费方 ⇒ 页签件在 frpc 之前仍是"已实施、无消费点"，不许按完成算 |
+
+### 6.3 台账纪律（2026-12-06 05:10 主会话实测；**引用前先重跑**，档案 #41）
+
+| 判据 | 实测命令 | 现值 | 影响 |
+|---|---|---|---|
+| 在册模块数 | `grep -c '^pub mod [a-z]' crates/bg-modules/src/lib.rs` 去掉 registry/trait_ | **7**（airsnip/bcu/flclash/frpc/nanazip/openidea/rufus） | 六处计数闸同源：`registry.rs` 两处、`dispatch_offline`、`ui_navigation` 的 `declaring+silent`、`terminate_action::ALL_COMPILED`(+1 包渠道)、`host_view` 假目录。加一家要**一次改全**，漏一处就红一条 |
+| 能力位翻向 | `grep -rn 'id: "import_local"' crates/bg-modules/src/*/spec.rs` | 四家声明（airsnip/flclash/rufus/bcu），**全部 Wired + scope=Module** | **教训：翻向要按"全表扫这个动词"做，不许按模块名单点名。** 上一提交翻了 3 家、漏了随后落地的 bcu ⇒ "指得到实现却不标 Wired"是反向谎报；`scope` 留 `Version` 更糟 —— `requires_version` 先把没宾语的请求拒掉，钮下发了也点不通 |
+| 提权通路 | `grep -rn 'run_elevated\|is_elevated' crates/bg-app crates/bg-process` | **零消费点**（只有 bg-win32 的定义） | 依赖提权的动作（如 bcu 的 `open_window`）能力位留 `Unwired`；**与提权无关的动作不许被这条误伤** —— 判据是"这条动作的实现面在不在"，指不到实现位置才 `Unwired` |
+| `requires_elevation` 全表 | `grep -n 'requires_elevation' crates/bg-modules/src/*/spec.rs` | **七家全 false**（airsnip/bcu/flclash/frpc/nanazip/openidea/rufus 逐行实测） | 这一位说的是"**装这一步**要不要管理员"，与"应用本身要不要管理员"（`Quirks::ELEVATE`）是两条轴（`spec::PortableZip::requires_elevation` 头注原话）。混了就会造出"装配根整条拒装"那种事故；rufus/bcu 两家同批接入，口径一致，无需裁决 |
+| `detached_ok` 全表 | `grep -n 'detached_ok' crates/bg-modules/src/*/spec.rs` | true = airsnip/bcu/flclash/openidea/rufus；**false 只有两家且各有硬因**：frpc 全模块 Detached/FollowOnExit 零命中（`frpc/spec.rs:60`）、nanazip 从不 spawn 受管进程（`nanazip/spec.rs:204`） | "默认就脱管"是机主可见的产品事实（上游开关默认 false ⇒ 冷启动即解除 JobObject 联动）；本可以脱管的模块填 false 等于把可见事实抹掉。这条是 BcuWire 全表实测后纠出来的，主会话第一版把它错记成 `requires_elevation`（**同一份 grep 结果读错列**，正是 #41 说的"读数要写清算的是哪一列"） |
+| 子任务临时物 | `git status --short` 里的 `?? .omgtmp/`、`?? .tmp-probe/` | 在飞件的取证中间物 | **不许提交、不许代删**（可能正在用）；交付时由子任务自己清，取证物一律落 OS 临时目录而非仓库 |
+
+**#41 的一个细化（04:57–05:10 两次同族误判）**：现状类断言有两个失效方向 ——
+① 引**四天前**的读数（派工单那次）；② 引**别人正在改的中途快照**当终态（BcuWire 报"rufus 填 true"那次：
+它 04:2x 读的是 RufusWire 未提交的 diff，随后 RufusWire 自己把它改成了 false）。
+两个方向的修法一样：**出手前当场重测，并写清测的是工作区还是 HEAD**（`git show HEAD:<文件>` 与 `<文件>` 是两个事实）。

@@ -151,8 +151,10 @@ pub static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| {
         settle_timeout_ms: None,
         // **默认就脱管**:"随 Hanxi 退出一起关闭"开关默认 false(hanxi `store.go:17、:26`),
         // `service.go:450` `Start(... Detached: !s.store.GetFollowOnExit())` ⇒ 冷启动即解除
-        // JobObject 退出联动。同族 airsnip/openidea/flclash 都填 true,唯一 false 的是 frpc
-        // (见 airsnip spec 那条的实证清单);填 false 等于把机主可见的产品事实抹掉
+        // JobObject 退出联动。**全表实测(2026-12-06,6 家在册)**:true = airsnip/flclash/
+        // openidea/rufus/bcu;**false 只有两家且各有硬因** —— frpc 全模块 Detached/FollowOnExit
+        // 零命中(`frpc/spec.rs:54-60`),nanazip 从不 spawn 受管进程(`nanazip/spec.rs:201-204`);
+        // 本模块填 false 等于把机主可见的产品事实抹掉
         detached_ok: true,
         // **刻意不设任何窗口旗**:hanxi `instance/instance.go:127-128` 原文「刻意不设置
         // HideWindow 等窗口干预:BCU 是 GUI 子系统程序,既不产生控制台窗口,且需保留其原版
@@ -497,8 +499,11 @@ pub static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| {
     // 全在百工数据根内,不写注册表、不碰 Program Files(hanxi `module.go:5-7`「解压隔离安装」、
     // `manager.go:174-305` 全链无系统 API);运行期要管理员是 `Quirks::ELEVATE` 那条轴
     // (见 `bg_artifact::spec::PortableZip::requires_elevation` 的"两条轴别混"原文)。
-    // 注:同批在飞的 rufus 把这一位填了 true,理由是裸 EXE 落位即交付 —— 两家的形态不同,
-    // 已在本子任务汇报里点名请主会话裁决口径是否要统一。
+    // **同批 rufus 也是 false**(`rufus/spec.rs:316`,其注释同样点名"装配根对
+    // requires_elevation=true 的分支…"这条双向实据)——两家口径一致,无需裁决。
+    // 改口留痕:本子任务初稿在此写过"rufus 填 true,请主会话裁决",那读的是 RufusWire
+    // 当时**未提交的工作区版本**;入库态从来是 false。踩坑档案 #41 的同族错法(拿别人的
+    // 汇报文本或中途快照当现状),现状一律按文件实测。
     // **proof = DirAnchor**:已装真相是版本目录里的锚点在场(hanxi `manager.go:103-150`
     // `ListInstalled` 扫版本树 + 外层 exe 非空才算数,损坏安装跳过),**绝不读系统卸载表**——
     // bcu 自己就是个卸载器,机器上的软件清单不是百工的已装事实(见本文件头注的纪律)。

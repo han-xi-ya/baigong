@@ -90,9 +90,13 @@ pub const PORTABLE_PATTERN: &str = "BCUninstaller_*_portable*.zip";
 /// hanxi `remote.go:55` `(?i)^bcuninstaller_([0-9]+(?:\.[0-9]+)+)_(net[0-9]+\.[0-9]+)-windows[0-9.]+\.zip$`。
 pub const FDD_PATTERN: &str = "BCUninstaller_*_net*-windows*.zip";
 
-/// 一个 release 里的资产形态。bcu 是本项目**唯一"下载哪个资产取决于本机环境"**的模块
-/// (`bcu.ts:70` `hasNet8 ? 'fdd' : 'portable'`;spec-draft-b.md:63 同判),
-/// 所以形态必须能被判定函数表达,而不是靠 UI 猜。
+/// 一个 release 里的资产形态。bcu 是 hanxi 侧唯一把**运行时探测接进下载选型**的一家
+/// (`bcu.ts:70` `hasNet8 ? 'fdd' : 'portable'`);同款探测件另两家有,但用途不同 ——
+/// litemonitor `service.go:525-528`、papertodo `service.go:332-335` 只把它并入状态快照
+/// (`hasDesktop8`/`hasDesktop10` 警示档,`litemonitor.ts:7`),不决定下哪个资产。
+/// (改口留痕:本行原写"本项目唯一'下载哪个资产取决于本机环境'的模块",那是照抄
+/// `spec-draft-b.md:63` 的口径;实测后收窄 —— 探测面另两家有,接进选型才是 bcu 独有。)
+/// 正因为选型取决于本机,形态必须做成可判定的函数,而不是让 UI 猜。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Variant {
     /// 自包含便携(`_portable.zip` / `_portable-x64.zip`)——百工今天唯一能解包落位的形态。
