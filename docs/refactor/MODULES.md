@@ -144,8 +144,8 @@
 | 批次 | 选中模块 ID | 选中的子功能 | 明确不含 | 关键 D 项 | 实施/验收人 | 状态 |
 |---|---|---|---|---|---|---|
 | 地基收口 | 既有 AirSnip 示范链及公共能力 | 按 PLAN 近期清单 1—4 | 新模块、迁移执行、MCP、打包扩张 | D11/D18/D21 等涉及项逐项锁定 | 待分派 | 待实施/验收 |
-| 下一模块 | 机主填写，不预选 Everything 或其他工具 | 待填写 | 待填写 | 待填写 | 待填写 | 未批准 |
-| 后续批次 | 机主填写 | 待填写 | 待填写 | 待填写 | 待填写 | 未批准 |
-| MSIX 批次（**只记账，未开工**） | nanazip（D35）、eartrumpet、translucenttb（D36） | 包渠道安装/激活/卸载/缓存分离、三态文案、雷达改从包注册查询；TTB 另含框架包依赖检测与孤儿数据四条判据 | 迁移执行、MCP、商店版管理（只检测不接管）、把上游 bundle 打进发布物 | D5、D35、D36；TTB 还欠「先选便携还是 MSIX」这一道取舍 | 待分派（D35 先行，appinstaller 通道 1–1.5 人日为两家共用前置；建议先走 D39 的只读半步 0.5 人日） | 记账 |
+| 批 B（zip/便携形态，**已批准未开工**） | openidea、ccswitch、windterm、termora、flclash、markeron、bcu、rufus、eartrumpet(便携侧)、translucenttb(便携侧)、mangodisk | 各家 spec 声明面 + 方言 + 注册 + 离线判据 | 真机装卸验收（须机主在场）、迁移执行、MCP | D52；rufus/bcu 依赖提权通路（`bg_win32::elevate` 原语已实装、**装配根零消费点** ⇒ 相关能力位必须留 `Unwired`） | 在飞：RufusWire（rufus）、BcuWire（bcu）；排队：ccswitch → windterm → termora → mangodisk → markeron | 2026-12-06 开工（按形态复用、先便宜后贵排序；`lib.rs`/`registry.rs`/`host_view.rs` 归主会话串行代改） |
+| 批 C/D（信使/服务 + 长尾，**已批准未开工**） | quicklook、piik、papertodo、frpc、openidea(A5 依赖)、heukms、guoheview、recordly、piclite、douzy、paseo、dbx、gonavi、ddnsgo、rustdesk、subnetdesk、keyviz、litemonitor、rammap、portscan、portkill、envcheck、lan、jsonfmt、memo、msgboard、modpath、omp、fileshare、publicip、wechat、terminal | headless 服务状态、信使/管道原语消费点、argv 词表 | 未批的迁移执行与 MCP；papertodo 未定词表前不动 | D52；批 D 里 openidea 的前置是 A5 `Source::Channels`（现已有首个消费者）；papertodo 的前置是 argv 词表（未定） | 排队（08:00 停工前做多少算多少） | 记账 |
+| MSIX 批次（**2026-12-06 已开工**，D52 批准） | nanazip（D35）、eartrumpet、translucenttb（D36） | 包渠道安装/激活/卸载/缓存分离、三态文案、雷达改从包注册查询；TTB 另含框架包依赖检测与孤儿数据四条判据 | 迁移执行、MCP、商店版管理（只检测不接管）、把上游 bundle 打进发布物 | D5、D35、D36；TTB 还欠「先选便携还是 MSIX」这一道取舍 | MsixWiring（装配根接线，在飞）+ RealPackageGate（真部署用例，**已交并绿**）+ UpstreamEvidence（上游取证，**已交**） | **装卸半步开工**：真装链实机跑通（EarTrumpet 装→回查全等→卸，零残留，`00217c9`）；渠道判据立住（`SignatureKind` Store/Developer，见 TASKS-NANAZIP §10.5）；删缓存动词泵侧两处已接（`pump.rs:1137-1141`、`:1441-1443`）；**仍欠**：能力位显示面与「删除缓存」按钮、`DeferRegistrationWhenPackagesAreInUse`、取消通道、AUMID 激活真机验证 |
 
 后续模型应先读对应模块行、任务卡和验收组，再核对旧源码。spec-draft 中“照抄即可”、全部同构、业务名称及协议摘要都可能过时；必须以准确来源与批准语义实现。
