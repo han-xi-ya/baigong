@@ -245,3 +245,22 @@
 
 ⇒ 四处都在引擎批，**今晚不修**（一小时做不完四件带闸的引擎改动，硬做只留半截）；
 TTB 本轮只交声明面 + 离线判据，两个动作一律 `Unwired` 并点名挡在哪一行。
+
+### 6.7 今晚留下的引擎待办（逐条带"有实现吗 / 有消费点吗"，不许被"已实施"三字糊过去）
+
+| # | 事项 | 实现面 | 消费点 | 谁受害 |
+|---|---|---|---|---|
+| 1 | 包渠道通用面四处按第一家形制硬编（精确名 / 版本段数 / 回查大小写全等 / 挑包要求版本在名里）+ 方言闸也按 id 走 nanazip 那份 | 第一家那份全通 | **第二家 translucenttb 装卸链今天全哑**（两颗钮如实 `Unwired`） | TTB、后续 eartrumpet |
+| 2 | `bg_win32::elevate`（`run_elevated`/`is_elevated`） | 已实装 | **装配根零消费点** | rufus/bcu 的提权档只能给指引 |
+| 3 | `Messenger::SecondInstance` | 已实装 | **bg-process/bg-app 零消费点** | termora/ccswitch/mangodisk/quicklook 的唤窗钮只能 `Unwired` |
+| 4 | `msghost::encode_copydata` | 已实装 | **未接线** | markeron 整家不许开工 |
+| 5 | `bg_win32::pipes`（命名管道 send/quit/reload） | 已实装且自环验通过（A-NIGHT/14） | **装配根零消费点**；`QuitSignal` 谱里连管道档都没有 | quicklook 的 `reload` 钮、优雅退出 |
+| 6 | `Guard::with_detached` | 已实装 | **零调用**，且退出无条件 `graceful_stop_all` | "默认独立常驻"这条红线只有声明位没有实现面（quicklook/piik 受害最重） |
+| 7 | `expand_config_dir` 只认 `%APPDATA%`/`%DATA_ROOT%` | 已实装 | 有，但**记号词汇表缺 `%USERPROFILE%`** | ccswitch/termora 的"打开数据目录"钮缺席 |
+| 8 | 列表层"无官方摘要即出局"档 | 无 | — | windterm（26 条全无摘要）/piik/quicklook 会被**不校验地列出并可安装** |
+| 9 | tag 形状闸（hanxi 用 `^\d+\.\d+\.\d+$` 滤列表） | 无 | — | 列表混进旧形制与预发布行（诚实降级为"无匹配资产"，不是谎报，但噪音大） |
+| 10 | `AssetRule::pick` 单遍"版本必须在名里" | 已实装 | 有，但**hanxi 是两遍**（精确名不可作硬门） | windterm 三个版本装不了、piik 远程链全哑 |
+
+**规矩**：以上任何一条写进台账或提交信息时，必须同时回答"实装了吗、谁在调用"。今晚已经三次
+靠这条抓出自己人的假话（`remove_cached` 注释说装配根已截获而实测零调用、`install_chain_wired`
+接完还返回 false、`ALL_COMPILED` 派生了但排除项仍手写）。
