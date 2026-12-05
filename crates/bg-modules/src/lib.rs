@@ -21,8 +21,11 @@ pub mod bcu;
 pub mod ccswitch;
 pub mod flclash;
 pub mod frpc;
+// mangodisk = 裸 EXE 逐版改名 + 三枚三哈希首家(D52 批 C,2026-12-06):扫描/清理一律不代做,
+// 逐字段取证与引擎缺口清单见 `mangodisk/spec.rs` 头注。
+pub mod mangodisk;
 // nanazip = 包渠道形态(MSIX)首家:2026-12-04 D39「只读半步」进编译(注册查询/三态/激活/雷达),
-// 装卸与删缓存链 2026-12-06 仍未接线,进度与逐条判据单源在 `nanazip/spec.rs` 头注的接线点清单。
+// 装卸与删缓存链 2026-12-06 批 A 已落装配根(pkgchan + hosted_action_package),进度与逐条判据单源在 `nanazip/spec.rs` 头注的接线点清单。
 pub mod nanazip;
 pub mod openidea;
 // rufus = 裸 EXE 交付形态首家(D52 批 B,2026-12-06):单文件便携 exe 经装配根

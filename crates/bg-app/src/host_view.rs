@@ -2690,6 +2690,19 @@ mod nav_presentation_tests {
         // 斜杠是原句并列不是分隔符,保留)。
         description: "收纳 Claude Code / Codex 多供应商切换工具 CC Switch",
     };
+    const MANGODISK: CatalogEntry = CatalogEntry {
+        id: "mangodisk",
+        name_cn: "MangoDisk",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        // 分组三证:hanxi catalog.go:275 + navigation.ts:213 + module.go:40 GroupDesktop
+        category: "desktop",
+        // 单源 = hanxi catalog.go:273 按 registry 的裁剪口径预裁(「：」后是子功能列举,丢弃;
+        // 裁完只剩六字 —— 短不是错,判据是"逐字取自原句首段",见 registry.rs 那条形态闸)。
+        description: "MangoDisk 原版 GUI",
+    };
     const HEUKMS: CatalogEntry = CatalogEntry {
         id: "heukms",
         name_cn: "HEU KMS",
@@ -2712,7 +2725,8 @@ mod nav_presentation_tests {
     };
     fn full() -> Vec<&'static CatalogEntry> {
         vec![
-            &FRPC, &FLCLASH, &AIRSNIP, &OPENIDEA, &NANAZIP, &RUFUS, &BCU, &CCSWITCH, &HEUKMS, &TOYS,
+            &FRPC, &FLCLASH, &AIRSNIP, &OPENIDEA, &NANAZIP, &RUFUS, &BCU, &CCSWITCH, &MANGODISK,
+            &HEUKMS, &TOYS,
         ]
     }
     fn item(id: &str, status: &str) -> UiNavItem {
@@ -2823,7 +2837,7 @@ mod nav_presentation_tests {
         };
         assert_eq!(by("network"), ["flclash", "frpc"]);
         assert_eq!(by("system"), ["bcu", "nanazip", "rufus"], "hidden 不进六组");
-        assert_eq!(by("desktop"), ["airsnip"]);
+        assert_eq!(by("desktop"), ["airsnip", "mangodisk"]);
         assert_eq!(by("developer"), ["ccswitch", "openidea"]);
         assert_eq!(by("efficiency"), Vec::<String>::new(), "空组在场且计数 0");
         let mut other = by("other");
