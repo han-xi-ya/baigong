@@ -161,7 +161,10 @@ impl<'a> Tree<'a> {
                 .strip_prefix(self.spec.layout.tree_prefix.as_str())
                 .unwrap_or(&name);
             let tail = rest.rsplit('_').next().unwrap_or(rest);
-            if crate::versioncmp::Version::parse(tail).is_some() {
+            // 真版本 **或** 导入兜底令牌(见 `is_imported_token`)都算"已装"。
+            // 只认前者会造出谎报:导入在盘上成功、账本写了,版本表却看不见 ⇒
+            // 界面无声 + `set_active` 回"未装版本"(ImportLocalChain 2026-12-06 实测到这条)。
+            if crate::versioncmp::Version::parse(tail).is_some() || is_imported_token(tail) {
                 out.push((tail.to_string(), p));
             }
         }
@@ -355,6 +358,29 @@ impl<'a> Tree<'a> {
     pub fn current_exe_dir(&self) -> Result<Option<PathBuf>> {
         Ok(self.resolve_current()?.map(|(_, p)| p))
     }
+}
+
+/// 导入兜底令牌档:`imported-<sha256 前 12 hex>` 或 `imported-<YYYYMMDD-HHMMSS>`
+/// (形制单源 = hanxi `importedDirRe = ^imported-(?:[0-9a-f]{12}|\d{8}-\d{6})$`)。
+///
+/// 它**不是**可比较的版本号(`Version::parse` 必返 `None`),但它是**已装事实**:
+/// 导入链拿不到上游版本时用它落目录名与账本,若 `installed_dirs` 不认,
+/// 就会出现"盘上有、账本有、界面没有"的静默谎报(与档案 #28"写了 ≠ 能用"同族)。
+/// 手写匹配而非拉正则:全仓无 regex 依赖,这里不值得为 20 行加一个。
+fn is_imported_token(tail: &str) -> bool {
+    let Some(rest) = tail.strip_prefix("imported-") else {
+        return false;
+    };
+    let b = rest.as_bytes();
+    // 档一:12 位小写十六进制
+    if b.len() == 12 && b.iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c)) {
+        return true;
+    }
+    // 档二:8 位数字 + '-' + 6 位数字
+    b.len() == 15
+        && b[..8].iter().all(|c| c.is_ascii_digit())
+        && b[8] == b'-'
+        && b[9..].iter().all(|c| c.is_ascii_digit())
 }
 
 /// 版本目录名 = `layout.tree_prefix` + 版本原文。**这条命名规则的唯一出处就是这里**：
@@ -746,6 +772,72 @@ mod tests {
         assert!(
             leaked.iter().any(|v| v == "6.5.1800.1"),
             "拍平一层仍不泄漏 ⇒ installed_dirs 已另有排除闸,本测试的前提需重写"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **导入兜底令牌必须是"已装"**(2026-12-06,ImportLocalChain 撞出的静默谎报):
+    /// 导入链拿不到上游版本时落 `imported-<sha256 前 12 hex>`;若 `installed_dirs` 只认
+    /// `Version::parse`,就会造出"盘上有、账本有、版本表里没有"——界面无声、
+    /// `set_active` 回"未装版本"。这条钉死三件事:令牌档进得了枚举、真版本仍排在它前面
+    /// (回落档不会把哈希档冒充成"最新已装")、`list()` 与枚举同口径(账本读得到)。
+    #[test]
+    fn installed_dirs_admits_imported_token() {
+        // 形状档:两档合法,其余一律不算令牌(不许放宽成"imported- 开头就收")
+        assert!(is_imported_token("imported-ba7816bf8f01"));
+        assert!(is_imported_token("imported-20261206-041500"));
+        for bad in [
+            "imported-BA7816BF8F01", // 大写十六进制:hanxi 正则只要小写
+            "imported-ba7816bf8f0",  // 少一位
+            "imported-ba7816bf8f012",// 多一位
+            "imported-20261206041500", // 少了中间那个 '-'
+            "imported-",             // 空尾
+            "imported",              // 连前缀都不完整
+            "1.2.3",                 // 真版本不是令牌
+            "imported-zzzzzzzzzzzz", // 非十六进制
+        ] {
+            assert!(!is_imported_token(bad), "{bad:?} 不该被认成导入令牌");
+        }
+
+        let root = std::env::temp_dir().join(format!("bgtree_imp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let versions = root.join("v");
+        let m = versions.join(flat_spec().id);
+        std::fs::create_dir_all(m.join("1.2.3")).unwrap();
+        std::fs::create_dir_all(m.join("imported-ba7816bf8f01")).unwrap();
+        std::fs::write(
+            m.join("imported-ba7816bf8f01").join("meta.json"),
+            br#"{"module":"treetest","version":"imported-ba7816bf8f01","origin":"imported","installed_at":"2026-12-06T04:15:00Z","exe":"app.exe","digest":null,"imported":true}"#,
+        )
+        .unwrap();
+        // 噪声:非令牌形状的目录不许混进来(否则"imported-"闸变成"什么都收")
+        std::fs::create_dir_all(m.join("imported-not-a-token")).unwrap();
+
+        let t = Tree::open(versions.clone(), flat_spec());
+        let got: Vec<String> = t
+            .installed_dirs()
+            .unwrap()
+            .into_iter()
+            .map(|(v, _)| v)
+            .collect();
+        assert!(
+            got.contains(&"imported-ba7816bf8f01".to_string()),
+            "导入令牌档必须算已装(实得 {got:?})"
+        );
+        assert!(
+            !got.iter().any(|v| v == "imported-not-a-token"),
+            "坏形状不许借这档混进枚举"
+        );
+        assert_eq!(
+            got.first().map(|s| s.as_str()),
+            Some("1.2.3"),
+            "真版本排在令牌前:回落档不许把哈希令牌冒充最新已装"
+        );
+        assert_eq!(
+            t.list().unwrap().len(),
+            2,
+            "账本读侧与目录枚举同口径(令牌档也要能出 Meta)"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
