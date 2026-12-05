@@ -383,16 +383,20 @@ pub static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| {
         // 「将整套迁入：exe + 运行时 + BCUninstaller.settings 卸载历史均保留」。
         // **运行中与 external 都拒导入**(hanxi `service.go:359-362`,原注「Windows 下运行中的
         // exe 文件被独占，拷贝必然失败」)⇒ 分态话术承载它。
-        // **served = Unwired(实测 2026-12-06)**:引擎侧导入链正在别人手里
-        // (`crates/bg-app/src/importctl.rs` 在飞;airsnip/flclash 两份 spec 的同名动作也是 Unwired),
-        // 且 bcu 这条还要额外补"整套搬的黑名单表 + 已装去重（`已安装，请先卸载再导入`）"——
-        // 摆一颗点了必败的钮是假入口,登记完判据再翻位。
+        // **served = Wired、scope = Module(2026-12-06 同批 `importctl` 落地后改口)**:
+        // 交付快照早于装配根那半条链,当时如实写的是 Unwired/Version;现在实现面在场 ——
+        // `bootstrap.rs` 的 `"import_local"` 臂 → `bg_app::importctl::import`,
+        // 收纳口径 `importctl.rs` 的黑名单整搬 + 递归整树与 hanxi `manager.go:488-501` 同形,
+        // 已装去重(`已安装 X，请先卸载再导入`)与"版本探测失败退 `imported-<12hex>`"两条也都在引擎里。
+        // **指得到实现却不标 Wired 就是反向谎报**(把能用的说成不能用,与 `install_chain_wired`
+        // 那一处同案);scope 留 Version 更糟:`requires_version` 会先把没宾语的请求拒掉,
+        // 钮下发了也点不通 —— 版本是导入的**产出**不是宾语(airsnip/flclash/rufus 三家同日同判)。
         ToolAction {
             id: "import_local".into(),
             label: "导入本机已有版本".into(),
             proof_class: ProofClass::SyncReceipt,
-            scope: ActionScope::Version,
-            served: ActionSupport::Unwired,
+            scope: ActionScope::Module,
+            served: ActionSupport::Wired,
             title_for: vec![
                 (
                     "absent".into(),

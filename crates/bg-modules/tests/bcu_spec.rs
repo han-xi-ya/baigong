@@ -601,8 +601,15 @@ fn elevation_dependent_capability_stays_unwired() {
         ActionSupport::Unwired,
         "bg_win32::elevate 零消费点,标 Wired 就是点了必败的假入口"
     );
-    // 导入链同样未接线
-    assert_eq!(action("import_local").served, ActionSupport::Unwired);
+    // 导入链**已接线**(2026-12-06 同批 importctl 落地):实现面在 `bootstrap` 的
+    // `"import_local"` 臂,指得到就不许留 Unwired(反向谎报)。依赖提权的那条仍留 Unwired,
+    // 两条方向不同源,所以分开钉 —— 见上面 `open_window` 与下面 `elevation_dependent_capability_stays_unwired`。
+    assert_eq!(action("import_local").served, ActionSupport::Wired);
+    assert_eq!(
+        action("import_local").scope,
+        ActionScope::Module,
+        "版本是导入的产出不是宾语;留 Version 会被 requires_version 先拒掉,钮下发了也点不通"
+    );
     // 不依赖提权通道的三条今天真能服务:强杀走平台引擎、开目录/仓库/快捷方式走装配根既有分支
     for id in [
         "terminate_external",
