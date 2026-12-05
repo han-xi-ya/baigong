@@ -30,6 +30,14 @@ pub const MEM_BUDGET_MIB: u64 = 120;
 /// 采样次数与间隔（秒）。6×2s 足够把启动期的分配抖完，又不至于让一次闸门跑到分钟级。
 const SAMPLES: usize = 6;
 const INTERVAL_MS: u64 = 2000;
+
+/// 长窗口档（`cargo xtask perf --soak [分钟]`，默认 30）：每 60 秒采一次。
+/// 为什么要这一档：短窗口只回答"现在占多少"，回答不了机主问的那句
+/// **“后续会继续增长吗”** —— 慢性泄漏只有把时间轴拉长才现形。
+/// 判据口径不变：**预算仍按工作集最大值判**，漂移只报告；
+/// 但漂移在这里有了意义：`末 - 首` 与逐次序列一起给，涨不涨、什么时候停，看图说话。
+const SOAK_INTERVAL_MS: u64 = 60_000;
+const SOAK_DEFAULT_MINUTES: u64 = 30;
 /// 启动后先静置这么久再采（首帧渲染、总览装配、雷达第一轮都在里面）。
 const SETTLE_MS: u64 = 8000;
 
@@ -39,7 +47,24 @@ struct Sample {
     threads: usize,
 }
 
-pub fn run() -> i32 {
+pub fn run(argv: &[String]) -> i32 {
+    // `--soak [分钟]`：长窗口漂移档；`--with-perf` 是老调用方的兼容位（无参数即短采）
+    let mut soak: Option<u64> = None;
+    // 索引游标而不是 peekable：peek 与 next 同时借 `it` 会被借用检查拒掉
+    let mut i = 0usize;
+    while i < argv.len() {
+        if argv[i] == "--soak" {
+            let next = argv.get(i + 1).and_then(|v| v.parse::<u64>().ok());
+            soak = Some(next.unwrap_or(SOAK_DEFAULT_MINUTES).max(1));
+            i += if next.is_some() { 2 } else { 1 };
+            continue;
+        }
+        i += 1;
+    }
+    run_impl(soak)
+}
+
+fn run_impl(soak: Option<u64>) -> i32 {
     let exe = PathBuf::from("target/release/baigong.exe");
     if !exe.is_file() {
         eprintln!(
@@ -94,7 +119,22 @@ pub fn run() -> i32 {
 
     let mut samples: Vec<Sample> = Vec::new();
     let started = Instant::now();
-    for i in 0..SAMPLES {
+    let (rounds, interval) = match soak {
+        Some(mins) => {
+            println!(
+                "perf: 长窗口档 —— 每 {} 秒采一次，共 {} 次（约 {} 分钟）。窗口会一直在桌面上，这是本档的代价。",
+                SOAK_INTERVAL_MS / 1000,
+                mins,
+                mins
+            );
+            (mins as usize, SOAK_INTERVAL_MS)
+        }
+        None => (SAMPLES, INTERVAL_MS),
+    };
+    for i in 0..rounds {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(interval));
+        }
         match sample(pid) {
             Some(s) => samples.push(s),
             None => {
@@ -120,9 +160,6 @@ pub fn run() -> i32 {
                 break;
             }
         }
-        if i + 1 < SAMPLES {
-            std::thread::sleep(std::time::Duration::from_millis(INTERVAL_MS));
-        }
     }
 
     // 收尸：本命令自己起的孩子，必须自己收干净
@@ -146,6 +183,26 @@ pub fn run() -> i32 {
         "perf: {n} 次采样（{secs:.1}s 窗口）工作集 max={max_ws:.1} MiB 首={first:.1} 末={last:.1} \
          漂移={drift:+.1} MiB；专用 max={priv_max:.1} MiB；线程={threads}"
     );
+    if soak.is_some() {
+        // 逐次序列直接摊开：机主要的是"到底涨不涨、什么时候停"，一个汇总数答不了
+        let seq = samples
+            .iter()
+            .map(|s| format!("{:.1}", s.working_set_mib))
+            .collect::<Vec<_>>()
+            .join(" → ");
+        println!("perf: 逐次工作集(MiB)：{seq}");
+        let tail = samples.len().saturating_sub(1);
+        if tail >= 2 {
+            let quiet = &samples[tail / 2..];
+            let qmax = quiet.iter().fold(0.0f64, |a, s| a.max(s.working_set_mib));
+            let qmin = quiet.iter().fold(1e9f64, |a, s| a.min(s.working_set_mib));
+            println!(
+                "perf: 后半程（抖完启动期之后）区间 {qmin:.1}–{qmax:.1} MiB，跨度 {:.1} MiB \
+                 —— 跨度小就是涨到头了，不是还在涨",
+                qmax - qmin
+            );
+        }
+    }
     if max_ws > MEM_BUDGET_MIB as f64 {
         println!(
             "perf: 违规 —— 空闲工作集 {max_ws:.1} MiB 超预算 {MEM_BUDGET_MIB} MiB（README/D18 常驻档）"

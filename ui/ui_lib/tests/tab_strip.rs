@@ -103,7 +103,14 @@ fn tabstrip_renders_switches_and_reveals() {
         "空集整条必须塌陷(实测 {})",
         strip.get_natural_height()
     );
-    for k in [Key::LeftArrow, Key::RightArrow, Key::Home, Key::End, Key::Return, Key::Space] {
+    for k in [
+        Key::LeftArrow,
+        Key::RightArrow,
+        Key::Home,
+        Key::End,
+        Key::Return,
+        Key::Space,
+    ] {
         assert_eq!(
             press(win, k),
             WindowEventDispatchResult::Rejected,
@@ -125,7 +132,10 @@ fn tabstrip_renders_switches_and_reveals() {
 
     // 环移在首尾 + 同账:发出下标 == 当帧 current == shown-index
     strip.set_current(0);
-    assert_eq!(press(win, Key::LeftArrow), WindowEventDispatchResult::Accepted);
+    assert_eq!(
+        press(win, Key::LeftArrow),
+        WindowEventDispatchResult::Accepted
+    );
     assert_eq!(take(&seen), vec![2], "首颗按 ← 必须环到尾");
     assert_eq!(strip.get_current(), 2);
     assert_eq!(strip.get_shown_index(), 2, "callback 与渲染选中同账");
@@ -223,7 +233,10 @@ fn tabstrip_renders_switches_and_reveals() {
             text_pair_chip >= 4.5,
             "{tag}: 未选字/条底对比 {text_pair_chip:.2} < 4.5"
         );
-        let ring_vs_bar = ratio(over(s.get_ring_color(), s.get_bar_bg()), rgb(s.get_bar_bg()));
+        let ring_vs_bar = ratio(
+            over(s.get_ring_color(), s.get_bar_bg()),
+            rgb(s.get_bar_bg()),
+        );
         assert!(
             ring_vs_bar >= 3.0,
             "{tag}: 焦点环/条底对比 {ring_vs_bar:.2} < 3(环看不见)"
@@ -240,10 +253,7 @@ fn tabstrip_renders_switches_and_reveals() {
     let dark = snap(&strip);
     let names = ["bar-bg", "bar-edge", "sel-bg", "sel-fg", "chip-fg", "ring"];
     for (i, name) in names.iter().enumerate() {
-        assert_ne!(
-            light[i], dark[i],
-            "{name} 浅深两档色值相等(切档没变账)"
-        );
+        assert_ne!(light[i], dark[i], "{name} 浅深两档色值相等(切档没变账)");
     }
     check_palette(&strip, "深档");
     strip.global::<Theme>().set_is_dark(false);
@@ -293,7 +303,11 @@ fn tabstrip_renders_switches_and_reveals() {
     // 外部直接改账(消费方程序化切页):不发 callback;露出由下一事件趟兑现
     strip.set_current(4);
     pump(win, 320.0, 60.0);
-    assert_eq!(take(&seen), Vec::<i32>::new(), "外部写 current 不算用户选中");
+    assert_eq!(
+        take(&seen),
+        Vec::<i32>::new(),
+        "外部写 current 不算用户选中"
+    );
     assert_eq!(strip.get_shown_index(), 4);
     assert_revealed(&strip, "外部置位(pump 后)");
     // 首颗回程:跳到 0 也必须看得见(左侧越界回收)

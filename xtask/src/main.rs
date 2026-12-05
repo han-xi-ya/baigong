@@ -25,7 +25,7 @@ fn main() {
             bad
         }
         "facts" => gate::facts(),
-        "perf" => perf::run(),
+        "perf" => perf::run(&args[1..]),
         "release" => release::run(&args[1..]),
         "fmt" => cargo(&["fmt", "--all", "--check"]),
         "clippy" => cargo(&[
@@ -68,7 +68,7 @@ fn dispatch(c: &str) -> i32 {
             bad
         }
         "facts" => gate::facts(),
-        "perf" => perf::run(),
+        "perf" => perf::run(&[]),
         "fmt" => cargo(&["fmt", "--all", "--check"]),
         "clippy" => cargo(&[
             "clippy",

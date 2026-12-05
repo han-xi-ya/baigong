@@ -391,7 +391,7 @@ fn check_perf(root: &Path, with_perf: bool) -> Item {
         return Item::unmeasured(name, "release 产物不在,无从采样");
     }
     let budget = perf::MEM_BUDGET_MIB;
-    if perf::run() == 0 {
+    if perf::run(&[]) == 0 {
         Item::ok(name, format!("空闲工作集 ≤ 预算 {budget} MiB"))
     } else {
         Item::gap(
