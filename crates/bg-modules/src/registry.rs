@@ -39,14 +39,16 @@ pub struct CatalogEntry {
     /// ccswitch :57 → "收纳 Claude Code / Codex 多供应商切换工具 CC Switch"(同口径;
     /// 斜杠是原句里的并列,不是分隔符,保留);
     /// mangodisk :273 → "MangoDisk 原版 GUI"(同口径,「：」后是子功能列举,丢弃 ——
-    /// 裁完只剩六字,短不是错:判据是"逐字取自原句首段",不是"字数下限")。
+    /// 裁完只剩六字,短不是错:判据是"逐字取自原句首段",不是"字数下限");
+    /// termora :573 / windterm :633 → "托管 Termora SSH/Sftp 终端" /
+    /// "托管 WindTerm SSH/Sftp/Shell/Telnet/Serial 终端"(「：」后丢弃;协议并列是身份,留)。
     pub description: &'static str,
 }
 
 // Serialize 手写而非 derive:C13/N9 要在下发 JSON 里多带一枚计算键
 // `icon = icon_track(id)`(三轨口径,见下),而 **不许**把字段补进各模块
 // spec.rs 的 ENTRY 字面量(装配根文件由主会话收口,在册每家 +1 行会撞车:
-// 现为九处 —— airsnip/bcu/ccswitch/flclash/frpc/mangodisk/nanazip/openidea/rufus。
+// 现为十一处 —— airsnip/bcu/ccswitch/flclash/frpc/mangodisk/nanazip/openidea/rufus/termora/windterm。
 // 表住在 registry = 单源仍在目录侧;新增结构字段时 Wire 必须同步补键
 // (漏键 = 目录消费方拿到没有 icon 的旧形制,回归闸 catalog-serializes-icon 钉住)。
 impl serde::Serialize for CatalogEntry {
@@ -363,7 +365,7 @@ mod tests {
         let reg = Registry::from_inventory();
         let json = serde_json::to_value(reg.catalog()).unwrap();
         let arr = json.as_array().unwrap();
-        assert_eq!(arr.len(), 9);
+        assert_eq!(arr.len(), 11);
         for e in arr {
             let id = e["id"].as_str().unwrap();
             assert_eq!(
@@ -424,6 +426,13 @@ mod tests {
            // 挡不住冒充。额外钉一条形态判据:说明必须含空格(至少说清"是什么的一行")。
            // 判据是**形态**不是字数 —— 短而完整合法,拿名称/组题充当不合法。
         assert_eq!(desc("mangodisk"), "MangoDisk 原版 GUI"); // catalog.go:273
+                                                             // SSH 终端族两家:原句「：」后是子功能列举,按口径丢弃;`Sftp/Shell/Telnet/Serial` 是
+                                                             // 身份构成(说清支持哪些协议),不是可裁的附注 ⇒ 整段保留。
+        assert_eq!(desc("termora"), "托管 Termora SSH/Sftp 终端"); // catalog.go:573
+        assert_eq!(
+            desc("windterm"),
+            "托管 WindTerm SSH/Sftp/Shell/Telnet/Serial 终端"
+        ); // catalog.go:633
         for e in reg.catalog() {
             assert!(
                 e.description.contains(' '),
@@ -451,9 +460,10 @@ mod tests {
     #[test]
     fn inventory_collects_skeleton_modules() {
         let reg = Registry::from_inventory();
-        // 九个已注册样例必须都在(nanazip = 包渠道形态首家,2026-12-04 只读半步进编译;
+        // 十一个已注册样例必须都在(nanazip = 包渠道形态首家,2026-12-04 只读半步进编译;
         // rufus = 裸 EXE 交付形态首家,D52 批 B 2026-12-06;bcu = 双层锚点首家,同日同批;
-        // ccswitch = 便携 zip + 阈值空闲档首家,同日同批)
+        // ccswitch = 便携 zip + 阈值空闲档首家,同日同批;mangodisk = 裸 EXE 逐版改名 + 三枚三哈希首家;
+        // termora/windterm = SSH 终端族两家(凭据红线 + 包装层命名差异,同日同批)
         for id in [
             "openidea",
             "frpc",
@@ -464,9 +474,11 @@ mod tests {
             "bcu",
             "ccswitch",
             "mangodisk",
+            "termora",
+            "windterm",
         ] {
             assert!(reg.get(id).is_some(), "module {id} 未注册");
         }
-        assert_eq!(reg.len(), 9);
+        assert_eq!(reg.len(), 11);
     }
 }

@@ -2703,6 +2703,30 @@ mod nav_presentation_tests {
         // 裁完只剩六字 —— 短不是错,判据是"逐字取自原句首段",见 registry.rs 那条形态闸)。
         description: "MangoDisk 原版 GUI",
     };
+    const TERMORA: CatalogEntry = CatalogEntry {
+        id: "termora",
+        name_cn: "Termora 终端",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        // 分组两证:hanxi catalog.go:574 + module.go:56
+        category: "developer",
+        // 单源 = hanxi catalog.go:573 按 registry 的裁剪口径预裁(「：」后丢弃;协议并列是身份,留)
+        description: "托管 Termora SSH/Sftp 终端",
+    };
+    const WINDTERM: CatalogEntry = CatalogEntry {
+        id: "windterm",
+        name_cn: "WindTerm 终端",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        // 分组两证:hanxi catalog.go:634 + module.go:56
+        category: "developer",
+        // 单源 = hanxi catalog.go:633 按 registry 的裁剪口径预裁(同上)
+        description: "托管 WindTerm SSH/Sftp/Shell/Telnet/Serial 终端",
+    };
     const HEUKMS: CatalogEntry = CatalogEntry {
         id: "heukms",
         name_cn: "HEU KMS",
@@ -2726,7 +2750,7 @@ mod nav_presentation_tests {
     fn full() -> Vec<&'static CatalogEntry> {
         vec![
             &FRPC, &FLCLASH, &AIRSNIP, &OPENIDEA, &NANAZIP, &RUFUS, &BCU, &CCSWITCH, &MANGODISK,
-            &HEUKMS, &TOYS,
+            &TERMORA, &WINDTERM, &HEUKMS, &TOYS,
         ]
     }
     fn item(id: &str, status: &str) -> UiNavItem {
@@ -2838,7 +2862,10 @@ mod nav_presentation_tests {
         assert_eq!(by("network"), ["flclash", "frpc"]);
         assert_eq!(by("system"), ["bcu", "nanazip", "rufus"], "hidden 不进六组");
         assert_eq!(by("desktop"), ["airsnip", "mangodisk"]);
-        assert_eq!(by("developer"), ["ccswitch", "openidea"]);
+        assert_eq!(
+            by("developer"),
+            ["ccswitch", "openidea", "termora", "windterm"]
+        );
         assert_eq!(by("efficiency"), Vec::<String>::new(), "空组在场且计数 0");
         let mut other = by("other");
         other.sort();

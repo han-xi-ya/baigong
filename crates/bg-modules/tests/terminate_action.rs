@@ -28,21 +28,25 @@ use bg_modules::Registry;
 const TERMINATE_ID: &str = "terminate_external";
 /// 本轮新加声明的三个模块(airsnip 的那条是上一轮加的,文件在禁改清单里,本轮只复用不改写)。
 const THIS_ROUND: &[&str] = &["openidea", "frpc", "flclash"];
-/// 在册的**解包/裸 EXE/双层锚点/便携 zip 形态**托管模块(= `crates/bg-modules/src/lib.rs` 的
-/// mod 列表**去掉包渠道那家**:nanazip 走包注册查询、零进程托管,永远不该有这颗钮,
-/// 所以它只算下面 `registry.len()` 那条的 +1)。名单按 id 字典序,加一家就 +1。
-const ALL_COMPILED: &[&str] = &[
-    "airsnip",
-    "bcu",
-    "ccswitch",
-    "flclash",
-    "frpc",
-    "mangodisk",
-    "openidea",
-    "rufus",
-];
+/// 在册的**解包/裸 EXE/双层锚点/便携 zip 形态**托管模块。**名单不许手写** ——
+/// 以前这里手抄一份常量表,加一家就漏一家(2026-12-06 一晚漏了 ccswitch 与 mangodisk 两次,
+/// 每次都靠 `declared != ALL_COMPILED.len()` 事后报红,而红的是别人的提交)。
+/// 现在从注册表派生:**单源回到 `lib.rs` 的 `pub mod` 行**,这张表自动跟随;
+/// 唯一保留的手写项是 `nanazip` 的排除(包渠道形态零托管进程,永远不该有这颗钮 ——
+/// 那条判据本身由 `a_module_without_the_prerequisites_must_not_declare_the_button` 钉着)。
+fn all_compiled() -> Vec<String> {
+    let mut ids: Vec<String> = Registry::from_inventory()
+        .catalog()
+        .iter()
+        .filter(|e| e.id != "nanazip")
+        .map(|e| e.id.to_string())
+        .collect();
+    ids.sort();
+    ids
+}
 
-fn spec(id: &str) -> Spec {
+fn spec(id: impl AsRef<str>) -> Spec {
+    let id: &str = id.as_ref();
     Registry::from_inventory()
         .get(id)
         .and_then(|m| m.spec())
@@ -106,8 +110,8 @@ fn terminate_button_is_declared_exactly_where_external_instances_are_tracked() {
     // 形同虚设的两种情况一起拦住:一条都没扫到 / 在册八个没全上
     assert_eq!(
         declared,
-        ALL_COMPILED.len(),
-        "在册八个解包/裸 EXE/双层锚点/便携 zip 托管模块判据全过 ⇒ 都该有这颗钮(实得 {declared})"
+        all_compiled().len(),
+        "在册解包/裸 EXE/双层锚点/便携 zip 托管模块判据全过 ⇒ 都该有这颗钮(实得 {declared};名单派生自注册表,加一家不用改这里)",
     );
 }
 
@@ -178,7 +182,7 @@ fn nanazip_is_registered_but_declares_no_terminate_button() {
     // 在册模块数 = 八个解包/裸 EXE/双层锚点/便携 zip 形态(都该有钮)+ 一个包渠道(nanazip,不该有)
     assert_eq!(
         registry.len(),
-        ALL_COMPILED.len() + 1,
+        all_compiled().len() + 1,
         "在册模块数变了:判据表与这条断言要一起更新"
     );
     assert_eq!(
@@ -289,8 +293,8 @@ fn multiple_same_name_instances_are_disclosed_as_only_the_selected_one() {
 /// (未消耗宽限)。写"默认先请它自行退出"就是做不到的承诺(任务书口径:不许承诺做不到的事)。
 #[test]
 fn windowless_modules_never_promise_a_graceful_exit() {
-    for id in ALL_COMPILED {
-        let s = spec(id);
+    for id in all_compiled() {
+        let s = spec(&id);
         let Some(a) = terminate_action(&s) else {
             continue;
         };
@@ -338,8 +342,8 @@ fn windowed_modules_state_the_graceful_order() {
 /// (`这颗钮只针对…`),或指向刷新;且不许重复"先弹确认框"这条只有在场才走得通的流程。
 #[test]
 fn other_states_never_promise_a_target() {
-    for id in ALL_COMPILED {
-        let s = spec(id);
+    for id in all_compiled() {
+        let s = spec(&id);
         let Some(a) = terminate_action(&s) else {
             continue;
         };
@@ -393,8 +397,8 @@ fn terminate_phrases_never_claim_success() {
         "保证结束",
         "一定能",
     ];
-    for id in ALL_COMPILED {
-        let s = spec(id);
+    for id in all_compiled() {
+        let s = spec(&id);
         let Some(a) = terminate_action(&s) else {
             continue;
         };
