@@ -11,4 +11,5 @@
 | log-max-line-bytes | 65536 | 单行落盘上限（`MAX_LINE_BYTES` = 64 KiB）；**先脱敏后截断**，截断留可见标记 |
 | recent-max | 6 | 最近使用条数上限（`bg_app::settings::RECENT_MAX`）；对 hanxi `navGrouping.ts:76-98` 的 `recentRoutes` 同值 |
 | nav-groups | 6 | 侧栏固定组数（`bg_modules::registry::GROUP_META`）；逐字对 hanxi `navigation.ts:15-21`，另有「其它」伪组不占这六格 |
+| download-read-idle-secs | 15 | 下载单次读**空闲**上限秒数(`bg_artifact::fetch::DOWNLOAD_READ_IDLE_SECS`);2026-12-05 机主裁决 120→15,它同时是"卡死时点取消的最坏等待" |
 | icon-stored | 4 | 图标入库轨的模块数（`bg_app::host_view::ICON_STORED`：frpc/airsnip/flclash/nanazip）；红线四家（openidea/rammap/recordly/heukms）永不进这张表 |

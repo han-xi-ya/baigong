@@ -194,6 +194,11 @@ const FACT_TABLE: &[(&str, &str, Src)] = &[
         Src::Const("MAX_LINE_BYTES"),
     ),
     (
+        "download-read-idle-secs",
+        "crates/bg-artifact/src/fetch.rs",
+        Src::Const("DOWNLOAD_READ_IDLE_SECS"),
+    ),
+    (
         "recent-max",
         "crates/bg-app/src/settings.rs",
         Src::Const("RECENT_MAX"),

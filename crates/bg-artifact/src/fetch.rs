@@ -63,8 +63,11 @@ pub struct Asset {
 
 const CACHE_TTL: Duration = Duration::from_secs(600); // 10min(hanxi 同值,防匿名限流)
 const HTTP_TIMEOUT_SECS: u64 = 12;
-/// 下载的单次读空闲上限(不是总时长):链路仍在动就继续,卡死 120s 才判失败。
-const DOWNLOAD_READ_IDLE_SECS: u64 = 120;
+/// 下载的单次读**空闲**上限(不是总时长):链路只要还在动就继续,15 秒一个字节都不来
+/// 才算这一轮抖了。**2026-12-05 机主裁决 120 → 15**(DECISIONS D48):取消要能在卡死时够得着。
+/// 总容忍没有变窄:空闲超时是瞬时档,会按 `DEFAULT_ATTEMPTS` 重敲 + 退避,所以慢链路不是
+/// "直接失败",而是"每 15 秒重敲一次"。代价如实记着:上游真的 15 秒不吐字节时会多几轮重试。
+const DOWNLOAD_READ_IDLE_SECS: u64 = 15;
 
 /// GitHub API 候选前缀:直连优先,镜像逐个回退(hanxi airsnip/markeron 同组)。
 const API_BASES: &[&str] = &[
@@ -882,9 +885,10 @@ struct Pumped {
 ///
 /// **取消延迟的如实边界**(D33 要说清,别报成"即时"):位只在**块边界**被读到。
 /// 链路正常流动时最坏延迟 = 一块(64 KiB,实测局域网 <10 ms);链路**一个字节都不来**时,
-/// 当前这次 `read` 要阻塞到 `timeout_read`([`DOWNLOAD_READ_IDLE_SECS`] = 120 s)才返回,
-/// 位才轮到被读。要"卡死也秒停"得收紧空闲档(120 s → 15 s 级)或改非阻塞轮询,
-/// 代价是慢链路会被误判失败 —— 那是吞吐取舍,归机主裁决,本轮不擅改。
+/// 当前这次 `read` 要阻塞到 `timeout_read`([`DOWNLOAD_READ_IDLE_SECS`] = 15 s,机主 2026-12-05
+/// 定的档)才返回并轮到查位 —— 也就是**卡死场景下点取消,最坏等 15 秒**。
+/// 旧档的实测形态记在案:取消位 02:25:08 已置,链路停在 0% 时 26 秒仍未落定(120 s 档)。
+/// 再想压到秒级要改非阻塞轮询(代价:每块多一次系统调用),本轮按机主定的 15 s 档不做。
 fn pump_loop(
     body: &mut (dyn Read + Send),
     file: &mut std::fs::File,
@@ -1665,6 +1669,22 @@ mod b8_gates {
         assert!(!is_transient_io(&io(ErrorKind::PermissionDenied)));
         assert!(!is_transient_io(&io(ErrorKind::NotFound)));
         assert!(!is_transient_io(&io(ErrorKind::Other)));
+    }
+
+    /// 空闲档钉死 = 15 秒(机主 2026-12-05 裁决,DECISIONS D48)。
+    /// 为什么值得单独一条:这个数**同时是"卡死时点取消的最坏等待"** —— 漂回 120
+    /// 不会让任何一条功能测试变红,只会在机主按下取消那一刻悄悄食言。
+    #[test]
+    fn read_idle_timeout_is_the_owners_fifteen_seconds() {
+        assert_eq!(
+            DOWNLOAD_READ_IDLE_SECS, 15,
+            "空闲档被改回大数 = 取消在卡死场景下又够不着了(机主明确定过 15 s)"
+        );
+        // 且它必须仍属瞬时档:超时后走重敲,而不是"这趟白下了"
+        assert!(is_transient_io(&std::io::Error::new(
+            ErrorKind::TimedOut,
+            "idle"
+        )));
     }
 
     /// 探针路径归一(B8 实测坑:`volume::free_bytes` 要**已存在的目录**,把未落盘的
