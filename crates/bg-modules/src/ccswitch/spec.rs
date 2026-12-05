@@ -375,11 +375,15 @@ pub static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| {
         // explorer"的红线,不填 config_dir 又是谎报"没有独立配置目录"。
         // 取舍:`config_dir` 如实写 `%USERPROFILE%\.cc-switch`(见该字段注),本动作在装配根
         // 收下这一档记号之前**不下发**(能力位判据与 `host_view::serviceable` 同一处)。
+        // **2026-12-06 改口:装配根已补 `%USERPROFILE%`/`%LOCALAPPDATA%` 两枚记号**
+        // (`host_view::expand_config_dir`,判据 `config_dir_expansion_is_all_or_nothing` 两头都钉),
+        // 拦路石消失 ⇒ 翻 Wired。上游确有这条服务面(`service.go:436-451` 的 OpenConfigDir),
+        // 不翻就是"指得到实现却不标可用"的反向谎报(今晚 bcu 同案)。
         ToolAction {
             id: "open_config_dir".into(),
             label: "打开数据目录".into(),
             proof_class: ProofClass::Unprovable,
-            served: ActionSupport::Unwired,
+            served: ActionSupport::Wired,
             title_for: vec![
                 (
                     "absent".into(),

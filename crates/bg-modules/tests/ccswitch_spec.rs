@@ -741,13 +741,15 @@ fn capability_bits_match_the_assembly_root_today() {
         ProofClass::WindowAppears,
         "接上之后判据仍是'窗在场',不许降到自证成功"
     );
-    // 数据目录:事实存在(~/.cc-switch),但装配根只认 %APPDATA%/%DATA_ROOT% 两档记号
-    // (host_view::expand_config_dir),本家写的是 %USERPROFILE% ⇒ 今天展不开,
-    // 钮不下发;而 config_dir 本身不许留空串谎报"没有独立配置目录"。
+    // 数据目录:事实存在(~/.cc-switch)。本家写的是 `%USERPROFILE%` 记号 ——
+    // **2026-12-06 装配根补了 `%USERPROFILE%`/`%LOCALAPPDATA%` 两档**(`host_view::expand_config_dir`
+    // 的判据 `config_dir_expansion_is_all_or_nothing` 已把两枚正反两头都钉住)⇒ 拦路石消失,
+    // 钮必须下发;继续留 Unwired 就是"指得到实现却不标可用"的反向谎报。
+    // 另一头仍然成立:`config_dir` 不许留空串谎报"没有独立配置目录"。
     assert_eq!(
         action("open_config_dir").served,
-        ActionSupport::Unwired,
-        "记号展不开的入口标 Wired = 拿半截路径去撞 explorer"
+        ActionSupport::Wired,
+        "记号已能展开 ⇒ 上游有这条服务面(service.go:437)就不许继续藏着这颗钮"
     );
     assert!(
         spec().config_dir.contains(facts::DATA_DIR_NAME)

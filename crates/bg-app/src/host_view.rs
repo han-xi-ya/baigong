@@ -526,7 +526,12 @@ pub fn storage(obs: &StorageObs) -> Value {
 /// config_dir 记号展开(T-C↔T-B 契约:spec 存记号,**装配根负责展开**)。
 /// `%APPDATA%` → 环境变量的漫游配置根(airsnip/openidea 型,工具自己的配置目录);
 /// `%DATA_ROOT%` → 百工数据根(bg-kernel::dataroot 解析,T-C 注 frpc 出处
-/// `hanxi/internal/modules/frpc/service.go:53` + `settings/paths.go:264`)。
+/// `hanxi/internal/modules/frpc/service.go:53` + `settings/paths.go:264`);
+/// `%USERPROFILE%` / `%LOCALAPPDATA%` —— **2026-12-06 补的两枚**:上游把数据放在这两个根的工具
+/// (ccswitch `~/.cc-switch`、termora `~/.termora`、mangodisk `%LOCALAPPDATA%\app.mangodisk.desktop`)
+/// 原先在这里**展不开**,后果不是报错而是**那颗钮整件缺席**(`config_dir` 整键 null ⇒ UI"空不渲染"),
+/// 也就是"上游有这条服务面、百工有 spec、屏上没入口"的三不像。补记号是**最小改法**:
+/// 不加记号而让模块自己拼绝对路径 = 拿半截环境变量撞 explorer,那条纪律不许破。
 /// 任一记号展不开(如 APPDATA 未设)、展开后仍残留 `%…%`、或原文为空 →
 /// 整键 null:「打开配置目录」钮按 §2.2"空不渲染"隐藏,
 /// **不得拿半截路径撞 explorer**(T-C 引 `hanxi airsnip/instance/config.go:39-41` 同纪律;
@@ -536,6 +541,8 @@ pub(crate) fn expand_config_dir(raw: Option<&str>, data_root: &std::path::Path) 
         return Value::Null;
     };
     let appdata = std::env::var("APPDATA").ok();
+    let userprofile = std::env::var("USERPROFILE").ok();
+    let localappdata = std::env::var("LOCALAPPDATA").ok();
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(i) = rest.find('%') {
@@ -546,6 +553,8 @@ pub(crate) fn expand_config_dir(raw: Option<&str>, data_root: &std::path::Path) 
                 let filled = match token {
                     "APPDATA" => appdata.as_deref(),
                     "DATA_ROOT" => Some(data_root.to_str().unwrap_or_default()),
+                    "USERPROFILE" => userprofile.as_deref(),
+                    "LOCALAPPDATA" => localappdata.as_deref(),
                     _ => None,
                 }
                 .filter(|v| !v.is_empty());
@@ -1404,6 +1413,27 @@ mod tests {
             expand_config_dir(Some("D:\\tools\\cfg"), root),
             json!("D:\\tools\\cfg")
         );
+        // 2026-12-06 补的两枚记号:与各自环境变量一致,没设就整键 null(同 APPDATA 那档口径)。
+        // 这两枚不是"锦上添花":ccswitch/termora/mangodisk 的数据根就在这两个位置下,
+        // 记号展不开的**表现是那颗钮整件消失**,不是报错 —— 所以判据也必须两头都钉。
+        let up = expand_config_dir(Some("%USERPROFILE%\\.cc-switch"), root);
+        match std::env::var("USERPROFILE") {
+            Ok(v) if !v.is_empty() => assert_eq!(up, json!(format!("{v}\\.cc-switch"))),
+            _ => assert!(up.is_null()),
+        }
+        let la = expand_config_dir(Some("%LOCALAPPDATA%\\app.mangodisk.desktop"), root);
+        match std::env::var("LOCALAPPDATA") {
+            Ok(v) if !v.is_empty() => assert_eq!(la, json!(format!("{v}\\app.mangodisk.desktop"))),
+            _ => assert!(la.is_null()),
+        }
+        // 混用两枚记号 + 中间夹字面量:必须全展开,任一展不开就整键 null
+        let both = expand_config_dir(Some("%LOCALAPPDATA%\\%APPDATA%\\x"), root);
+        match (std::env::var("LOCALAPPDATA"), std::env::var("APPDATA")) {
+            (Ok(a), Ok(b)) if !a.is_empty() && !b.is_empty() => {
+                assert_eq!(both, json!(format!("{a}\\{b}\\x")))
+            }
+            _ => assert!(both.is_null()),
+        }
     }
 
     fn stat(bytes: u64, files: u64, partial: bool) -> bg_kernel::dirstats::DirStat {

@@ -3088,6 +3088,13 @@ fn dump_window_png(path: &str, hwnd: isize) -> Option<(u32, u32)> {
     }
 }
 
+/// 调试冒烟旁路:**必须与调用点(`main.rs` 的 `BG_SMOKE_SHOT` 分支)和两个编码器
+/// (`capture_screen_png`/`dump_window_png`)用同一道 cfg**。
+/// 2026-12-06 收工量体积时发现 release 构建早就编不过(`E0425` 两处):这道 cfg 是 `e215651`
+/// 加在两个编码器上的,调用点也加了,唯独 `smoke_shot` 本体没加 ⇒ release 下函数体引用不到
+/// 已消失的编码器。**连带后果**:`gate(size)` 读的是上一次成功构建留下的旧 exe,
+/// 所以今晚报过的 12.13 MiB 不是当前代码的体积(量具失效不报错,比量错更坏)。
+#[cfg(all(debug_assertions, windows))]
 pub fn smoke_shot(path: String, delay_ms: u64) {
     slint::Timer::single_shot(Duration::from_millis(delay_ms), move || {
         // 句柄**到点才取**:Slint 的窗口是第一轮事件循环才真建出来的,`show()` 之后
