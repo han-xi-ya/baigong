@@ -1147,10 +1147,14 @@ fn main() {
     // ── 缺陷 2 的绘制闸:常驻实例状态轮询的事件只改实例位、不重拉、不冲框 ──
     instance_status_poll_scenarios();
 
+    // ── N8 尾巴:组头六枚矢量图柄收编闸(单源对账 + 不空白链,见函数头注)──
+    group_glyph_scenarios();
+
     println!(
         "ui_navigation: routing, theme persistence, search, clipboard feedback, \
          correlated actions, duplicate suppression, failures, confirmation, \
-         home reachability, per-module state survival and instance-status polling OK"
+         home reachability, per-module state survival, instance-status polling \
+         and group-header glyph pool OK"
     );
 }
 
@@ -1704,5 +1708,65 @@ fn terminate_button_reaches_all_declaring_modules() {
         assert_eq!(open_flags(&ui), after, "回首页不该改折叠档");
         ui.command("settings", "", "");
         assert_eq!(open_flags(&ui), after, "进设置页不该改折叠档");
+    }
+}
+
+/// **N8 尾巴收编闸(组头六枚矢量图柄)**:
+/// ① 单源对账:`registry::GROUP_META` 每个在册组的图柄名都必须在 UI 的
+///    GroupGlyphs path 表里有**非空且互不相同**的 path —— 钉住的失败模式是
+///    registry 改了名/加了组而 UI 表没跟上(屏上悄悄退回满排通用盒,正是本轮
+///    要修的现状),以及六枚图标其实共用一枚 path 冒充「语义相符」;
+/// ② 不空白链:未入池名(box / 空串 / 漏网的轨值)解析为空 path,消费方
+///    (navrail.slint RailRow)据此回落 Glyphs 通用档 —— 落空即空白,红;
+/// ③ 下发面:装配根给每个组头下发的 icon 永不为空(现值仍是解析层收口后的
+///    generic box,ICON_ATLAS 补名后换成真名,这条断言两种阶段都成立)。
+/// 组名/组题清单一个字都不在测试侧抄:名单读 registry,形状读 UI 表。
+fn group_glyph_scenarios() {
+    use ui_lib::GroupGlyphs;
+
+    let ui = Ui::new(8);
+    let gg = ui.win.global::<GroupGlyphs>();
+    let mut seen: Vec<slint::SharedString> = Vec::new();
+    for meta in bg_modules::registry::GROUP_META {
+        let p = gg.invoke_commands(meta.icon.into());
+        assert!(
+            !p.is_empty(),
+            "组 {} 的在册图柄名 {:?} 没进 GroupGlyphs path 表(组头渲染成空气)",
+            meta.key,
+            meta.icon
+        );
+        assert!(
+            gg.invoke_has(meta.icon.into()),
+            "has() 与 commands() 两臂漂了:{:?}",
+            meta.icon
+        );
+        assert!(
+            !seen.contains(&p),
+            "组 {} 与前面某组共用同一枚 path —— 六枚必须语义各表",
+            meta.key
+        );
+        seen.push(p);
+    }
+    assert_eq!(seen.len(), 6, "在册组数变了要连表一起过目");
+    // ② 未入池一律空串(RailRow 据此回落 Glyphs;box 若蹭池 = 全栏被劫持)
+    for doomed in ["box", "", "app:frpc", "i:globe", "globe "] {
+        assert!(
+            gg.invoke_commands(doomed.into()).is_empty(),
+            "未在册名 {doomed:?} 在 GroupGlyphs 里蹭到了 path(回落链被劫)"
+        );
+        assert!(!gg.invoke_has(doomed.into()), "has() 对 {doomed:?} 撒谎");
+    }
+    // ③ 下发面的组头 icon 永不为空串(现 box / 收编后真名,两阶段同判据);
+    // 六个栏位固定在场(host_view::build_nav_groups 判据),「其它」只在有
+    // hidden/未知分类条目时追加 —— 数字不写死,在册模块面变了也不误伤。
+    let groups = ui.win.get_nav_groups();
+    assert!(
+        groups.row_count() >= bg_modules::registry::GROUP_META.len(),
+        "六个组栏位必须固定在场(现 {} 行)",
+        groups.row_count()
+    );
+    for i in 0..groups.row_count() {
+        let g = groups.row_data(i).expect("行必在");
+        assert!(!g.icon.is_empty(), "组 {} 的 icon 空 = 缺图空白格", g.key);
     }
 }

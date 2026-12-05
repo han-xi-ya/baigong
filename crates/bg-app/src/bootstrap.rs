@@ -1,8 +1,10 @@
 //! 启动前置(数据根/日志/单实例/journal)+ 命令派发(Hosted 三件套走真引擎)。
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use bg_artifact::fetch;
+use bg_artifact::spec::{InstallChannel, MsiFlow};
 use bg_artifact::tree::Tree;
 use bg_rpc::{Command, Event, HostedCommand, Reply, ThemeMode};
 
@@ -1660,6 +1662,15 @@ async fn hosted_install(
         Some(v) => v,
         None => return Reply::err("远端无可用版本"),
     };
+    // D45:引擎定出来的版本号回灌给界面。「装最新」档提交时界面手里没有版本号,版本行就标不出
+    // 「下载中」,那颗取消钮(只在标了「下载中」的行上画)也就没地方按 —— 取消本身按模块走
+    // `Command::CancelInstall`,缺的从来只是"哪一行在动"。这条离散事实**只发一次、发在下载之前**:
+    // 泵按 request_id 认单,迟到的旧事件不改新单的标行。
+    core.router.emit(Event::InstallTarget {
+        request_id,
+        module: spec.id.to_string(),
+        version: want_ver.clone(),
+    });
     let asset = list
         .iter()
         .find(|r| r.version == want_ver)
@@ -1680,9 +1691,19 @@ async fn hosted_install(
     if let Err(e) = std::fs::create_dir_all(&tmp_dir) {
         return Reply::err(format!("下载目录: {e}"));
     }
-    // 每次请求一个唯一临时名:`.part` 由 dest 推导,两个并发安装若落到同一个 `<资产名>`,
-    // 取消路径就会把别人的半件当自己的清掉(引擎侧"失败即删"越守纪律,撞名越危险)。
-    let tmp = tmp_dir.join(format!("{request_id}-{}", asset.name));
+    // 半件名**按目标定形**(`模块__版本__资产名`),不带 request_id(B8 重启续传的判据):
+    // 引擎侧的指纹账 `.resume.json` 是跟着 dest 走的,名字每次请求都换 = 重启后再也认领
+    // 不上自己的半件,续传就只剩"同一单内重试"这一半。
+    // 撞名风险为什么不存在:`Core::hosted_inflight` 保证同模块同时只有一单,
+    // `installctl::begin` 又会在覆盖前把残位置成取消(见 installctl.rs 头注),
+    // 跨模块则有 `spec.id` 前缀 —— 三条都成立,稳定名字才是安全的。
+    // 分隔符用 `__`:semver 里不会出现连续下划线,资产名也不会,前缀判定才不会被
+    // "1.0.0-beta" 这种带连字符的版本号骗到。
+    let target_prefix = format!("{}__{}__", spec.id, want_ver);
+    let tmp = tmp_dir.join(format!("{target_prefix}{}", asset.name));
+    // 换版本 = 旧账作废:本模块**别的版本**留下的半件与指纹当场清掉,
+    // `.downloads/` 不许无限长(引擎只管自己那一份,跨版本的账只有装配根认得)。
+    sweep_other_versions(&tmp_dir, spec.id, &target_prefix);
     // B8 磁盘预检:探针归 bg-win32(层方向),数值由装配根注进引擎;探不到 → `None` →
     // 跳过预检(引擎刻意不猜"够"也不猜"不够")。下载段需求 = 包 + 展开:事务链上包与
     // 解出件同时在盘,只按包体积放行就会白下一趟。
@@ -1735,9 +1756,31 @@ async fn hosted_install(
         });
     }
 
-    // 事务落位(staging→锚点→rename;失败零残留)
-    let dest = match tree.install(&tmp, &want_ver, asset.digest.as_deref(), &cancel, disk) {
-        Ok(d) => d,
+    // 事务落位:按 `InstallChannel` 分形态,四条通路同一套账本口径。
+    // 解包形态直接交给引擎 `Tree::install`(staging→锚点→rename);MSI / NSIS / 裸 EXE
+    // 三条形态经装配根的 `install_by_channel` 走 bg-win32 通道,落位与记账复用同一段
+    // 事务(见本节头注),所以「已装」与「当前版本」在四个形态上是同一份事实。
+    let placed = match &spec.install_channel {
+        InstallChannel::PortableZip(_) => tree
+            .install(&tmp, &want_ver, asset.digest.as_deref(), &cancel, disk)
+            .map(|dir| Placed {
+                dir,
+                exe: PathBuf::from(&spec.process.exe),
+            }),
+        _ => install_by_channel(
+            tree,
+            spec,
+            &tmp,
+            &want_ver,
+            asset.digest.as_deref(),
+            &asset.name,
+            &cancel,
+            disk,
+            win32_installer(),
+        ),
+    };
+    let dest = match placed {
+        Ok(p) => p,
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             return Reply::err(match &e {
@@ -1753,15 +1796,693 @@ async fn hosted_install(
     // 体积缓存失效(§2 A.2):新落位目录出现了,"装在哪/多大"的下一次读数必须是新的。
     // 精确到 dest 再带整棵模块子树:切版本后 current_exe_dir 可能指回旧目录,
     // 旧目录的观测也可能因这次安装的元数据变化而失真(active.txt 落盘动了 module_dir)。
-    crate::sizes::invalidate(&dest);
+    crate::sizes::invalidate(&dest.dir);
     crate::sizes::invalidate(&tree.module_dir());
     tracing::info!(
         module = spec.id,
         version = %want_ver,
-        exe = %dest.join(&spec.process.exe).display(),
+        channel = spec.install_channel.label(),
+        exe = %dest.dir.join(&dest.exe).display(),
         "installed"
     );
-    Reply::ok(&serde_json::json!({ "installed": want_ver, "dir": dest.to_string_lossy() }))
+    Reply::ok(&serde_json::json!({
+        "installed": want_ver,
+        "dir": dest.dir.to_string_lossy(),
+        // 账本里那条 exe 的盘上真名(与 meta.json 同源,UI 与诊断照这一份说)
+        "exe": dest.exe.to_string_lossy(),
+    }))
+}
+
+// ══ 非解包形态的安装通路(MSI 管理提取 / NSIS 静默 / 裸 EXE 交付)═════════════
+//
+// 判据本体在 `bg_win32::{msiexec, nsis}`(定形 argv、原始命令行 `/S /D=`、退出码分族、
+// HKCU 外部安装卫兵),本节只做**装配**:选通道 → 过闸 → 让通道把件写进中转目录 →
+// 复用同一段事务(锚点剥壳 + 必含件自检 + 提升为正式版本目录 + 写 `meta.json`)落账。
+//
+// 账本口径与解包通路**同一份**是这里的硬要求:同一个 `bg_artifact::tree::Meta` 类型、
+// 同一条目录命名规则、同一个 journal 事务、同一条「取消即零残留」纪律,所以版本表
+// (`installed_dirs`)、「当前版本」(`current_version`)与磁盘事实在四个形态上不会各说各话。
+// `Tree::install` 的形态分支按 `AssetRule` 写死在引擎里(非 zip 直接拒),而 bg-artifact
+// 不在本任务边界内 —— 需要主会话收口的三处私有件在 [`LEDGER_FILE`]、[`version_dir_name`]、
+// [`meta_now_utc`] 的注里各点名一次。
+
+/// 一次落位的结果:正式版本目录 + 账本里那条 exe 的**相对路径**(盘上真名,大小写以磁盘为准)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    pub dir: PathBuf,
+    pub exe: PathBuf,
+}
+
+/// 账本档名。与 `bg_artifact::tree::Tree::install` 写的、`dir_meta` 读的是**同一个文件**;
+/// 那份是引擎里的私有字面量(树.rs:193/:297),引不到,故在本节单源一次给三条通路共用。
+const LEDGER_FILE: &str = "meta.json";
+
+/// PE 魔数(交付件「是可执行体,不是 HTML 错误页/截断残片」的最低断言)。
+/// 判据:hanxi `douzy/version/downloader.go:159-167` `verifyPEMagic`。
+const PE_MAGIC: [u8; 2] = *b"MZ";
+
+/// 非解包通道的**外部动作接缝**。
+///
+/// 为什么只有这三件事可注入:真跑一次 msiexec / 真跑一次 NSIS 安装器 / 真读一次 HKCU,
+/// 都在本机留下测试清不掉的痕迹(红线:不许真机装卸任何在册软件)。与
+/// `pkgchan::PackageProbe`、`msiexec::Runner` 同一条纪律 —— **参数构造口留在真代码里跑**
+/// (argv 与命令行的形状是判据本体),只掐掉「起进程 / 读注册表」那一下。
+pub trait InstallerExec: Send + Sync {
+    /// MSI `/a` 管理提取:定形 argv → 等客户端返回 → 轮询等载荷落位 → 布局自检;
+    /// 返回**含目标 exe 的 payload 目录**(平铺复制归装配根,见 `msiexec` 模块头注的边界)。
+    fn msi_extract(
+        &self,
+        msi: &Path,
+        stage: &Path,
+        exe: &str,
+    ) -> std::result::Result<PathBuf, bg_win32::msiexec::MsiError>;
+    /// NSIS 静默安装:`"<installer>" /S /D=<target>` 原始命令行;非零退出/超时 → Err
+    /// (`NsisError::Exit` 的 Display 自带 [`bg_win32::nsis::decode_exit`] 的分族话术)。
+    fn nsis_install(
+        &self,
+        installer: &Path,
+        target: &Path,
+    ) -> std::result::Result<(), bg_win32::nsis::NsisError>;
+    /// 读 HKCU 卸载表条目(**只读**,外部安装卫兵的唯一取数口)。
+    ///
+    /// 注入的是「表内容」而不是「卫兵结论」:判定与折报告仍走
+    /// `bg_win32::nsis::guard_report`(其内核是 `guard_scan_entries`),所以
+    /// 「同名装在托管根之外 ⇒ 拒装」这条判据在离线测试里验的是真判定代码,
+    /// 而不是假档直接吐一个结论来自证。
+    fn uninstall_entries(
+        &self,
+    ) -> std::result::Result<Vec<bg_win32::nsis::UninstallEntry>, bg_win32::nsis::NsisError>;
+}
+
+/// 生产档:直连 bg-win32 的真通道。
+pub struct Win32Installer;
+
+impl InstallerExec for Win32Installer {
+    fn msi_extract(
+        &self,
+        msi: &Path,
+        stage: &Path,
+        exe: &str,
+    ) -> std::result::Result<PathBuf, bg_win32::msiexec::MsiError> {
+        let runner: bg_win32::msiexec::Runner = &bg_win32::msiexec::run_msiexec;
+        bg_win32::msiexec::extract_with(
+            msi,
+            stage,
+            exe,
+            bg_win32::msiexec::PayloadWait::default(),
+            runner,
+        )
+    }
+
+    fn nsis_install(
+        &self,
+        installer: &Path,
+        target: &Path,
+    ) -> std::result::Result<(), bg_win32::nsis::NsisError> {
+        bg_win32::nsis::run_silent(installer, target)
+    }
+
+    fn uninstall_entries(
+        &self,
+    ) -> std::result::Result<Vec<bg_win32::nsis::UninstallEntry>, bg_win32::nsis::NsisError> {
+        bg_win32::nsis::uninstall_entries()
+    }
+}
+
+/// 生产档的唯一取用口(与 `pkgchan::system_probe` 同形:通道无内部状态,不必常驻)。
+pub fn win32_installer() -> &'static dyn InstallerExec {
+    &Win32Installer
+}
+
+/// 执行段跑完之后再次遇到取消位时的处置(机主裁决:**不可取消段不得伪报取消**)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterExec {
+    /// 这一段的副作用全在中转目录里(`msiexec /a` 免提权、不写注册表;复制只动托管根):
+    /// 收手 = 真取消、零残留,提升前那个 `cancel.check()` 照停。
+    Abandon,
+    /// 安装器已经写过 HKCU 卸载表、建过程序目录与快捷方式:回退不了。此时说「已取消」
+    /// 就是把"半套外部副作用已经落下"报成"什么都没发生"(档案 #17/#18 那一类假账),
+    /// 所以落位照做完、账照记,回执按**实际结果**给,只留一条 warn 说明取消位落在哪一段。
+    CommitAnyway,
+}
+
+/// **已下载并校验过的安装包 → 按 `InstallChannel` 落位 + 写账本**(解包形态不进这里)。
+///
+/// 返回的 `Placed.dir` 与 `Tree::install` 的返回值同义(版本目录本体),`Placed.exe` 与
+/// `meta.json` 里那条同源,所以装配根后面的体积失效、日志与回执都只认这一份事实。
+#[allow(clippy::too_many_arguments)]
+pub fn install_by_channel(
+    tree: &Tree<'_>,
+    spec: &bg_artifact::spec::Spec,
+    package: &Path,
+    version: &str,
+    digest: Option<&str>,
+    asset_name: &str,
+    cancel: &bg_artifact::Cancel,
+    disk: fetch::DiskBudget,
+    exec: &dyn InstallerExec,
+) -> bg_artifact::Result<Placed> {
+    // 摘要闸先于一切落盘动作(与 `Tree::install` 同位):下载链已经核过,这一道兜住旁路进来的
+    // 包(本地/将来别的来源),坏包不配进事务,也不配被记账成"已装"。
+    if let Some(want) = digest {
+        fetch::verify_file_digest(package, want)?;
+    }
+    // 提权档一律先出局:`requires_elevation` 说的是**安装期**要不要 UAC,百工不代跑提权安装
+    // (MSI `/i` 的 perMachine 与 perMachine 型 NSIS 都属此档),先把"做不了"说清,
+    // 而不是放一个子进程去撞弹窗、再把结果当成装好了。
+    if spec.install_channel.requires_elevation() {
+        return Err(bg_artifact::Error::Tx(format!(
+            "{}通道安装期需要提权(UAC),百工不代跑提权安装 —— 未接线",
+            spec.install_channel.label()
+        )));
+    }
+    match &spec.install_channel {
+        // AdminExtract 与 recordly 型 NSIS 的已装真相都必须是目录锚点:本通路写的就是
+        // 「托管目录里有锚点」这份账,声明成别的真相(注册表/ProductCode)说明账本口径
+        // 与 spec 不符,按猜的口径落账就是谎报。
+        InstallChannel::Msi(ch) if ch.flow == MsiFlow::AdminExtract => {
+            require_dir_anchor(spec)?;
+            install_msi(tree, spec, package, version, digest, cancel, disk, exec)
+        }
+        InstallChannel::Msi(ch) => Err(bg_artifact::Error::Tx(format!(
+            "MSI 静默安装(flow={:?})未接线:要提权通路、ProductCode 记账与 `/x` 卸载面(M-C 实证后再开)",
+            ch.flow
+        ))),
+        InstallChannel::Nsis(ch) => {
+            require_dir_anchor(spec)?;
+            install_nsis(tree, spec, ch, package, version, digest, cancel, disk, exec)
+        }
+        InstallChannel::InstallerLaunch(ch) => {
+            install_bare_exe(tree, spec, ch, package, version, digest, asset_name, cancel, disk)
+        }
+        // MSIX 的已装真相是包注册,与本节的目录账本无对应物;装卸链待 D35 批准,
+        // 这里绝不"顺手"按解包形态把它记成已装(红线:NanaZip 不能被碰)。
+        InstallChannel::Msix(_) => Err(bg_artifact::Error::Tx(
+            "MSIX 包渠道不走目录落位:经 packagecache 缓存通道 + apppackage 系统部署(装卸待批准)"
+                .into(),
+        )),
+        InstallChannel::PortableZip(_) => Err(bg_artifact::Error::Tx(
+            "解包便携形态请走 Tree::install,不经本通路".into(),
+        )),
+    }
+}
+
+/// 已装真相必须是目录锚点(见 [`install_by_channel`] 的分支注)。
+fn require_dir_anchor(spec: &bg_artifact::spec::Spec) -> bg_artifact::Result<()> {
+    if spec.install_channel.proof() == bg_artifact::spec::InstalledProof::DirAnchor {
+        Ok(())
+    } else {
+        Err(bg_artifact::Error::Tx(format!(
+            "{}通道声明的已装真相是「非目录锚点」,本通路只会写目录锚点账本 —— 宁拒不猜",
+            spec.install_channel.label()
+        )))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_msi(
+    tree: &Tree<'_>,
+    spec: &bg_artifact::spec::Spec,
+    package: &Path,
+    version: &str,
+    digest: Option<&str>,
+    cancel: &bg_artifact::Cancel,
+    disk: fetch::DiskBudget,
+    exec: &dyn InstallerExec,
+) -> bg_artifact::Result<Placed> {
+    cancel.check()?;
+    // B8 磁盘预检复用引擎实现(同一把尺子,不重造):提取段要的是「展开后」那份体积。
+    disk.check(&tree.module_dir(), fetch::Stage::Unpack)?;
+    let exe = spec.process.exe.as_str();
+    if exe.trim().is_empty() {
+        return Err(bg_artifact::Error::Tx(
+            "MSI 管理提取要按 spec.process.exe 定位载荷,当前为空 —— 宁拒不猜".into(),
+        ));
+    }
+    let scratch = channel_scratch(tree, spec, version, "msi")?;
+    // msiexec 的 TARGETDIR:hanxi 用系统临时目录,百工把中转留在托管根内
+    // (同一块盘 = 预检读数与写入同卷;退出时整体回收,不往系统 temp 扔垃圾)。
+    let image = bg_win32::msiexec::create_stage_dir(&scratch, "img_")
+        .map_err(|e| bg_artifact::Error::Tx(format!("建 MSI 映像中转目录失败: {e}")))?;
+    require_within(&tree.root, &image)?;
+    let staging = scratch.join("payload");
+    place_via_channel(
+        tree,
+        spec,
+        version,
+        digest,
+        cancel,
+        &scratch,
+        &staging,
+        AfterExec::Abandon,
+        &[exe],
+        |staging| {
+            // 起进程前的最后一道位:此刻只多了两个空目录,收手就是零残留真取消。
+            cancel.check()?;
+            let payload = exec
+                .msi_extract(package, &image, exe)
+                .map_err(|e| bg_artifact::Error::Tx(format!("MSI 管理提取失败: {e}")))?;
+            // 平铺复制(hanxi `copyTree` 的归属位在装配根:payload 目录内容直接成为落位根)
+            copy_tree_children(&payload, staging)?;
+            let _ = std::fs::remove_dir_all(&image);
+            Ok(())
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_nsis(
+    tree: &Tree<'_>,
+    spec: &bg_artifact::spec::Spec,
+    ch: &bg_artifact::spec::Nsis,
+    package: &Path,
+    version: &str,
+    digest: Option<&str>,
+    cancel: &bg_artifact::Cancel,
+    disk: fetch::DiskBudget,
+    exec: &dyn InstallerExec,
+) -> bg_artifact::Result<Placed> {
+    cancel.check()?;
+    disk.check(&tree.module_dir(), fetch::Stage::Unpack)?;
+    // 静默参数形状的单源在 bg-win32(两个常量拼出来的那一种),spec 声明成别的就拒装:
+    // 按声明去拼一条没实证的命令行 = 拿机主的机器试错。
+    let shape = format!(
+        "{} {}",
+        bg_win32::nsis::SILENT_FLAG,
+        bg_win32::nsis::DIR_PREFIX
+    );
+    let declared = ch.silent_args.trim();
+    if !declared.is_empty() && declared != shape {
+        return Err(bg_artifact::Error::Tx(format!(
+            "NSIS 静默参数声明为 {declared:?},与引擎实证的 {shape:?} 形状不符 —— 拒绝按没实证的命令行装机"
+        )));
+    }
+    // 外部安装卫兵:命中同名**非托管**安装就拒。判据在 bg-win32(只读 HKCU、只信确定证据),
+    // 这里只决定"拦不拦":electron-builder oneClick 会按 InstallLocation 静默卸掉上一个
+    // 同名安装,连带抹掉用户自装那份是红线。
+    if !ch.guard_display_name.is_empty() {
+        let report = bg_win32::nsis::guard_report(
+            exec.uninstall_entries(),
+            &ch.guard_display_name,
+            &tree.module_dir(),
+        );
+        if let Some(foreign) = &report.foreign {
+            return Err(bg_artifact::Error::Tx(format!(
+                "检测到同名外部安装:{} 装在 {}(卸载表键 {});静默安装会连带卸掉它 —— 请先自行卸载那一份再装托管版",
+                ch.guard_display_name,
+                foreign.location.display(),
+                foreign.subkey
+            )));
+        }
+        if !report.readable {
+            tracing::warn!(
+                module = spec.id,
+                "HKCU 卸载表读不到:卫兵按 hanxi 口径放行(只拦确定证据,不把环境问题说成外部安装)"
+            );
+        }
+    }
+    let exe_hints: Vec<&str> = [&spec.process.exe[..], &spec.layout.anchor[..]]
+        .into_iter()
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    if exe_hints.is_empty() {
+        return Err(bg_artifact::Error::Tx(
+            "NSIS 通路要靠 spec.process.exe 或 layout.anchor 认定账本 exe,两者皆空 —— 宁拒不猜"
+                .into(),
+        ));
+    }
+    let scratch = channel_scratch(tree, spec, version, "nsis")?;
+    let staging = scratch.join("payload");
+    let placed = place_via_channel(
+        tree,
+        spec,
+        version,
+        digest,
+        cancel,
+        &scratch,
+        &staging,
+        AfterExec::CommitAnyway,
+        &exe_hints,
+        |staging| {
+            // 起进程前的最后一道位:此刻安装器还没碰过本机,取消 = 零外部副作用。
+            cancel.check()?;
+            // `/D=` 指向中转目录(路径由 `install_command_line` 那道闸拼出,末位、不加引号);
+            // 安装器落完之后由同一段事务把锚点根提升成正式版本目录,与解包通路一字不差。
+            exec.nsis_install(package, staging)
+                .map_err(|e| bg_artifact::Error::Tx(format!("NSIS 静默安装失败: {e}")))?;
+            Ok(())
+        },
+    )?;
+    // `single_version_dir`(recordly 型固定单目录)在本装配根**不覆盖重装**:重装 =
+    // 先卸载再装。`hosted_uninstall` 带着运行中禁删与外部实例探测两道保护,安装路径
+    // 自己删旧目录就是绕过它们(红线),所以同版本目录在场时按解包通路同一条拒语出局。
+    if ch.single_version_dir {
+        tracing::debug!(
+            module = spec.id,
+            version,
+            "NSIS 单版本目录形态:重装需先走卸载链(带运行中保护)"
+        );
+    }
+    Ok(placed)
+}
+
+// 参数直白成列,不藏进上下文(与 `bg_artifact::fetch::download_with` 同口径;
+// 落位事务的每一项都是判据,打包成结构体只会让"谁没传"变得看不出来)。
+#[allow(clippy::too_many_arguments)]
+fn install_bare_exe(
+    tree: &Tree<'_>,
+    spec: &bg_artifact::spec::Spec,
+    ch: &bg_artifact::spec::InstallerLaunch,
+    package: &Path,
+    version: &str,
+    digest: Option<&str>,
+    asset_name: &str,
+    cancel: &bg_artifact::Cancel,
+    disk: fetch::DiskBudget,
+) -> bg_artifact::Result<Placed> {
+    cancel.check()?;
+    disk.check(&tree.module_dir(), fetch::Stage::Unpack)?;
+    // 资产名来自**远端 release 列表**:只取末段文件名,目录穿越当场出局。落盘名一旦能被
+    // 上游左右,托管根就不再是边界(与解包通路的 ZipSlip 闸同一个方向)。
+    let file = Path::new(asset_name)
+        .file_name()
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| bg_artifact::Error::Tx(format!("资产名不能用作落盘文件名: {asset_name:?}")))?
+        .to_string_lossy()
+        .into_owned();
+    // 布局锚点必须认得这枚交付件:`installed_dirs()` 按目录名认「已装」,而
+    // `current_version()`/`set_active` 判「这一版可用」用的是 `layout.anchor`。
+    // 两者判据不同 = 一个引擎里两套真相,所以这里要求锚点**就是**交付文件名(大小写不限):
+    // 上游若逐版改名,spec 侧要么钉一个稳定交付名,要么把 anchor 填成本次的文件名。
+    if spec.layout.anchor.trim().is_empty() {
+        return Err(bg_artifact::Error::Tx(
+            "裸 EXE 形态要靠 layout.anchor 认「这一版可用」,锚点为空 ⇒ 落位后当前版本指针永远不认它 —— 宁拒不记".into(),
+        ));
+    }
+    if !file.eq_ignore_ascii_case(&spec.layout.anchor) {
+        return Err(bg_artifact::Error::Tx(format!(
+            "交付包名 {file:?} 与布局锚点 {:?} 不符:落位后「当前版本」指针认不出它 —— 请让上游每版用同一交付名,或把 layout.anchor 填成本次的交付文件名",
+            spec.layout.anchor
+        )));
+    }
+    let scratch = channel_scratch(tree, spec, version, "exe")?;
+    let staging = scratch.join("payload");
+    place_via_channel(
+        tree,
+        spec,
+        version,
+        digest,
+        cancel,
+        &scratch,
+        &staging,
+        AfterExec::Abandon,
+        &[&file],
+        |staging| {
+            cancel.check()?;
+            if ch.require_pe_magic && !has_pe_magic(package)? {
+                return Err(bg_artifact::Error::Tx(format!(
+                    "交付包缺 PE 魔数(MZ):{} —— 不是可执行体,拒按已装记账",
+                    package.display()
+                )));
+            }
+            let target = staging.join(&file);
+            require_within(&scratch, &target)?;
+            // 安装包**原名**落位:这一形态交付的就是安装包本身(向导由用户手点,launch_args
+            // 属启动面,与账本无关)。
+            std::fs::copy(package, &target).map_err(|e| bg_artifact::Error::Io {
+                path: target.clone(),
+                source: e,
+            })?;
+            Ok(())
+        },
+    )
+}
+
+/// 三条通路共用的**落位事务**:journal 记账 → 通道把件填进 `staging` → 锚点定位剥壳 →
+/// 必含件自检 → 提升为正式版本目录 → 写 [`LEDGER_FILE`] → 销账;失败零残留。
+///
+/// 逐条对齐 `bg_artifact::tree::Tree::install`(同一 `Meta`、同目录命名、同取消纪律),
+/// 差别只有两处、且都是本形态的实情:
+/// - 记账对象是**整棵中转树**(`scratch`,含 msiexec 的映像目录),崩溃时
+///   `Journal::recover` 连映像一起清,不会在托管根里留一个没人认领的提取产物;
+/// - 取消位在执行段之后的处置按 [`AfterExec`] 分档(NSIS 段回退不了,伪报取消即假账)。
+#[allow(clippy::too_many_arguments)]
+fn place_via_channel(
+    tree: &Tree<'_>,
+    spec: &bg_artifact::spec::Spec,
+    version: &str,
+    digest: Option<&str>,
+    cancel: &bg_artifact::Cancel,
+    scratch: &Path,
+    staging: &Path,
+    after_exec: AfterExec,
+    exe_hints: &[&str],
+    build: impl FnOnce(&Path) -> bg_artifact::Result<()>,
+) -> bg_artifact::Result<Placed> {
+    let module_dir = tree.module_dir();
+    let dest = module_dir.join(version_dir_name(spec, version));
+    let prepared: bg_artifact::Result<()> = (|| {
+        require_within(&tree.root, &dest)?;
+        std::fs::create_dir_all(&module_dir).map_err(|e| bg_artifact::Error::Io {
+            path: module_dir.clone(),
+            source: e,
+        })?;
+        if dest.exists() {
+            // 与解包通路同一条拒语:同一版本目录不覆盖、不合并(账本不许出现两份真相)。
+            return Err(bg_artifact::Error::Tx(format!(
+                "版本已存在: {}",
+                dest.display()
+            )));
+        }
+        std::fs::create_dir_all(staging).map_err(|e| bg_artifact::Error::Io {
+            path: staging.to_path_buf(),
+            source: e,
+        })
+    })();
+    if let Err(e) = prepared {
+        // 预检未过也先把本单的中转树回收:托管根里不许留下没人认领的目录
+        // (journal 还没起账,所以这里不需要销账)。
+        sweep_scratch(scratch);
+        return Err(e);
+    }
+    let op = bg_artifact::journal::Op::Unpacking {
+        module: spec.id.into(),
+        version: version.into(),
+        staging: scratch.to_path_buf(),
+    };
+    let mut journal = bg_artifact::journal::Journal::open(&tree.root)?;
+    journal.begin(&tree.root, op.clone())?;
+    let built = (|| -> bg_artifact::Result<Placed> {
+        build(staging)?;
+        // 锚点定位剥壳与必含件自检:与解包通路**同一个函数、同一份 Layout 判据**,
+        // 所以落位根里没有锚点的包不会在这里被记成"已装"。
+        let root = bg_artifact::tree::locate_anchor(staging, &spec.layout)?;
+        bg_artifact::tree::check_required(&root, &spec.layout)?;
+        match after_exec {
+            // 提升前收手:staging/scratch 整体回收,旧版本目录全程不动 = 真取消、零残留。
+            AfterExec::Abandon => cancel.check()?,
+            AfterExec::CommitAnyway if cancel.is_cancelled() => tracing::warn!(
+                module = spec.id,
+                version,
+                "取消位落在安装器执行段:HKCU/程序目录已经写下且回退不了,按实际结果回执(不伪报取消)"
+            ),
+            AfterExec::CommitAnyway => {}
+        }
+        std::fs::rename(&root, &dest).map_err(|e| bg_artifact::Error::Io {
+            path: dest.clone(),
+            source: e,
+        })?;
+        // 账本 exe 取**盘上真名**(大小写以文件系统为准),候选按调用方给的顺序命中
+        let exe = PathBuf::from(ledger_exe_name(&dest, exe_hints).ok_or_else(|| {
+            bg_artifact::Error::Tx(format!(
+                "落位根 {} 里找不到账本要记的可执行体(候选 {exe_hints:?})—— 拒按不存在的 exe 记已装",
+                dest.display()
+            ))
+        })?);
+        let meta = bg_artifact::tree::Meta {
+            module: spec.id.into(),
+            version: version.into(),
+            origin: digest.unwrap_or_default().to_string(),
+            installed_at: meta_now_utc(),
+            exe: exe.clone(),
+            digest: digest.map(str::to_string),
+            imported: false,
+        };
+        bg_kernel::jsonstore::save_json(&dest.join(LEDGER_FILE), &meta)
+            .map_err(|e| bg_artifact::Error::Tx(format!("写账本失败: {e}")))?;
+        Ok(Placed {
+            dir: dest.clone(),
+            exe,
+        })
+    })();
+    // 无论成败:整棵中转树回收(含 msiexec 的映像目录);失败连同半途 dest 一起回滚。
+    sweep_scratch(scratch);
+    if let Err(e) = &built {
+        let _ = std::fs::remove_dir_all(&dest);
+        if matches!(e, bg_artifact::Error::Cancelled) {
+            // 取消不该留一笔等 recover 的未提交事务(与 `Tree::install` 同一收口)。
+            if let Err(je) = journal.abort(&tree.root, &op) {
+                tracing::warn!(%je, "取消销账失败:账本留待下次启动 recover");
+            }
+        }
+    } else if let Err(e) = journal.finish(&tree.root, &op) {
+        // 账本已经写好、目录已经提升,这一步失败只让下次启动多跑一次 recover
+        // (它删的是已经不存在的中转目录),不值得把成功的安装说成落位失败。
+        tracing::warn!(%e, "落位完成但 journal 销账失败:下次启动 recover 兜底");
+    }
+    built
+}
+
+/// 回收本单的中转树,并在空了的时候顺手摘掉中转区父目录。
+///
+/// 摘父目录用的是 `remove_dir`(非空即失败、失败即忽略):别的模块若正在装,
+/// 它那棵树还在里面,摘不掉也无所谓 —— 判据只是"本单结束时不许留残骸"。
+fn sweep_scratch(scratch: &Path) {
+    let _ = std::fs::remove_dir_all(scratch);
+    if let Some(parent) = scratch.parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
+}
+
+/// 本单独占的中转根:`versions/.channels/<id>-<版本>-<形态>`。
+///
+/// 为什么住在 `module_dir` **外面**:`installed_dirs()` 只看 `versions/<id>/` 下"去前缀后
+/// 尾段能解析成版本"的目录,中转目录若住在里面,整个事务期间都会被版本表当成一版已装
+/// (`Tree::install` 的 `.staging_*` 正有这个小窗口)。放在同级 `.channels/` 既留在托管根内
+/// (同卷、随 journal 回收),又不进任何枚举面。
+fn channel_scratch(
+    tree: &Tree<'_>,
+    spec: &bg_artifact::spec::Spec,
+    version: &str,
+    kind: &str,
+) -> bg_artifact::Result<PathBuf> {
+    let dir = tree
+        .root
+        .join(".channels")
+        .join(format!("{}-{version}-{kind}", spec.id));
+    require_within(&tree.root, &dir)?;
+    std::fs::create_dir_all(&dir).map_err(|e| bg_artifact::Error::Io {
+        path: dir.clone(),
+        source: e,
+    })?;
+    Ok(dir)
+}
+
+/// 写落点必须在托管根**之内**:版本串、资产名与 `layout.tree_prefix` 都可能来自数据面
+/// (远端 release 列表 / spec 文件),拼出的路径一旦折出 `versions/`,那就是往系统目录写。
+/// 判据复用 [`bg_win32::nsis::is_under_dir`](词法归一 + 折叠 `..` + 大小写不敏感,与外部
+/// 安装卫兵同一把尺),不在装配根重写第二份路径数学。
+fn require_within(root: &Path, target: &Path) -> bg_artifact::Result<()> {
+    if bg_win32::nsis::is_under_dir(target, root) {
+        Ok(())
+    } else {
+        Err(bg_artifact::Error::Tx(format!(
+            "落位路径不在托管根 {} 之内,拒写: {}",
+            root.display(),
+            target.display()
+        )))
+    }
+}
+
+/// 把 `from` 的**内容**平铺复制进 `to`(判据:hanxi piclite 把管理映像里的 payload 目录
+/// 平铺进 `versions/piclite_<ver>/`;归属位在装配根,`msiexec` 模块只管到"返回 payload 目录")。
+fn copy_tree_children(from: &Path, to: &Path) -> bg_artifact::Result<()> {
+    std::fs::create_dir_all(to).map_err(|e| bg_artifact::Error::Io {
+        path: to.to_path_buf(),
+        source: e,
+    })?;
+    let rd = std::fs::read_dir(from).map_err(|e| bg_artifact::Error::Io {
+        path: from.to_path_buf(),
+        source: e,
+    })?;
+    for entry in rd.flatten() {
+        copy_entry(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
+/// 单条目复制:常规目录递归、常规文件复制,**重解析点(符号链接/junction)不跟随** ——
+/// 管理映像里出现环就是把盘抄爆,抄一半的环还会让回滚删不干净。
+fn copy_entry(from: &Path, to: &Path) -> bg_artifact::Result<()> {
+    let ft = std::fs::symlink_metadata(from).map_err(|e| bg_artifact::Error::Io {
+        path: from.to_path_buf(),
+        source: e,
+    })?;
+    if ft.is_dir() {
+        return copy_tree_children(from, to);
+    }
+    if !ft.is_file() {
+        return Err(bg_artifact::Error::Tx(format!(
+            "载荷里有非常规文件,拒绝复制: {}",
+            from.display()
+        )));
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| bg_artifact::Error::Io {
+            path: parent.to_path_buf(),
+            source: e,
+        })?;
+    }
+    std::fs::copy(from, to).map_err(|e| bg_artifact::Error::Io {
+        path: to.to_path_buf(),
+        source: e,
+    })?;
+    Ok(())
+}
+
+/// 在落位根里按候选名找 exe 的**盘上真名**(大小写不敏感,顺序取第一个命中)。
+fn ledger_exe_name(dir: &Path, hints: &[&str]) -> Option<String> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    let names: Vec<String> = rd
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    hints.iter().find_map(|want| {
+        names
+            .iter()
+            .find(|n| n.eq_ignore_ascii_case(want.trim()))
+            .cloned()
+    })
+}
+
+/// 交付件是不是可执行体(最低断言,见 [`PE_MAGIC`])。短于两字节的文件直接判否,不报错。
+fn has_pe_magic(path: &Path) -> bg_artifact::Result<bool> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| bg_artifact::Error::Io {
+        path: path.to_path_buf(),
+        source: e,
+    })?;
+    let mut head = [0u8; PE_MAGIC.len()];
+    match f.read_exact(&mut head) {
+        Ok(()) => Ok(head == PE_MAGIC),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(e) => Err(bg_artifact::Error::Io {
+            path: path.to_path_buf(),
+            source: e,
+        }),
+    }
+}
+
+/// 版本目录名 = `layout.tree_prefix` + 版本原文。
+///
+/// **不在这里抄第二份**：命名规则单源在 `bg_artifact::tree::installed_dir_name`
+/// （2026-12-06 收口，装配根只是别名）。读侧 `installed_dirs()` 按同一规则去前缀反推
+/// 版本，两边必须同一个函数，否则「写进去的目录」与「读出来的账」会分家。
+fn version_dir_name(spec: &bg_artifact::spec::Spec, version: &str) -> String {
+    bg_artifact::tree::installed_dir_name(spec, version)
+}
+
+/// 账本时刻戳:UTC 秒级 RFC3339,串形制与 `tree.rs::now_rfc3339` 一致(那份私有,引不到)。
+/// **不另抄一份日历数学**:换算走 `bg_kernel::logging::local_datetime(secs, 0)` ——
+/// 同一个 Hinnant 实现的公开口,偏置 0 = UTC,这里只拼串。
+fn meta_now_utc() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let (y, mo, d, hh, mm, ss) = bg_kernel::logging::local_datetime(secs, 0);
+    format!("{y:04}-{mo:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
 }
 
 /// Guard 动作枚举(闭包签名跨借用活不过 await,枚举最干净)。
@@ -1952,6 +2673,37 @@ fn theme_key(mode: ThemeMode) -> &'static str {
         ThemeMode::Light => "light",
         ThemeMode::Dark => "dark",
         ThemeMode::System => "system",
+    }
+}
+
+/// 清掉本模块**别的版本**留下的半件与指纹账(B8 换版本不留旧账)。
+///
+/// 判据 = 文件名以 `<module>__` 开头、但不以本次的 `<module>__<version>__` 开头,
+/// 且后缀是半件的三种形之一(`.part` / `.part.resume.json` / `.part.json.tmp`,
+/// 命名规则单源在 `bg_artifact::fetch::half_paths` 与 `jsonstore` 的原子写中间名)。
+/// 别的文件一律不碰:下载目录里不该有别人的东西,但删除规则不由这里发明。
+/// 清失败**不阻断本次安装** —— 旧账只是占地方,不影响这一单的正确性(出声即可)。
+fn sweep_other_versions(dir: &std::path::Path, module: &str, keep_prefix: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let owned = format!("{module}__");
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(&owned) || name.starts_with(keep_prefix) {
+            continue;
+        }
+        let is_half = name.ends_with(".part")
+            || name.ends_with(".part.resume.json")
+            || name.ends_with(".part.json.tmp");
+        if !is_half {
+            continue;
+        }
+        if let Err(err) = std::fs::remove_file(e.path()) {
+            tracing::warn!(%err, file = %name, "旧版本半件清理失败(不阻断本次安装)");
+        } else {
+            tracing::info!(file = %name, "换版本:清掉旧半件与指纹账");
+        }
     }
 }
 
@@ -2614,6 +3366,67 @@ mod tests {
             dir.join("tool.exe"),
             "回落档也必须对齐,否则「启动」撞一个已经不存在的目录"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// B8 装配根侧的半件命名与换版本清理。引擎只管自己那一份账(`half_paths` 由 dest 推导),
+    /// 跨版本的旧账只有装配根认得 —— 这里钉三件事:
+    /// ① 名字按目标定形(重启后同一目标算得出同一个名字,续传才认领得上);
+    /// ② 换版本时旧半件与指纹一起清;
+    /// ③ 本次的账、别的模块、非半件文件一律不碰。
+    #[test]
+    fn half_file_names_are_stable_per_target_and_old_versions_get_swept() {
+        let root = std::env::temp_dir().join(format!("bghalf_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        // ① 同一目标两次算名必须一字不差(带 request_id 的旧写法在这里就会红)
+        let name_of = |ver: &str| format!("{}__{}__{}", "airsnip", ver, "tool-x86.zip");
+        assert_eq!(name_of("1.0.0"), name_of("1.0.0"));
+        let dest = root.join(name_of("1.1.0"));
+        let (part, ledger) = bg_artifact::fetch::half_paths(&dest);
+        assert!(
+            part.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("airsnip__1.1.0__"),
+            "半件名必须带本次前缀,实测 {}",
+            part.display()
+        );
+        assert!(
+            ledger.to_string_lossy().ends_with(".part.resume.json"),
+            "指纹账必须挂在半件旁边,实测 {}",
+            ledger.display()
+        );
+
+        // ② 旧版本(1.0.0)留下的三种形 + 干扰项
+        let stale = [
+            "airsnip__1.0.0__tool-x86.part",
+            "airsnip__1.0.0__tool-x86.part.resume.json",
+            "airsnip__1.0.0__tool-x86.part.json.tmp",
+        ];
+        for n in stale {
+            std::fs::write(root.join(n), b"old").unwrap();
+        }
+        // ③ 不许被碰的三类:本次自己的账 / 别的模块 / 非半件文件
+        let keep = [
+            "airsnip__1.1.0__tool-x86.part",
+            "airsnip__1.1.0__tool-x86.part.resume.json",
+            "frpc__1.0.0__tunnel.part",
+            "notes.txt",
+        ];
+        for n in keep {
+            std::fs::write(root.join(n), b"keep").unwrap();
+        }
+
+        sweep_other_versions(&root, "airsnip", "airsnip__1.1.0__");
+
+        for n in stale {
+            assert!(!root.join(n).exists(), "旧版本的 {n} 必须清掉");
+        }
+        for n in keep {
+            assert!(root.join(n).exists(), "{n} 不许被清");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

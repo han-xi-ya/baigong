@@ -1,4 +1,4 @@
-//! 本地 CI 闸门:`cargo xtask check` = gate(方向+unsafe+方言) + facts + fmt --check + clippy -D + test。
+//! 本地 CI 闸门:`cargo xtask check` = gate(方向+unsafe+方言+体积) + facts + fmt --check + clippy -D + test。
 //! (cargo-deny 接入为波 1 事项,骨架期用本 crate 的依赖方向闸门顶位。)
 
 mod gate;
@@ -12,6 +12,7 @@ fn main() {
             let mut bad = gate::layers();
             bad = bad.max(gate::unsafe_gate());
             bad = bad.max(gate::dialect());
+            bad = bad.max(gate::size());
             if bad == 0 {
                 println!("gate: ALL OK");
             }
@@ -52,6 +53,7 @@ fn dispatch(c: &str) -> i32 {
             let mut bad = gate::layers();
             bad = bad.max(gate::unsafe_gate());
             bad = bad.max(gate::dialect());
+            bad = bad.max(gate::size());
             bad
         }
         "facts" => gate::facts(),

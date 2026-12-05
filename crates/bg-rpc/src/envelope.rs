@@ -94,6 +94,19 @@ pub enum Event {
         total: u64,
         desc: String,
     },
+    /// **引擎定出了要装哪个版本**(D45)。
+    ///
+    /// 为什么要单独一条:`Install { version: None }` 是"装最新"这一档 —— 版本号是引擎
+    /// 在远端列表闸之后才算出来的(`bootstrap.rs` 的 `want_ver`),提交请求时界面手里没有。
+    /// 于是版本行既显不出「下载中」,也就没有那颗取消钮(取消本身按模块走
+    /// `Command::CancelInstall { module }`,不需要版本号,缺的只是"哪一行在动")。
+    /// 进度事件不带版本号(那是"下了多少"的事实,不是"在下哪版"),所以这里发一条离散事实,
+    /// 由泵记进页仓去标行。定不出版本的发射点不发这条,界面退化成不标行 —— 不谎报。
+    InstallTarget {
+        request_id: u64,
+        module: String,
+        version: String,
+    },
     /// 日志流一行(frpc/托管 stdout;经 flow 批处理)
     LogLine {
         module: String,

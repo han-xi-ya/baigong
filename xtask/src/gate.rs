@@ -152,6 +152,46 @@ pub fn dialect() -> i32 {
     verdict("dialect", over, &format!("≤{DIALECT_CAP} 行"))
 }
 
+/// 宿主体积预算(MiB)。**单源就在这儿**,文档侧由 `facts` 闸对表(键 `exe-budget-mib`)。
+/// 出处:DECISIONS D18 的正式候选档「宿主 release exe ≤15 MiB」与 README 的首版目标。
+/// 为什么值得钉:2026-12-05 实测 11.94 MiB,离预算只剩 3 MiB,而剩下 34 个托管标的按
+/// 实测速率(12-03 的 10.09 → 现在的 11.94,同期第三方包数 549→549 一字未动,
+/// 所以 +1.85 MiB 全是自家代码,折 ~0.05 MiB/千行)还要再加约 2 MiB —— 预算不是宽裕。
+const EXE_BUDGET_MIB: u64 = 15;
+
+/// 宿主 release 产物的体积闸。
+///
+/// 纪律:**产物不在就明说跳过**,不拿"没测到"当通过,也不因此把 `check` 判红
+/// (`cargo xtask check` 不构建 release,构建是发布动作,不该由闸门逼出来)。
+pub fn size() -> i32 {
+    let root = workspace_root();
+    let exe = root.join("target/release/baigong.exe");
+    let bytes = match fs::metadata(&exe) {
+        Ok(m) => m.len(),
+        Err(_) => {
+            println!(
+                "gate(size): SKIP —— {} 不在(先跑 cargo build --release -p bg-app 才会测)",
+                exe.display()
+            );
+            return 0;
+        }
+    };
+    let budget = EXE_BUDGET_MIB * 1024 * 1024;
+    let mib = bytes as f64 / (1024.0 * 1024.0);
+    if bytes > budget {
+        println!(
+            "gate(size): 违规 —— 宿主 exe {mib:.2} MiB 超预算 {EXE_BUDGET_MIB} MiB(超出 {:.2} MiB)",
+            mib - EXE_BUDGET_MIB as f64
+        );
+        return 1;
+    }
+    println!(
+        "gate(size): OK (宿主 exe {mib:.2} MiB ≤ 预算 {EXE_BUDGET_MIB} MiB,余量 {:.2} MiB)",
+        (budget - bytes) as f64 / (1024.0 * 1024.0)
+    );
+    0
+}
+
 /// 数字单源对照表:`docs/FACTS.md` 的 key ↔ 代码里的常量/条目数。
 ///
 /// 为什么值得把这些数纳进闸门:它们全是**屏上会说话**的数(日志保留几档、最近使用几条、
@@ -212,6 +252,11 @@ const FACT_TABLE: &[(&str, &str, Src)] = &[
         "icon-stored",
         "crates/bg-app/src/host_view.rs",
         Src::QuotedItems("ICON_STORED"),
+    ),
+    (
+        "exe-budget-mib",
+        "xtask/src/gate.rs",
+        Src::Const("EXE_BUDGET_MIB"),
     ),
 ];
 

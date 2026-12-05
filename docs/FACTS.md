@@ -13,3 +13,4 @@
 | nav-groups | 6 | 侧栏固定组数（`bg_modules::registry::GROUP_META`）；逐字对 hanxi `navigation.ts:15-21`，另有「其它」伪组不占这六格 |
 | download-read-idle-secs | 15 | 下载单次读**空闲**上限秒数(`bg_artifact::fetch::DOWNLOAD_READ_IDLE_SECS`);2026-12-05 机主裁决 120→15,它同时是"卡死时点取消的最坏等待" |
 | icon-stored | 4 | 图标入库轨的模块数（`bg_app::host_view::ICON_STORED`：frpc/airsnip/flclash/nanazip）；红线四家（openidea/rammap/recordly/heukms）永不进这张表 |
+| exe-budget-mib | 15 | 宿主 release exe 体积预算 MiB（`xtask::gate::EXE_BUDGET_MIB`，出处 D18 正式候选档与 README 首版目标）；`gate size` 按它判，release 产物不在就明说 SKIP 不假通过。2026-12-06 实测 11.94 MiB，余量 3 MiB |

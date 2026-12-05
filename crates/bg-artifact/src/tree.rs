@@ -357,7 +357,11 @@ impl<'a> Tree<'a> {
     }
 }
 
-fn installed_dir_name(spec: &Spec, version: &str) -> String {
+/// 版本目录名 = `layout.tree_prefix` + 版本原文。**这条命名规则的唯一出处就是这里**：
+/// 读侧 [`Tree::installed_dirs`] 按同一规则去前缀反推版本，装配根的三条安装通路
+/// (MSI / NSIS / 裸 EXE)也必须用它 —— 曾经抄过一份在 `bg-app::bootstrap`，那意味着
+/// 改一处命名规则就会让「写进去的目录」和「读出来的账」两套真相并存(档案 #2 同族)。
+pub fn installed_dir_name(spec: &Spec, version: &str) -> String {
     format!("{}{}", spec.layout.tree_prefix, version)
 }
 

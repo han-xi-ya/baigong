@@ -1,5 +1,7 @@
 //! Fetch:版本列表 + 下载(摘要双核:GitHub digest / 官网 sha1 清单;镜像回退 +
-//! 强制取消 / 同址重试 / 磁盘余量预检 —— D33 与 BASELINE B8,判据见 `b8_gates`)。
+//! 强制取消 / 同址重试 / 磁盘余量预检 —— D33 与 BASELINE B8,判据见 `b8_gates`;
+//! 断点续传 Range/206/416 + 半件指纹账 —— B8 尾账,判据见 `b8_gates` 续传段与
+//! `tests/resume.rs` 的本地 TcpListener 三档服务器)。
 //! 生产路径 = tokio::task::spawn_blocking 包 ureq(系统 schannel TLS,无 OpenSSL 负担)。
 
 use std::io::{Read, Write};
@@ -410,12 +412,16 @@ fn asset_urls(browser_url: &str) -> Vec<String> {
 // `timeout_connect` + `timeout_read` 两个**空闲**档,链路只要还在动就停不下来;
 // `rg "Range"` 零命中。本节补齐"能停 / 能原地重 / 开跑前先拒",镜像回退(`asset_urls`)原样保留。
 //
-// **断点续传(Range)为什么单独算钱,本轮刻意不做**:续传的定义就是"把半文件留在盘上等下次",
-// 与 D33 的验收口径「取消后零残留」正面冲突;要做就得同时立三件:①远端支持探测
-// (`HEAD`/`Accept-Ranges` + 换镜像后 ETag 是否同一份,镜像群不一定都支持),
-// ②半文件指纹账(续传起点的 `.part` 必须与本次要下的**同一份**产物,否则拼出新包,
-// 摘要闸只能判死不能判活),③`Range` 段的摘要口径(增量哈希要从头重算或另立算法,
-// 现在的"逐块 update"直接失效)。三件都是独立账,不与本节的"取消即删半件"共用代码。
+// **断点续传(B8 尾账,本节之后落地)**:续传的定义就是"把半文件留在盘上等下次",与 D33
+// 「取消后零残留」天然对冲,所以立三件配套才能开张:①远端支持探测(`Range: bytes=0-0`
+// 实测 206 才算数,镜像群不一定都支持,逐家问);②半件指纹账(`<半件>.resume.json`,
+// 记 bytes + total + ETag/Last-Modified 强校验器,件、账、远端三方核对,任何一环不符
+// → 删半件整件重下,不许假装续传);③段摘要口径(增量哈希先把半件已有字节喂给哈希器
+// 再接流,最终整件摘要与"一次性下完"逐字同口径,不另立算法)。三件的家在 `claim_resume` /
+// `settle_failure` / `pump` 与 `tests/resume.rs`;**取消永远赢**:命中取消的每个返回点,
+// 半件与指纹账一起清(D33 判据不动,有测试钉住)。指纹账刻意不落 `journal.json`:journal
+// 的语义是"未 commit = recover 清掉",续传账的语义恰恰是"未下完 = 留着等下次",两种语义
+// 进同一本账必打架。
 
 /// 落盘块大小:与改造前同值(64 KiB,实测吞吐不变),同时就是**取消响应粒度**——
 /// 读循环每块开头查一次位,最坏一块(局域网 <10 ms)后停手。
@@ -580,7 +586,7 @@ pub fn probe_dir(dest: &Path) -> Option<std::path::PathBuf> {
         .map(|p| p.to_path_buf())
 }
 
-/// 下载策略(B8 的可调面)。默认 = 同址 3 次 + 500 ms 起指数退避 + 不预检。
+/// 下载策略(B8 的可调面)。默认 = 同址 3 次 + 500 ms 起指数退避 + 不预检 + 断点续传开。
 #[derive(Debug, Clone)]
 pub struct DownloadOpts {
     /// **同一镜像**的尝试次数(含首轮);1 = 关同址重试。
@@ -590,6 +596,8 @@ pub struct DownloadOpts {
     pub backoff: Duration,
     /// 磁盘预检接缝;`DiskBudget::default()` = 无探针 → 跳过。
     pub disk: DiskBudget,
+    /// 断点续传(B8 尾账):默认开。关掉 = 回到 D33 原口径(失败即删半件、永不留账)。
+    pub resume: bool,
 }
 
 impl Default for DownloadOpts {
@@ -598,6 +606,7 @@ impl Default for DownloadOpts {
             attempts: DEFAULT_ATTEMPTS,
             backoff: DEFAULT_BACKOFF,
             disk: DiskBudget::default(),
+            resume: true,
         }
     }
 }
@@ -632,11 +641,80 @@ impl Fail {
 /// 取消去连真网络既慢又不确定(还会撞镜像限流),违反本仓"回归闸可离线复跑"的纪律。
 /// 生产实现 = [`HttpTransport`];回归闸 = 内存脚本链路。
 pub trait Transport {
-    /// 打开一次尝试,返回 (字节流, 声明体积;0 = 未知)。
+    /// 打开一次尝试(整件),返回 (字节流, 声明体积;0 = 未知)。
     ///
     /// 契约:①实现方**不得**在返回 Err 之前落任何盘;②每次调用是一条**全新**链路
-    /// (同址重试靠反复 open,不复用上一次的 reader —— 半截流没法续,见本节开头"断点续传")。
+    /// (同址重试靠反复开链,不复用上一次的 reader)。
     fn open(&mut self, url: &str) -> std::result::Result<(Box<dyn Read + Send>, u64), Fail>;
+
+    /// 问一句"能分段吗"(GET `Range: bytes=0-0`,判据①)。**只有实测回 206 才算支持**;
+    /// `None` = 不支持 / 问不出 / 传输层坏了 —— 调用方必须整件重下,**不许假装续传**。
+    /// 默认不探 = 永远整件(既有实现零改动,B8 原语义原样保留)。
+    fn probe_resume(&mut self, _url: &str) -> Option<ResumeProbe> {
+        None
+    }
+
+    /// 开链取数:`from = 0` 整件;`from > 0` 请求 `Range: bytes=from-`。
+    /// 默认实现 = 只会整件(`Opened::whole`),内核据此把半件作废、退回 from=0 重开 ——
+    /// 不会分段的老实现不改也能活。契约同 [`Transport::open`]:返回 Err 前不落盘。
+    fn open_at(&mut self, url: &str, from: u64) -> std::result::Result<Opened, Fail> {
+        let _ = from;
+        let (body, total) = self.open(url)?;
+        Ok(Opened::whole(body, total))
+    }
+}
+
+/// 探测远端分段支持的回话("这个 URL 能续吗",判据①的凭据)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeProbe {
+    /// 强校验器指纹:ETag 优先,退 Last-Modified;`None` = 远端只给得出长度档
+    pub validator: Option<String>,
+    /// 整件长度(`Content-Range` 的 `/N`;`*`/畸形 = 0 = 未知)
+    pub total: u64,
+}
+
+/// 一次开链的回执(续传三档 206/200/416 都折在这里,内核只判"能不能接")。
+pub struct Opened {
+    /// 字节流:206 = 从 `start` 起的段;200 = 整件;416 = 空流(没资格被读)
+    pub body: Box<dyn Read + Send>,
+    /// **整件**长度(200 = Content-Length;206 = Content-Range 的 `/N`;拿不到 = 0)
+    pub total: u64,
+    /// 对方真回了 206 且 Content-Range 起点可解析(信不信还得对 `start`)
+    pub partial: bool,
+    /// 分段实际起点(仅 `partial` 有意义)
+    pub start: u64,
+    /// 416:半件起点越过远端现在的整件长度(多半是中途换了货)
+    pub too_far: bool,
+    /// 强校验器指纹(ETag → Last-Modified;写进指纹账 `validator` 的就是它)
+    pub validator: Option<String>,
+}
+
+impl Opened {
+    /// 只会整件的传输(默认 `open_at` 的包装):`partial=false`,内核据此不续。
+    pub fn whole(body: Box<dyn Read + Send>, total: u64) -> Self {
+        Self {
+            body,
+            total,
+            partial: false,
+            start: 0,
+            too_far: false,
+            validator: None,
+        }
+    }
+}
+
+/// 半件指纹账(判据②,落 `<半件名>.resume.json`,走 `bg-kernel::jsonstore` 原子写):
+/// 续传前的核对凭据 —— 件、账、远端三方对不上就整件重下。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Resume {
+    /// 这条账是为哪个 URL 记的(跨镜像认领要 `validator` 硬印证,见 `ledger_claims`)
+    pub url: String,
+    /// 记账时半件已落盘的字节数(必须与磁盘实际长度逐字节相符,不符即整件重下)
+    pub bytes: u64,
+    /// 记账时的整件长度(`None` = 远端当时没给)
+    pub total: Option<u64>,
+    /// 强校验器(ETag/Last-Modified 有哪个记哪个;都没有 = 只凭长度档)
+    pub validator: Option<String>,
 }
 
 /// 生产传输:ureq 直链(镜像前缀是 `asset_urls` 的职责,不归这里)。
@@ -654,6 +732,97 @@ impl Transport for HttpTransport {
             .unwrap_or(0);
         Ok((resp.into_reader(), total))
     }
+
+    fn open_at(&mut self, url: &str, from: u64) -> std::result::Result<Opened, Fail> {
+        let mut req = download_agent().get(url);
+        if from > 0 {
+            req = req.set("Range", &format!("bytes={from}-"));
+        }
+        let resp = match req.call() {
+            Ok(r) => r,
+            // 416 只在"要过分段"的场合有意义:回一个 too_far 的空回执,作废动作归内核
+            // (判据在 `try_attempt`,那里才知道半件的账);from=0 的 416 按普通 4xx 归档。
+            Err(ureq::Error::Status(416, _)) if from > 0 => {
+                return Ok(Opened {
+                    body: Box::new(std::io::Cursor::new(Vec::new())),
+                    total: 0,
+                    partial: false,
+                    start: 0,
+                    too_far: true,
+                    validator: None,
+                });
+            }
+            Err(e) => return Err(http_fail(url, &e)),
+        };
+        let validator = validator_of(&resp);
+        let len = resp
+            .header("content-length")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        let cr = resp.header("content-range").map(str::to_owned);
+        // 206 但 Content-Range 起点解析不出来 = 不敢信这个段 → 按"没给分段"归档,
+        // 内核退回整件重下(拿不准就不续,不许赌)
+        let partial = resp.status() == 206 && parse_range_start(cr.as_deref()).is_some();
+        if partial {
+            Ok(Opened {
+                body: resp.into_reader(),
+                total: content_range_total(cr.as_deref()),
+                partial: true,
+                start: parse_range_start(cr.as_deref()).unwrap_or(0),
+                too_far: false,
+                validator,
+            })
+        } else {
+            Ok(Opened {
+                body: resp.into_reader(),
+                total: len,
+                partial: false,
+                start: 0,
+                too_far: false,
+                validator,
+            })
+        }
+    }
+
+    fn probe_resume(&mut self, url: &str) -> Option<ResumeProbe> {
+        // 判据①:**实测** GET `bytes=0-0` 回 206 才算支持。HEAD 只能听声称,不做;
+        // 200 = Range 被无视(不支持);其余状态码 / 传输层错误 = 问不出,同档 None。
+        let resp = download_agent()
+            .get(url)
+            .set("Range", "bytes=0-0")
+            .call()
+            .ok()?;
+        if resp.status() != 206 {
+            return None;
+        }
+        let cr = resp.header("content-range").map(str::to_owned);
+        let validator = validator_of(&resp);
+        drop(resp.into_reader()); // 1 字节探针体,读完就走
+        Some(ResumeProbe {
+            validator,
+            total: content_range_total(cr.as_deref()),
+        })
+    }
+}
+
+/// 响应头里的强校验器:ETag 优先(连引号逐字比对),退 Last-Modified;都没有 = `None`。
+fn validator_of(resp: &ureq::Response) -> Option<String> {
+    resp.header("etag")
+        .or_else(|| resp.header("last-modified"))
+        .map(str::to_owned)
+}
+
+/// `Content-Range: bytes 100-199/12345` → 12345;`*`/缺失/畸形 → 0(未知,不是错误)。
+fn content_range_total(h: Option<&str>) -> u64 {
+    h.and_then(|v| v.rsplit('/').next())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+/// `Content-Range: bytes 100-199/12345` → Some(100);缺头/畸形 → None(不敢信这个段)。
+fn parse_range_start(h: Option<&str>) -> Option<u64> {
+    let v = h?.trim().strip_prefix("bytes")?.trim_start();
+    v.split('-').next()?.parse::<u64>().ok()
 }
 
 /// ureq 失败 → 档位。**为什么按 kind/status 而不是错误串**:`to_string()` 的措辞随版本变,
@@ -710,10 +879,220 @@ fn split_digest(d: &str) -> (&str, &str) {
     }
 }
 
+/// 半件与指纹账的路径(**单源**:内核、测试、将来的清理方都从这里拼,不留第二个真相源)。
+/// 半件 = `dest.with_extension("part")`(B8 原形状);账 = 再缀一层 `.resume.json`。
+pub fn half_paths(dest: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let part = dest.with_extension("part");
+    let mut ledger = part.as_os_str().to_os_string();
+    ledger.push(".resume.json");
+    (part, std::path::PathBuf::from(ledger))
+}
+
+/// 半件与账一起清(D33 零残留的续传版:账随件走,谁删件谁删账)。
+/// 顺带扫掉 `jsonstore::save_json` 原子写的中间形(`.json.tmp`),不留孤账。
+fn sweep_half(part: &Path, ledger: &Path) {
+    let _ = std::fs::remove_file(part);
+    let _ = std::fs::remove_file(ledger);
+    let _ = std::fs::remove_file(ledger.with_extension("json.tmp"));
+}
+
+/// 读指纹账;不存在 / 坏档 / 形状不符都 = `None`(无从认领,不算错误)。
+fn load_resume(ledger: &Path) -> Option<Resume> {
+    bg_kernel::jsonstore::load_json::<Resume>(ledger).ok()
+}
+
+/// 「这家支不支持分段」的一次性探测缓存:每候选镜像一份,问一次用一轮
+/// (续传认领与失败出口的"半件去留"共用同一个回话,不重复敲网络)。
+#[derive(Default)]
+struct ProbeCache {
+    asked: bool,
+    probe: Option<ResumeProbe>,
+}
+
+impl ProbeCache {
+    fn get_or_probe(&mut self, url: &str, transport: &mut dyn Transport) -> Option<&ResumeProbe> {
+        if !self.asked {
+            self.probe = transport.probe_resume(url);
+            self.asked = true;
+        }
+        self.probe.as_ref()
+    }
+}
+
+/// 续传认领的三方核对(判据①②的纯函数落点):
+/// - 账上字节数 == 半件实际长度(防"多一块少一块"拼出新包,摘要闸只能判死不能判活);
+/// - 整件长度两边都可核时必须相等(防中途换货改长度);
+/// - 指纹账:两边都有强校验器 → 逐字相等(跨镜像也能认领);
+///   都没有 → 只认"同一 URL + 长度档"(摘要闸兜底假认领);
+///   一边有一边没 → 互证不了 → 不认领。
+fn ledger_claims(rec: &Resume, actual_len: u64, cand_url: &str, probe: &ResumeProbe) -> bool {
+    if rec.bytes == 0 || rec.bytes != actual_len {
+        return false;
+    }
+    let len_ok = match rec.total {
+        Some(a) if probe.total > 0 => a == probe.total,
+        _ => true,
+    };
+    if !len_ok {
+        return false;
+    }
+    match (rec.validator.as_deref(), probe.validator.as_deref()) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => cand_url == rec.url,
+        _ => false,
+    }
+}
+
+/// 续传认领(判据①②落点):返回 `(从哪个字节起跳, 本次尝试是否"拥有"半件)`。
+///
+/// 只有件、账、远端探测三方互证(`ledger_claims`)全部通过才续;探测只在
+/// "账是本家的" 或 "账里有强校验器可比对这家" 时才敲(判据①:问一句才算数,
+/// 对家的账问不出 = 不动它)。**owns=false** 的含义:盘上那份半件与账属于
+/// **别的候选镜像的行**,本尝试既没认领也不许在失败时替别人销账 —— 清不清,
+/// 由 `settle_failure` 按 owns 定夺(cand2 连不上不该把 cand1 攒的半件删光)。
+fn claim_resume(
+    url: &str,
+    part: &Path,
+    ledger: &Path,
+    transport: &mut dyn Transport,
+    cache: &mut ProbeCache,
+    resume: bool,
+) -> (u64, bool) {
+    let Some(have) = std::fs::metadata(part)
+        .ok()
+        .map(|m| m.len())
+        .filter(|n| *n > 0)
+    else {
+        // 没半件:账成了孤条(件被外部清走/改名没改全)→ 销账,从头来(本尝试自 owns)
+        let _ = std::fs::remove_file(ledger);
+        return (0, true);
+    };
+    if !resume {
+        // 显式关续传 = 回到 D33 原口径:旧半件没人认领,当场清干净,不留着碍事
+        sweep_half(part, ledger);
+        return (0, true);
+    }
+    let Some(rec) = load_resume(ledger) else {
+        // 有件没账 = 来路不明的野半件:没有证据说这些字节是本次要下产物的前缀,
+        // 摘要闸只能判死不能判活 → 不认领,删掉重下(File::create 也会截断)
+        sweep_half(part, ledger);
+        return (0, true);
+    };
+    let same_host = rec.url == url;
+    if !same_host && rec.validator.is_none() {
+        // 对家的账、又没有强校验器可比对:互证不了 → 不探、不删、不认领
+        return (0, false);
+    }
+    match cache.get_or_probe(url, transport) {
+        // 判据①:探测问不出 = 这家不支持分段 → 整件重下。本家的旧账随手销掉
+        // (留着也没人续,不许"假装可续");对家的账不动。
+        None if same_host => {
+            sweep_half(part, ledger);
+            (0, true)
+        }
+        None => (0, false),
+        Some(p) if ledger_claims(&rec, have, url, p) => (rec.bytes, true),
+        Some(_) if same_host => {
+            // 本家的账核不上(长度对不齐 / 校验器变了 = 中途换货):作废,整件重下
+            sweep_half(part, ledger);
+            (0, true)
+        }
+        Some(_) => (0, false),
+    }
+}
+
+/// 失败出口的半件去留(**判据单源**,D33 零残留的续传版边界):
+/// - owns=false(盘上那份是别家镜像的行)→ **不动它**:换镜像的失败不该销别人的账;
+/// - 取消 / 致命档 / 关了续传 / 这家不认分段 → 件 + 账一起清(D33 原口径一字不动);
+/// - 「拥有 + 瞬时断 + 远端认分段」→ 半件留在盘上等下一轮同址重试或下次启动续 ——
+///   续传的定义就是这一条,不是"随便留垃圾"。
+#[allow(clippy::too_many_arguments)] // 判据参数直白成列,不藏进上下文结构(bootstrap.rs 同规矩)
+fn settle_failure(
+    fail: Fail,
+    url: &str,
+    part: &Path,
+    ledger: &Path,
+    cancel: &Cancel,
+    resume: bool,
+    owns: bool,
+    cache: &mut ProbeCache,
+    transport: &mut dyn Transport,
+) -> Fail {
+    if !owns {
+        return fail;
+    }
+    let keep = resume
+        && matches!(fail, Fail::Transient(_))
+        && !cancel.is_cancelled()
+        && cache.get_or_probe(url, transport).is_some();
+    if !keep {
+        sweep_half(part, ledger);
+    }
+    fail
+}
+
+/// 边下边记的账写机:每块落盘后把"已下字节数"刷进指纹账(判据②)。
+/// 写走 `jsonstore::save_json`(原子 rename,崩溃不留半截账);
+/// 写失败**不拖垮下载** —— 最坏丢的是"下次能续"(账件不齐 = 不认领),不是这次的包。
+struct LedgerTally {
+    path: std::path::PathBuf,
+    url: String,
+    bytes: u64,
+    total: Option<u64>,
+    validator: Option<String>,
+}
+
+impl LedgerTally {
+    fn tick(&mut self, downloaded: u64) {
+        self.bytes = downloaded;
+        let rec = Resume {
+            url: self.url.clone(),
+            bytes: self.bytes,
+            total: self.total,
+            validator: self.validator.clone(),
+        };
+        let _ = bg_kernel::jsonstore::save_json(&self.path, &rec);
+    }
+}
+
+/// 把半件已有的 `from` 字节先喂给哈希器(判据③:续传段的摘要口径 = 整件口径,
+/// 与一次性下完逐字同哈希,不另立算法)。磁盘比账短理论上不该发生(认领已核过
+/// 长度)—— 防一手:报致命,半件作废整件重下。
+fn feed_prefix(
+    part: &Path,
+    from: u64,
+    use_sha1: bool,
+    h256: &mut Sha256,
+    h1: &mut Sha1,
+) -> std::result::Result<(), Fail> {
+    let mut head = std::fs::File::open(part).map_err(|e| Fail::Fatal(io_err(part, e)))?;
+    let mut buf = vec![0u8; CHUNK];
+    let mut left = from;
+    while left > 0 {
+        let take = (left as usize).min(CHUNK);
+        let n = head
+            .read(&mut buf[..take])
+            .map_err(|e| Fail::Fatal(io_err(part, e)))?;
+        if n == 0 {
+            return Err(Fail::Fatal(Error::Io {
+                path: part.to_path_buf(),
+                source: std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "半件比指纹账短"),
+            }));
+        }
+        if use_sha1 {
+            sha1::Digest::update(h1, &buf[..n]);
+        } else {
+            sha2::Digest::update(h256, &buf[..n]);
+        }
+        left -= n as u64;
+    }
+    Ok(())
+}
+
 /// 下载到文件 + 摘要增量校验,**可强制取消**(D33)。
-/// 取消/失败 = 零残留:`.part` 与 dest 双清。旧口径"断网留 .part"已废 ——
-/// 本轮不做 Range 续传(见本节开头),留下的半件没人认领,只是垃圾 + 下次 File::create
-/// 还会把它截断,不如当场删净(D33 验收:取消后目录零残留)。
+/// 取消 = 零残留:半件与指纹账(`.part` 与 `.part.resume.json`)一起清。
+/// "瞬时断 + 远端认分段"是唯一留半件下次的形态(B8 尾账:断点续传,判据见
+/// [`claim_resume`]/[`settle_failure`]);不支持分段的家,失败仍当场删净(D33 原口径)。
 pub async fn download_to(
     url: &str,
     digest: Option<&str>,
@@ -748,13 +1127,15 @@ pub fn download_blocking(
     download_with(url, digest, dest, cancel, opts, &mut p, &mut HttpTransport)
 }
 
-/// 下载内核(接缝版):B8 三件套的家 —— 取消位、同址重试、磁盘预检。
+/// 下载内核(接缝版):B8 三件套 + 续传账的家 —— 取消位、同址重试、磁盘预检、半件认领。
 ///
-/// 顺序刻意为 **查取消 → 预检 → 开链 → 泵 → 摘要 → rename**:
+/// 顺序刻意为 **查取消 → 预检 → 认领 → 开链 → 泵 → 摘要 → rename**:
 /// - 预检在开链前 = 盘不够时连流量都不消耗(验收:不足时目录零新文件);
-/// - rename 在最后 = dest 要么不存在,要么是一份完整且摘要对的包,不存在"半个 dest"。
+/// - rename 在最后 = dest 要么不存在,要么是一份完整且摘要对的包,不存在"半个 dest";
+/// - **命中取消的每个返回点都把半件与指纹账当场清掉**(D33 零残留赢过"留着续")。
 ///
-/// 两层循环:外圈 = 镜像回退(`asset_urls`),内圈 = 同址重试(只吃 [`Fail::Transient`])。
+/// 两层循环:外圈 = 镜像回退(`asset_urls`,每候选各持一份续传探测缓存——镜像群
+/// 不一定都支持 Range,逐家问一次),内圈 = 同址重试(只吃 [`Fail::Transient`])。
 pub fn download_with(
     url: &str,
     digest: Option<&str>,
@@ -764,22 +1145,42 @@ pub fn download_with(
     on_progress: &mut dyn FnMut(u64, u64),
     transport: &mut dyn Transport,
 ) -> Result<()> {
+    let (part, ledger) = half_paths(dest);
     // 已取消就别开链(D33:取消后"界面回到可操作"不等于"还能启动新传输")
-    cancel.check()?;
+    if let Err(e) = cancel.check() {
+        sweep_half(&part, &ledger);
+        return Err(e);
+    }
     // 预检一次就够:换镜像不换目标卷
     opts.disk.check(dest, Stage::Download)?;
 
     let attempts = opts.attempts.max(1);
     let mut last_err = String::new();
     for cand in asset_urls(url) {
+        let mut cache = ProbeCache::default();
         for attempt in 1..=attempts {
             // 重试边界查位(要求 3):取消不该等下一轮超时才落地
-            cancel.check()?;
-            match try_attempt(&cand, digest, dest, cancel, on_progress, transport) {
+            if let Err(e) = cancel.check() {
+                sweep_half(&part, &ledger);
+                return Err(e);
+            }
+            match try_attempt(
+                &cand,
+                digest,
+                dest,
+                &part,
+                &ledger,
+                cancel,
+                opts,
+                on_progress,
+                transport,
+                &mut cache,
+            ) {
                 Ok(()) => return Ok(()),
                 Err(fail) => {
                     // 摘要不符不是镜像/重试能救的(与改造前同口径直返);
                     // 取消与磁盘不足同理 —— 它们是"收摊"信号,不是"再试一次"信号。
+                    // 这三种档的失败出口都已把半件与账清掉(显式 sweep / settle_failure)。
                     if fail.is_stop() {
                         return Err(match fail {
                             Fail::Transient(e) | Fail::Fatal(e) => e,
@@ -794,7 +1195,10 @@ pub fn download_with(
                     // 退避:分段睡眠,期间取消立即上抛(不再开新一轮)
                     let backoff = (opts.backoff.saturating_mul(1 << (attempt - 1).min(2)))
                         .min(opts.backoff.saturating_mul(4));
-                    cancel.pause(backoff)?;
+                    if let Err(e) = cancel.pause(backoff) {
+                        sweep_half(&part, &ledger);
+                        return Err(e);
+                    }
                 }
             }
         }
@@ -805,83 +1209,207 @@ pub fn download_with(
     })
 }
 
-/// 一轮完整尝试:开链 → 泵到 `.part` → 摘要闸 → rename 落位。
-/// 任何失败出口都已保证 `.part` 不剩(D33 零残留),故调用方可放心换镜像。
+/// 一轮完整尝试:续传认领 → 开链 → 泵到 `.part`(账随块刷)→ 短读/摘要闸 → rename 落位。
+/// 失败出口一律经 [`settle_failure`] 定夺半件去留:取消 / 致命 / 这家不支持续传 =
+/// 件账俱灭;「瞬时断 + 远端认分段」= 留件留账,下一轮同址重试或下次启动接着续。
+#[allow(clippy::too_many_arguments)]
 fn try_attempt(
     url: &str,
     digest: Option<&str>,
     dest: &Path,
+    part: &Path,
+    ledger: &Path,
     cancel: &Cancel,
+    opts: &DownloadOpts,
     on_progress: &mut dyn FnMut(u64, u64),
     transport: &mut dyn Transport,
+    cache: &mut ProbeCache,
 ) -> std::result::Result<(), Fail> {
-    let tmp = dest.with_extension("part");
     let want = digest.map(split_digest);
-    let (mut body, total) = transport.open(url)?;
-    // 块级取消 + 增量摘要;失败出口已删 tmp
-    let Pumped { done, got } = pump(&mut body, &tmp, want, total, cancel, on_progress)?;
-    // **短读闸**(坑 #17/#18 同类:收下就当成功):声明了 content-length 却少收一个字节,
-    // 一律判失败(按瞬时档 —— 服务端提前关连接是可重敲的)。只查"少收"不查"多收":
-    // ureq 的 gzip 档会解出比声明更多的字节。
-    if total > 0 && done < total {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(Fail::Transient(fetch_err(
+    // 判据①②:能从哪个字节接、接不接,先问远端再核账;owns = 这份半件归不归本尝试管
+    let (mut from, owns) = claim_resume(url, part, ledger, transport, cache, opts.resume);
+    let mut opened = match transport.open_at(url, from) {
+        Ok(o) => o,
+        Err(fail) => {
+            return Err(settle_failure(
+                fail,
+                url,
+                part,
+                ledger,
+                cancel,
+                opts.resume,
+                owns,
+                cache,
+                transport,
+            ))
+        }
+    };
+    if from > 0 && !(opened.partial && !opened.too_far && opened.start == from) {
+        // 探测说"能续",真开链却没拿回同一起点的 206(200 无视 Range / 416 越界 /
+        // 206 但起点不对):当场作废半件与账,**本轮**退回整件重开 —— 对方这一段
+        // 没真给出来就不许当续上了(判据①的兜底:探测与开链之间远端也可能变脸)。
+        sweep_half(part, ledger);
+        from = 0;
+        opened = match transport.open_at(url, 0) {
+            Ok(o) => o,
+            Err(fail) => {
+                return Err(settle_failure(
+                    fail,
+                    url,
+                    part,
+                    ledger,
+                    cancel,
+                    opts.resume,
+                    owns,
+                    cache,
+                    transport,
+                ))
+            }
+        };
+    }
+    if opened.too_far {
+        // from=0 还吃 416 = 远端本身坏档(空产物/状态错乱),不是半件的事;报瞬时
+        return Err(settle_failure(
+            Fail::Transient(fetch_err(url, "416: Range 越界,远端长度与内容对不上")),
             url,
-            format!("短读: 收到 {done}/{total}"),
-        )));
+            part,
+            ledger,
+            cancel,
+            opts.resume,
+            owns,
+            cache,
+            transport,
+        ));
+    }
+    // 块级取消 + 增量摘要(含半件前缀);失败出口的半件去留由 settle 定
+    let pumped = match pump(
+        &mut opened,
+        part,
+        ledger,
+        url,
+        want,
+        from,
+        cancel,
+        on_progress,
+        opts.resume,
+    ) {
+        Ok(v) => v,
+        Err(fail) => {
+            return Err(settle_failure(
+                fail,
+                url,
+                part,
+                ledger,
+                cancel,
+                opts.resume,
+                owns,
+                cache,
+                transport,
+            ))
+        }
+    };
+    let Pumped { done, got } = pumped;
+    // **短读闸**(坑 #17/#18 同类:收下就当成功):声明了整件长度却少收一个字节,
+    // 一律判失败(按瞬时档 —— 服务端提前关连接是可重敲的;能续的家由 settle 把
+    // 半件与账留着,下一轮从账上字节接着要)。只查"少收"不查"多收":
+    // ureq 的 gzip 档会解出比声明更多的字节。
+    if opened.total > 0 && done < opened.total {
+        return Err(settle_failure(
+            Fail::Transient(fetch_err(
+                url,
+                format!("短读: 收到 {done}/{}", opened.total),
+            )),
+            url,
+            part,
+            ledger,
+            cancel,
+            opts.resume,
+            owns,
+            cache,
+            transport,
+        ));
     }
     if let (Some((_, hex)), Some(computed)) = (want, got) {
         if !computed.eq_ignore_ascii_case(hex) {
-            let _ = std::fs::remove_file(&tmp);
+            // 判据③:续传完成后的整体摘要 = 既有校验口径(前缀已先喂哈希器,与
+            // 一次性下完同哈希);不符 = 失败,件账俱灭,不留给下次续一个拼出来的假货。
+            sweep_half(part, ledger);
             return Err(Fail::Fatal(Error::DigestMismatch {
                 expect: hex.to_string(),
                 got: computed,
             }));
         }
     }
-    std::fs::rename(&tmp, dest).map_err(|e| {
+    std::fs::rename(part, dest).map_err(|e| {
         // rename 失败也不能留 .part:dest 没写成 + tmp 还在 = 半件,正是 D33 要禁的形态
-        let _ = std::fs::remove_file(&tmp);
+        sweep_half(part, ledger);
         Fail::Fatal(io_err(dest, e))
-    })
+    })?;
+    let _ = std::fs::remove_file(ledger);
+    Ok(())
 }
 
-/// 落盘泵:建 `.part` → 逐块循环(取消点在里面)→ **释放句柄** → 交回 (收妥字节数, 摘要)。
+/// 落盘泵:有半件则**续写**(append,账跟着块刷),没有则新建截断(`File::create`)→
+/// 逐块循环(取消点在里面)→ **释放句柄** → 交回成果。
 ///
-/// 先出块作用域丢掉 `File` 句柄再删 tmp(Windows 删不掉正打开的文件,实测踩过),
-/// 于是任何失败出口都是"错误已上抛 + 半件已不在"。短读与摘要判定归 [`try_attempt`]
-/// (它才知道 url,错误里不该拿文件路径冒充 URL)。
+/// 先出块作用域丢掉 `File` 句柄再让上层删件(Windows 删不掉正打开的文件,实测踩过)。
+/// 失败时半件**去留不在这里判** —— 判据在 [`settle_failure`](本模块)(它才知道远端
+/// 探测结果);短读与摘要判定归 [`try_attempt`](它才知道 url,错误里不该拿文件路径冒充 URL)。
+#[allow(clippy::too_many_arguments)]
 fn pump(
-    body: &mut (dyn Read + Send),
-    tmp: &Path,
+    opened: &mut Opened,
+    part: &Path,
+    ledger: &Path,
+    url: &str,
     want: Option<(&str, &str)>,
-    total: u64,
+    from: u64,
     cancel: &Cancel,
     on_progress: &mut dyn FnMut(u64, u64),
+    resume: bool,
 ) -> std::result::Result<Pumped, Fail> {
-    let swept = {
-        let mut file = std::fs::File::create(tmp).map_err(|e| Fail::Fatal(io_err(tmp, e)))?;
-        pump_loop(body, &mut file, tmp, want, total, cancel, on_progress)
+    let mut file = if from > 0 {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(part)
+            .map_err(|e| Fail::Fatal(io_err(part, e)))?
+    } else {
+        std::fs::File::create(part).map_err(|e| Fail::Fatal(io_err(part, e)))?
     };
-    match swept {
-        Ok(v) => Ok(v),
-        Err(fail) => {
-            let _ = std::fs::remove_file(tmp);
-            Err(fail)
-        }
-    }
+    // 续传开着才记账:账的字节数永远 ≤ 已落盘字节(先写块、后记账,崩溃只会让账落后,
+    // 落后的账 = 长度不符 = 不认领 = 整件重下,宁可保守也不拼错包)
+    let tally = resume.then(|| LedgerTally {
+        path: ledger.to_path_buf(),
+        url: url.to_string(),
+        bytes: from,
+        total: (opened.total > 0).then_some(opened.total),
+        validator: opened.validator.clone(),
+    });
+    pump_loop(
+        &mut opened.body,
+        &mut file,
+        part,
+        want,
+        from,
+        opened.total,
+        cancel,
+        on_progress,
+        tally,
+    )
 }
 
 /// 一轮泵的成果。
 struct Pumped {
-    /// 收妥并落盘的字节数
+    /// 收妥并落盘的字节数(**含续传前已在盘上的前缀** = 整件口径)
     done: u64,
     /// 算出的十六进制摘要(未声明期望摘要 = None)
     got: Option<String>,
 }
 
-/// 逐块 **查取消 → 读 → 摘要 update → 写 → 报进度**;块大小即取消响应粒度([`CHUNK`])。
-/// `tmp` 只进错误话术(报"哪个文件出什么事"),路径真相在 [`pump`] 手里。
+/// 逐块 **查取消 → 读 → 摘要 update → 写 → 记账 → 报进度**;块大小即取消响应粒度([`CHUNK`])。
+/// `part` 只进错误话术(报"哪个文件出什么事"),路径真相在 [`pump`] 手里。
+///
+/// 续传口径:`from > 0` 表示半件已在盘上 —— 先把前缀喂给哈希器([`feed_prefix`],判据③),
+/// 最终摘要 = 整件摘要;`done` 从 `from` 起算,进度如实从续上点继续报,**不回跳也不谎报**。
 ///
 /// **取消延迟的如实边界**(D33 要说清,别报成"即时"):位只在**块边界**被读到。
 /// 链路正常流动时最坏延迟 = 一块(64 KiB,实测局域网 <10 ms);链路**一个字节都不来**时,
@@ -889,22 +1417,34 @@ struct Pumped {
 /// 定的档)才返回并轮到查位 —— 也就是**卡死场景下点取消,最坏等 15 秒**。
 /// 旧档的实测形态记在案:取消位 02:25:08 已置,链路停在 0% 时 26 秒仍未落定(120 s 档)。
 /// 再想压到秒级要改非阻塞轮询(代价:每块多一次系统调用),本轮按机主定的 15 s 档不做。
+#[allow(clippy::too_many_arguments)]
 fn pump_loop(
     body: &mut (dyn Read + Send),
     file: &mut std::fs::File,
-    tmp: &Path,
+    part: &Path,
     want: Option<(&str, &str)>,
+    from: u64,
     total: u64,
     cancel: &Cancel,
     on_progress: &mut dyn FnMut(u64, u64),
+    mut tally: Option<LedgerTally>,
 ) -> std::result::Result<Pumped, Fail> {
     let use_sha1 = want.is_some_and(|(a, _)| a.eq_ignore_ascii_case("sha1"));
     let mut h256 = <Sha256 as sha2::Digest>::new();
     let mut h1 = <Sha1 as sha1::Digest>::new();
+    // 判据③:续传段要先把半件已有字节喂给哈希器,再接流(一次性下完时 from=0,零开销直通)
+    if from > 0 && want.is_some() {
+        feed_prefix(part, from, use_sha1, &mut h256, &mut h1)?;
+    }
     let mut buf = vec![0u8; CHUNK];
-    let mut done = 0u64;
+    let mut done = from;
+    if from > 0 {
+        // 续上的字节先如实报一帧:进度口径 = 磁盘上的整件字节数,不因续传而从 0 重数
+        on_progress(done, total);
+    }
     loop {
-        // 块级取消点(要求 2):位亮 → 立刻停,半件由 [`pump`] 的失败出口删
+        // 块级取消点(要求 2):位亮 → 立刻停;半件与账由 [`settle_failure`] 一起删
+        // (取消不走 keep 分支:`is_cancelled` 是硬条件,判据④)
         cancel.check().map_err(Fail::Fatal)?;
         let n = match body.read(&mut buf) {
             Ok(n) => n,
@@ -913,7 +1453,7 @@ fn pump_loop(
             Err(e) => {
                 // 档位先按**原始 io 档**判,再包进 Error::Io:先包就只剩一个字符串了
                 let transient = is_transient_io(&e);
-                let err = io_err(tmp, e);
+                let err = io_err(part, e);
                 return Err(if transient {
                     Fail::Transient(err)
                 } else {
@@ -931,8 +1471,11 @@ fn pump_loop(
         }
         // 写失败一律致命档:盘满/句柄失效不是网络抖,重敲一万次也是同样结果
         file.write_all(&buf[..n])
-            .map_err(|e| Fail::Fatal(io_err(tmp, e)))?;
+            .map_err(|e| Fail::Fatal(io_err(part, e)))?;
         done += n as u64;
+        if let Some(t) = tally.as_mut() {
+            t.tick(done);
+        }
         on_progress(done, total);
     }
     let got = want.map(|_| {
@@ -1360,6 +1903,9 @@ mod b8_gates {
             attempts,
             backoff: Duration::from_millis(1),
             disk: DiskBudget::default(),
+            // 假链路默认不会探测续传(probe_resume 默认 None)→ 行为与 B8 原口径逐字同:
+            // 失败即删半件。本组判据钉的就是这个下限;续传行为见 tests/resume.rs。
+            resume: true,
         }
     }
 
@@ -1557,6 +2103,7 @@ mod b8_gates {
             attempts: 3,
             backoff: Duration::from_secs(30),
             disk: DiskBudget::default(),
+            resume: true,
         };
         let t = std::time::Instant::now();
         let (r, opens) = run(&dest, None, &cancel, &o, rounds);
@@ -1600,6 +2147,7 @@ mod b8_gates {
             attempts: 3,
             backoff: Duration::from_millis(1),
             disk: DiskBudget::for_download(Some(1 << 20), 40 << 20),
+            resume: true,
         };
         let (r, opens) = run(&dest, None, &cancel, &o, Vec::new());
         match &r {
@@ -1709,5 +2257,145 @@ mod b8_gates {
             .check(&file, Stage::Download)
             .is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 半件与指纹账的路径形状(**单源 `half_paths`**):`<stem>.part` + `<stem>.part.resume.json`。
+    /// 清理方与集成测试必须从同一个函数拼路径,不留第二个真相源。
+    #[test]
+    fn half_paths_are_recognizable_neighbors() {
+        let (part, ledger) = half_paths(Path::new("versions/clipper-1.0.zip"));
+        assert_eq!(part, Path::new("versions/clipper-1.0.part"));
+        assert_eq!(ledger, Path::new("versions/clipper-1.0.part.resume.json"));
+        // 无扩展名的 dest 同口径(装配根的 `.downloads/<reqid>-<资产名>` 就在这档)
+        let (part2, ledger2) = half_paths(Path::new("bare"));
+        assert_eq!(part2, Path::new("bare.part"));
+        assert_eq!(ledger2, Path::new("bare.part.resume.json"));
+    }
+
+    /// 续传认领判定全矩阵(判据②的纯函数):通过档与"任何一环不符 = 拒认领"各自钉死。
+    #[test]
+    fn ledger_claims_matrix() {
+        let rec = Resume {
+            url: "https://gh/a.zip".into(),
+            bytes: 1000,
+            total: Some(4000),
+            validator: Some("\"e1\"".into()),
+        };
+        let probe = |total: u64, validator: Option<&str>| ResumeProbe {
+            total,
+            validator: validator.map(str::to_owned),
+        };
+        // 三方一致 → 可续;ETag 逐字相等时跨镜像也能认领(账在 gh,件从镜像续)
+        assert!(ledger_claims(
+            &rec,
+            1000,
+            "https://gh/a.zip",
+            &probe(4000, Some("\"e1\""))
+        ));
+        assert!(ledger_claims(
+            &rec,
+            1000,
+            "https://mirror/gh/a.zip",
+            &probe(4000, Some("\"e1\""))
+        ));
+        // 账上字节 ≠ 盘上实际长度(半件被外部改过 / 崩溃落后)→ 拒
+        assert!(!ledger_claims(
+            &rec,
+            999,
+            "https://gh/a.zip",
+            &probe(4000, Some("\"e1\""))
+        ));
+        assert!(!ledger_claims(
+            &rec,
+            1001,
+            "https://gh/a.zip",
+            &probe(4000, Some("\"e1\""))
+        ));
+        let empty = Resume {
+            bytes: 0,
+            ..rec.clone()
+        };
+        assert!(!ledger_claims(
+            &empty,
+            0,
+            "https://gh/a.zip",
+            &probe(4000, Some("\"e1\""))
+        ));
+        // 远端整件长度变了(中途换货)→ 拒
+        assert!(!ledger_claims(
+            &rec,
+            1000,
+            "https://gh/a.zip",
+            &probe(3999, Some("\"e1\""))
+        ));
+        // 校验器不等 → 拒;一边有一边没 = 互证不了 → 拒
+        assert!(!ledger_claims(
+            &rec,
+            1000,
+            "https://gh/a.zip",
+            &probe(4000, Some("\"e2\""))
+        ));
+        assert!(!ledger_claims(
+            &rec,
+            1000,
+            "https://gh/a.zip",
+            &probe(4000, None)
+        ));
+        let no_validator = Resume {
+            validator: None,
+            ..rec.clone()
+        };
+        assert!(!ledger_claims(
+            &no_validator,
+            1000,
+            "https://gh/a.zip",
+            &probe(4000, Some("\"e1\""))
+        ));
+        // 长度档(两边都没强校验器):只认同一家 —— 跨镜像不互认
+        assert!(ledger_claims(
+            &no_validator,
+            1000,
+            "https://gh/a.zip",
+            &probe(4000, None)
+        ));
+        assert!(!ledger_claims(
+            &no_validator,
+            1000,
+            "https://mirror/gh/a.zip",
+            &probe(4000, None)
+        ));
+        // 账侧整件长度空缺(None = 当时远端没给):长度档不拦,校验器照核
+        let no_total = Resume {
+            total: None,
+            ..rec.clone()
+        };
+        assert!(ledger_claims(
+            &no_total,
+            1000,
+            "https://gh/a.zip",
+            &probe(4000, Some("\"e1\""))
+        ));
+        assert!(!ledger_claims(
+            &no_total,
+            1000,
+            "https://gh/a.zip",
+            &probe(4000, None)
+        ));
+    }
+
+    /// `Content-Range` 解析:正常档、`*`、缺头、畸形都必须有稳定回话(信不过 = 不续)。
+    #[test]
+    fn content_range_parsers_tolerate_garbage() {
+        assert_eq!(content_range_total(Some("bytes 0-0/12345")), 12345);
+        assert_eq!(content_range_total(Some("bytes */12345")), 12345);
+        assert_eq!(content_range_total(Some("bytes 0-0/*")), 0);
+        assert_eq!(content_range_total(None), 0);
+        assert_eq!(content_range_total(Some("垃圾")), 0);
+        assert_eq!(parse_range_start(Some("bytes 100-199/12345")), Some(100));
+        assert_eq!(parse_range_start(Some("bytes 0-0/1")), Some(0));
+        // 416 回话的 `bytes */N` 没有起点可言 → None(不敢信这个段)
+        assert_eq!(parse_range_start(Some("bytes */12345")), None);
+        assert_eq!(parse_range_start(None), None);
+        assert_eq!(parse_range_start(Some("items 3-")), None);
     }
 }

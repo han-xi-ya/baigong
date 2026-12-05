@@ -527,6 +527,10 @@ struct PendingRequest {
     call: HostedCommand,
     completion: Option<String>,
     progress: Option<(u64, u64, String)>,
+    /// **引擎回灌的版本号**(D45)。`Install { version: None }`("装最新"档)提交时界面手里
+    /// 没有版本号,行就标不出来;引擎在远端列表闸后定出 `want_ver`,经
+    /// [`bg_rpc::Event::InstallTarget`] 落在这里,标行以它为先、请求里的版本号兜底。
+    installing: Option<String>,
     /// **静默重拉**:成功回执不覆写回执条(动作自己的那句话必须留在屏上)。
     /// 动作后的总览重拉走这一档 —— 旧代码在这里写死「刷新成功」,把刚落的动作回执
     /// 冲掉(机主看到的"绿色刷新成功"就是这么来的);失败仍要说(那是新事实)。
@@ -1675,6 +1679,7 @@ fn submit_hosted_with(
             call,
             completion,
             progress: None,
+            installing: None,
             quiet,
         },
     );
@@ -2272,6 +2277,26 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
             // N2:进度写页仓,当前页才回绑可见
             show_pending(win, models, &module);
         }
+        // D45:引擎定出了要装哪一版 —— 记进页仓去标行(「装最新」档提交时手里没版本号)。
+        // 只认当前请求号,迟到的旧事件不得给新请求标行。
+        Event::InstallTarget {
+            request_id,
+            module,
+            version,
+        } => {
+            let mut requests = models.requests.borrow_mut();
+            let Some(pending) = requests.pending.get_mut(&module) else {
+                return;
+            };
+            if pending.id != request_id || !matches!(pending.call, HostedCommand::Install { .. }) {
+                return;
+            }
+            if pending.installing.as_deref() != Some(version.as_str()) {
+                pending.installing = Some(version);
+            }
+            drop(requests);
+            show_pending(win, models, &module);
+        }
         Event::Notice { level, text } => {
             tracing::info!(level, %text, "notice");
         }
@@ -2707,8 +2732,9 @@ fn paint_install_rows(win: &AppWindow, models: &UiModels, module: &str) {
         let requests = models.requests.borrow();
         match requests.pending.get(module) {
             Some(p) => match &p.call {
+                // D45:引擎回灌的版本号优先;没回灌(带版本入口或引擎还没定版)才用请求里的。
                 HostedCommand::Install { version } => (
-                    version.clone(),
+                    p.installing.clone().or_else(|| version.clone()),
                     p.progress.as_ref().map_or(0, |(done, total, _)| {
                         if *total > 0 {
                             (99.0f32).min(*done as f32 * 100.0 / *total as f32) as i32

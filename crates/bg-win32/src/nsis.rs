@@ -220,23 +220,58 @@ pub fn foreign_install_location_checked(
 }
 
 /// 卫兵扫描 + 诊断明细（只读；`readable=false` 时 `foreign` 必为 None）。
+///
+/// = 「读表」+ [`guard_report`]。判定内核拆成纯函数层的理由：真注册表里造不出
+/// 「同名装在别处」的条目，而那条判据正是要防的事故形状，所以判定必须能拿造出来的
+/// 条目清单离线验（bg-app 装配根的卫兵闸即走这条路）。
 pub fn guard_scan(display: &str, managed_dir: &Path) -> GuardReport {
-    let pass = |failure: Option<NsisError>, scanned: usize| GuardReport {
-        foreign: None,
-        readable: failure.is_none(),
-        scanned,
-        failure,
-    };
-    let entries = match uninstall_entries() {
-        Ok(v) => v,
-        Err(e) => return pass(Some(e), 0),
-    };
-    let scanned = entries.len();
+    guard_report(uninstall_entries(), display, managed_dir)
+}
+
+/// 把「读表结果」折成卫兵报告：读失败按 hanxi 口径放行成「无外部安装」
+/// （`readable=false` + `failure` 留证据），读成功才交判定内核。
+///
+/// 折报告这件事只在这里做一次：装配根自己拼就等于把「读不到算不算外部安装」这条判据
+/// 抄第二遍（档案 #2），注入假表时也就绕过了真口径。
+pub fn guard_report(
+    read: Result<Vec<UninstallEntry>>,
+    display: &str,
+    managed_dir: &Path,
+) -> GuardReport {
+    match read {
+        Err(e) => GuardReport {
+            foreign: None,
+            readable: false,
+            scanned: 0,
+            failure: Some(e),
+        },
+        Ok(entries) => GuardReport {
+            foreign: guard_scan_entries(display, managed_dir, &entries),
+            readable: true,
+            scanned: entries.len(),
+            failure: None,
+        },
+    }
+}
+
+/// **卫兵判定内核**（纯函数、零副作用）：条目清单里有没有「同名的外部安装」。
+///
+/// 逐条判据照 hanxi `foreignInstallLocation`，顺序不可换：
+/// ① `DisplayName` 等值（trim + 大小写不敏感）不匹配 ⇒ 跳过；
+/// ② 没有 `InstallLocation` ⇒ 跳过（hanxi 同款 `continue`）；
+/// ③ 位置指向已消失的目录 ⇒ 跳过（陈旧残留项不构成「外部安装」证据）；
+/// ④ 位置在托管目录**之内** ⇒ 跳过（自家覆盖升级路径，不是外部安装）；
+/// 四条都过了才算命中，返第一条命中的证据（同名多条时以枚举序为准，与 hanxi 一致）。
+pub fn guard_scan_entries(
+    display: &str,
+    managed_dir: &Path,
+    entries: &[UninstallEntry],
+) -> Option<ForeignInstall> {
     for entry in entries {
         if !display_name_matches(&entry.display_name, display) {
             continue;
         }
-        let Some(loc) = entry.install_location else {
+        let Some(loc) = entry.install_location.clone() else {
             continue;
         };
         if loc.as_os_str().is_empty() {
@@ -250,22 +285,12 @@ pub fn guard_scan(display: &str, managed_dir: &Path) -> GuardReport {
         if is_under_dir(&loc, managed_dir) {
             continue;
         }
-        return GuardReport {
-            foreign: Some(ForeignInstall {
-                location: loc,
-                subkey: entry.subkey,
-            }),
-            readable: true,
-            scanned,
-            failure: None,
-        };
+        return Some(ForeignInstall {
+            location: loc,
+            subkey: entry.subkey.clone(),
+        });
     }
-    GuardReport {
-        foreign: None,
-        readable: true,
-        scanned,
-        failure: None,
-    }
+    None
 }
 
 /// `DisplayName` 等值匹配：**先 trim 再大小写不敏感全等**（判据：hanxi
@@ -913,6 +938,125 @@ mod tests {
             "条目必须有非空 DisplayName 才入账"
         );
         assert_eq!(entries.len(), report.scanned, "扫描计数与实际入账条目一致");
+    }
+
+    /// 判定内核的四种「不算外部安装」与唯一一种「算」——顺序判据必须逐条钉住。
+    ///
+    /// 这一层拆出来就是为了能离线造条目:真注册表里没法安全地写出一个
+    /// 「Recordly 装在托管根之外」的键,而那正是拒装红线要防的形状。
+    #[test]
+    fn guard_scan_entries_requires_a_live_location_outside_the_managed_dir() {
+        let root = std::env::temp_dir().join(format!("bgnsis_guard_{}", std::process::id()));
+        let managed = root.join("versions").join("recordly");
+        let own = managed.join("1.3.5").join("Recordly");
+        let foreign = root.join("Users").join("me").join("Recordly");
+        let gone = root.join("Users").join("me").join("Gone");
+        for dir in [&managed, &own, &foreign] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let entry = |subkey: &str, display: &str, loc: Option<&Path>| UninstallEntry {
+            subkey: subkey.into(),
+            display_name: display.into(),
+            install_location: loc.map(PathBuf::from),
+        };
+
+        // ① 同名 + 真实存在 + 在托管根之外 ⇒ 唯一该拦的形状
+        let hit = guard_scan_entries(
+            RECORDLY_DISPLAY_NAME,
+            &managed,
+            &[entry("FOREIGN", "Recordly", Some(&foreign))],
+        )
+        .expect("外部真实安装必须命中");
+        assert_eq!(hit.location, foreign);
+        assert_eq!(hit.subkey, "FOREIGN");
+
+        // ② 大小写与首尾空白不影响等值判定(hanxi EqualFold(TrimSpace(..)))
+        assert!(guard_scan_entries(
+            RECORDLY_DISPLAY_NAME,
+            &managed,
+            &[entry("CI", "  ReCoRdLy ", Some(&foreign))],
+        )
+        .is_some());
+
+        // ③ 自家托管目录之内 = 覆盖升级路径,放行
+        assert_eq!(
+            guard_scan_entries(
+                RECORDLY_DISPLAY_NAME,
+                &managed,
+                &[entry("OWN", "Recordly", Some(&own))],
+            ),
+            None,
+            "托管根之内的安装不是外部安装"
+        );
+
+        // ④ 指向已消失目录的残留项 = 陈旧无害数据,放行(这条若判反,卸过载的机器就装不上了)
+        assert_eq!(
+            guard_scan_entries(
+                RECORDLY_DISPLAY_NAME,
+                &managed,
+                &[entry("STALE", "Recordly", Some(&gone))],
+            ),
+            None,
+            "目录不在场就不算确定证据"
+        );
+
+        // ⑤ 没有 InstallLocation / 名字不符 / 空表 ⇒ 一律放行
+        assert_eq!(
+            guard_scan_entries(
+                RECORDLY_DISPLAY_NAME,
+                &managed,
+                &[
+                    entry("NOLOC", "Recordly", None),
+                    entry("OTHER", "Recordly Pro", Some(&foreign)),
+                ],
+            ),
+            None
+        );
+        assert_eq!(
+            guard_scan_entries(RECORDLY_DISPLAY_NAME, &managed, &[]),
+            None
+        );
+
+        // 多条同名外部安装 ⇒ 取枚举序第一条(与 hanxi「命中即 return」一致)
+        let second = root.join("Other").join("Recordly");
+        std::fs::create_dir_all(&second).unwrap();
+        let both = guard_scan_entries(
+            RECORDLY_DISPLAY_NAME,
+            &managed,
+            &[
+                entry("A", "Recordly", Some(&foreign)),
+                entry("B", "Recordly", Some(&second)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(both.subkey, "A");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 「读表失败」必须折成放行 + 留证据,而不是折成命中,也不是折成"没扫过"。
+    #[test]
+    fn guard_report_folds_an_unreadable_registry_into_a_pass_with_evidence() {
+        let managed = std::env::temp_dir().join(format!("bgnsis_rep_{}", std::process::id()));
+        let report = guard_report(
+            Err(NsisError::Registry {
+                api: "RegOpenKeyExW",
+                code: 2,
+            }),
+            RECORDLY_DISPLAY_NAME,
+            &managed,
+        );
+        assert!(!report.readable, "不可读要如实标不可读");
+        assert!(report.foreign.is_none(), "不可读时不得判出外部安装");
+        assert_eq!(report.scanned, 0);
+        assert!(
+            matches!(report.failure, Some(NsisError::Registry { .. })),
+            "失败形状要留证据给诊断"
+        );
+
+        let clean = guard_report(Ok(Vec::new()), RECORDLY_DISPLAY_NAME, &managed);
+        assert!(clean.readable && clean.foreign.is_none() && clean.failure.is_none());
+        assert_eq!(clean.scanned, 0);
     }
 
     #[test]

@@ -2143,6 +2143,17 @@ const ICON_ATLAS: &[&str] = &[
     "about",
     "toolbox",
     "box",
+    // N8 尾巴(2026-12-06 收编):组头六枚 hanxi 矢量名。名单本身**单源在
+    // `bg_modules::registry::GROUP_META.icon`**(这里只是放行),「名 → path」表在
+    // `navrail.slint::GroupGlyphs`(D40' 口径:查找表住 UI)。三处任一漂字 = 组头
+    // 悄悄回落成通用盒,所以判据同表验:`icon_tracks_resolve_and_never_blank` 逐名
+    // 断言 `group_icon(meta.icon) == meta.icon`。
+    "globe",
+    "cpu",
+    "layout",
+    "check-square",
+    "film",
+    "code",
 ];
 
 /// 缺图回落档(hanxi `FALLBACK_MODULE_ICON = i:box` 同口径)。
@@ -2720,8 +2731,10 @@ mod nav_presentation_tests {
                 "在册非红线模块必须出真图标"
             );
         }
-        // ② 红线族:永不 app: 轨;openidea = rt: 声明回落(i:code 未收编 → generic)
-        assert_eq!(nav_icon("openidea"), ICON_GENERIC);
+        // ② 红线族:永不 app: 轨;openidea = rt: 声明回落 → i:code
+        //   (2026-12-06 组头六枚收编后,`code` 已在放行名单里,这一档不再折成 generic;
+        //    与开发者工具组头共用同一枚正是回落本意,不是碰撞 —— 判据 registry :190)
+        assert_eq!(nav_icon("openidea"), "code");
         for redline in ["rammap", "recordly", "heukms"] {
             assert!(!nav_icon(redline).starts_with("app:"), "{redline} 不许入库");
             assert_eq!(nav_icon(redline), ICON_GENERIC);
@@ -2732,11 +2745,12 @@ mod nav_presentation_tests {
         for n in ["workbench", "settings", "logs", "about", "toolbox"] {
             assert_eq!(resolve_icon_track(&format!("i:{n}")), n);
         }
-        // 组头:hanxi 六枚矢量名都未收编百工图柄池 → generic(不空白、不伪造)
+        // 组头:hanxi 六枚矢量名 2026-12-06 已收编进图柄池 → 逐名原样放行,
+        // 不再折成 generic。名单漂一个字这里就红(单源在 GROUP_META.icon)。
         for meta in navreg::GROUP_META {
             assert_eq!(
                 group_icon(meta.icon),
-                ICON_GENERIC,
+                meta.icon,
                 "组 {} 的图标口径",
                 meta.key
             );
@@ -2833,8 +2847,28 @@ mod nav_presentation_tests {
     #[test]
     fn built_items_carry_resolved_icons() {
         let g = build_nav_groups(&full(), &[]);
+        // N8 尾巴(2026-12-06 收编):组头图标不再是通用盒 —— 逐组必须等于解析值,
+        // 且六枚真名一律不折回 generic。名单对 `GROUP_META` 单源查,不在这里抄第二份。
         for x in &g {
-            assert_eq!(x.icon, ICON_GENERIC, "组 {} 表头图标", x.key);
+            let want = navreg::GROUP_META
+                .iter()
+                .find(|m| m.key == x.key.as_str())
+                .map(|m| group_icon(m.icon));
+            if let Some(want) = want {
+                assert_eq!(
+                    x.icon.as_str(),
+                    want.as_str(),
+                    "组 {} 表头图标必须 = 解析值",
+                    x.key
+                );
+                assert_ne!(
+                    x.icon.as_str(),
+                    ICON_GENERIC,
+                    "组 {} 已收编,不该再是通用盒",
+                    x.key
+                );
+            }
+            assert!(!x.icon.is_empty(), "组 {} 表头图标空白", x.key);
             for it in x.items.iter() {
                 assert!(!it.icon.is_empty(), "{} 行图标空白", it.id);
                 assert!(!it.description.is_empty(), "{} 悬停说明空壳", it.id);

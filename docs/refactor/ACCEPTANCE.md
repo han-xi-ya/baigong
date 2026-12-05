@@ -302,6 +302,17 @@
 
 | A-NIGHT/18 自检新版打到真仓（D49 定案后复跑） | 隔离实例，`SELF_REPO = han-xi-ya/baigong` | `settings → check-self-update`，20s 抓帧 | 预期：仓连上了但一条 release 都没有 → 必须落 `empty_release` 档，说"没有任何版本记录"并带出仓地址；**不得**转红（那不是故障），**更不得**说"已是最新"。实际相符：灰字「远端没有任何版本记录（https://github.com/han-xi-ya/baigong 没有任何 release）」 | `target/n8-settings-page.png`（同帧还带出六组全折叠的出厂态）；闸 `unreachable_and_empty_are_distinct_and_never_claim_latest` | PASS | 临时根已删 |
 
+### 11.2 2026-12-06 夜间批 9（A1 三形态 / B8 续传 / D45 / N8 尾 / 体积闸 / N4 改判）
+
+| 用例 | 前置 | 动作/判据 | 预期与实测 | 证据 | 结论 | 备注 |
+|---|---|---|---|---|---|---|
+| A-NIGHT/19 三种安装形态离线判据 | 无网络、无真安装器（执行面注入假档） | `cargo test -p bg-app --test install_channels` | 预期：argv/命令行定形、退出码六档互不相同、卫兵命中拒装发生在安装器启动前、不可取消段不伪报、失败零残留 | 实测 **30 passed / 0 failed** | PASS | 真机另欠三项：真 msiexec 提一次、真 NSIS 装一次（到底套几层目录）、HKCU 卫兵真表扫描 |
+| A-NIGHT/20 断点续传四档服务器 | 本地 `TcpListener` 假服务器 | `cargo test -p bg-artifact`（含新建 `tests/resume.rs`） | 预期：206 才续、200 整下且不再发分段请求、416 作废半件整下、中途掐线续到精确字节、段中取消件与账一起清、伪造前缀被摘要抓到 | 实测 lib **129 passed** + resume **9 passed**（重复 3 轮无 flake） | PASS | `DOWNLOAD_READ_IDLE_SECS=15` 一字未动（数字闸仍钉着） |
+| A-NIGHT/21 `Install{version:None}` 的取消入口（D45 销账） | 隔离临时数据根，无网络 | `cargo test -p bg-app --test d45_install_target` | 预期：只发进度不标行、旧请求号不作数、引擎定版后那一行必须「下载中」且取消投递通、带版本入口不退化 | 实测 1 passed；**变异验证**：撤掉回灌优先级 → 红在「定版后那一行必须是下载中档（实测 1.1.1 仍是"可安装"）」 | PASS | 取消契约未动（`CancelInstall{module}` 按模块，不需要版本号） |
+| A-NIGHT/22 组头六枚矢量图标（N8 尾销账） | 无 | `cargo test -p bg-app --test ui_navigation`（`group_glyph_scenarios`）+ `cargo test -p bg-modules --lib` | 预期：在册六名各有非空 path 且两两不等；未命中名（含 `app:` 轨、带 `i:` 前缀、尾空格）一律拒；下发面图标非空；openidea 行图标从 box 变 code | 实测 ui_navigation ok、bg-modules 8 passed；`built_items_carry_resolved_icons` 与 `icon_tracks_resolve_and_never_blank` 两条旧断言已按新行为翻案 | PASS（离线） | **屏上真机目测仍欠**：六枚在深浅两主题下是否可辨、与 workbench 那枚是否看得出区别 —— 归机主 |
+| A-NIGHT/23 体积进自动闸（新增第 5 道闸） | 需 release 产物 | `cargo run -q -p xtask -- gate` + `... -- facts` | 预期：`gate(size)` 报实测 MiB 与余量；产物不在明说 SKIP 不假通过；`exe-budget-mib` 进数字单源表（第 10 个） | 实测 `gate(size): OK (…11.94 MiB ≤ 15 MiB,余量 3.06 MiB)`；**变异验证**：预算改 11 → size 报超 0.94 MiB 且 facts 报「代码 11 vs 文档 15」，两条都红 | PASS | 内存预算（空闲 ≤120 MiB）仍**没有**自动闸，只有文档记录 |
+| A-NIGHT/24 命令面板 1-9 直达（**由"已实施"改判为缺陷**） | 隔离临时数据根，键事件经 `Window::dispatch_event_with_result` 注入 | `cargo test -p bg-app --test palette_keys`（现挂 `#[ignore]`） | 预期（原设计）：面板在场按 1..9 逐位直达、越界拒接、关板不动作 | 实测**场景1 第一键即红**：面板一开焦点链落到 `LineEdit`，数字被当正文吃掉，`rootkeys` 的 1-9 臂收不到键事件；探针四组取证已还原 | **FAIL → 记账 D51** | 修法三选一待机主裁决；闸门已写好，裁决后**零改动转绿**。不许为凑绿改断言 |
+
 **一条未复现的观察（不当结论，只留档）**：A-NIGHT/18 之前那一帧（`target/c14-selfupdate-realrepo.png`，同一条命令、同样的全新 APPDATA）里，我读到侧栏有四个组呈展开态、桌面增强下显 AirSnip 行、开发者工具下显 OpenIDEA 行；随后用**完全相同的命令**复跑两次（`target/n8-settings-page.png` 与 `target/n8-fresh-profile.png`）都是六组全折叠、且 `app.json` 一次都没被写过（`nav_open_groups` 出厂为空）。两次复现不出来，所以**不记为缺陷**，只记在这里：若日后再现，先查 `nav_set_open` 的调用来源，而不是先怀疑渲染。
 
 

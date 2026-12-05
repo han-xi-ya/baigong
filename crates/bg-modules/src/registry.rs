@@ -84,7 +84,9 @@ pub struct GroupMeta {
     pub title: &'static str,
     /// 一句话范畴(hanxi GROUP_META.desc;hover 组头时可选消费)
     pub desc: &'static str,
-    /// hanxi 矢量图柄名(i: 轨;百工图柄池未收编这些名 → 解析后回 generic box)
+    /// hanxi 矢量图柄名(i: 轨裸名;「名 → path」表已收编六枚于
+    /// navrail.slint::GroupGlyphs —— N8 尾巴)。屏上暂仍回 generic box:装配根
+    /// 解析层的放行名单 `host_view::ICON_ATLAS` 尚未登记这六个名,补名即出图。
     pub icon: &'static str,
     pub order: u8,
 }

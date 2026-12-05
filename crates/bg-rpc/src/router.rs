@@ -269,6 +269,7 @@ fn flow_key(ev: &Event) -> &str {
     match ev {
         Event::LogLine { module, .. }
         | Event::Progress { module, .. }
+        | Event::InstallTarget { module, .. }
         | Event::Instance { module, .. }
         | Event::Module { module, .. }
         | Event::HostedReply { module, .. } => module,
