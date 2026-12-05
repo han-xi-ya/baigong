@@ -28,21 +28,42 @@ use bg_modules::Registry;
 const TERMINATE_ID: &str = "terminate_external";
 /// 本轮新加声明的三个模块(airsnip 的那条是上一轮加的,文件在禁改清单里,本轮只复用不改写)。
 const THIS_ROUND: &[&str] = &["openidea", "frpc", "flclash"];
-/// 在册的**解包/裸 EXE/双层锚点/便携 zip 形态**托管模块。**名单不许手写** ——
-/// 以前这里手抄一份常量表,加一家就漏一家(2026-12-06 一晚漏了 ccswitch 与 mangodisk 两次,
-/// 每次都靠 `declared != ALL_COMPILED.len()` 事后报红,而红的是别人的提交)。
-/// 现在从注册表派生:**单源回到 `lib.rs` 的 `pub mod` 行**,这张表自动跟随;
-/// 唯一保留的手写项是 `nanazip` 的排除(包渠道形态零托管进程,永远不该有这颗钮 ——
-/// 那条判据本身由 `a_module_without_the_prerequisites_must_not_declare_the_button` 钉着)。
+/// 在册的**有托管进程形态**模块(解包/裸 EXE/双层锚点/便携 zip/命名管道/headless 服务)。
+/// **名单不许手写,排除项也不许手写**:
+/// - 名单以前是手抄常量表,加一家就漏一家(2026-12-06 一晚漏了 ccswitch 与 mangodisk 两次,
+///   每次都靠 `declared != all_compiled().len()` 事后报红,而红的是别人的提交)⇒ 改成派生自注册表;
+/// - 排除项原先写死 `id != "nanazip"` —— 那是"一家一个特例",**第二家包渠道形态
+///   (translucenttb,D36)进册当天就会把这条计数判红** ⇒ 现在按**形态判据**排除:
+///   `install_channel.proof() == InstalledProof::PackageRegistration` 的一律不算
+///   (包渠道零托管进程,永远不该有这颗钮;该判据本身由
+///   `a_module_without_the_prerequisites_must_not_declare_the_button` 逐家钉着)。
+fn is_package_form(reg: &Registry, id: &str) -> bool {
+    use bg_artifact::spec::InstalledProof;
+    reg.get(id)
+        .and_then(|m| m.spec())
+        .map(|s| s.install_channel.proof() == InstalledProof::PackageRegistration)
+        .unwrap_or(false)
+}
+
 fn all_compiled() -> Vec<String> {
-    let mut ids: Vec<String> = Registry::from_inventory()
+    let reg = Registry::from_inventory();
+    let mut ids: Vec<String> = reg
         .catalog()
         .iter()
-        .filter(|e| e.id != "nanazip")
+        .filter(|e| !is_package_form(&reg, e.id))
         .map(|e| e.id.to_string())
         .collect();
     ids.sort();
     ids
+}
+
+/// 在册的包渠道形态家数(上面那条排除的计数面,同样派生,不写死"1")。
+fn package_form_count() -> usize {
+    let reg = Registry::from_inventory();
+    reg.catalog()
+        .iter()
+        .filter(|e| is_package_form(&reg, e.id))
+        .count()
 }
 
 fn spec(id: impl AsRef<str>) -> Spec {
@@ -179,10 +200,10 @@ fn nanazip_is_registered_but_declares_no_terminate_button() {
         s.actions.iter().all(|a| a.id != TERMINATE_ID),
         "既然判据说不要,声明面就不许出现这条动作"
     );
-    // 在册模块数 = 八个解包/裸 EXE/双层锚点/便携 zip 形态(都该有钮)+ 一个包渠道(nanazip,不该有)
+    // 在册模块数 = 有托管进程形态的家数 + 包渠道形态的家数(两边都派生,不写死 1)
     assert_eq!(
         registry.len(),
-        all_compiled().len() + 1,
+        all_compiled().len() + package_form_count(),
         "在册模块数变了:判据表与这条断言要一起更新"
     );
     assert_eq!(
