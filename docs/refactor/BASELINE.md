@@ -194,6 +194,16 @@
 
 **本批合计口径**：`cargo xtask check` **EXIT=0**，**616 passed / 0 failed / 24 ignored**（上一批 570/0/23；净增 46 条测试、1 条 ignore）。挂账进度：A1 三形态与 B8 断点续传**从"欠"变"已实施"**，N8 尾图标**销账**，D45**销账**，N4 尾巴**改判成缺陷**（见 D51）。
 
+### 2.5.13 2026-12-06 夜间批 10 · 把两条"只能你人在电脑前看一眼"做成闸 + 一条裁决的执行机制现形（主会话自做）
+
+| 面 | 落点 | 实测证据 |
+|---|---|---|
+| 崩溃现场端到端 | 新钩子 `BG_SMOKE_PANIC_MS`（**debug 专用**，`main.rs`：在 UI 线程的 Slint 定时器回调里 `panic!`，与真实崩溃同线程同栈位）+ 新闸 `crates/bg-app/tests/crash_scene.rs`（`#[ignore]`，真 spawn 真收尸，`APPDATA` 指临时根） | `cargo test -p bg-app --test crash_scene -- --ignored` **1 passed**。现场行实测全文：`ERROR PANIC 线程=main 位置=crates\bg-app\src\main.rs:192:21 载荷=BG_SMOKE_PANIC_MS 现场标记 crash-exit-marker 回溯=不可得(未设 RUST_BACKTRACE=1;发布版还多一层 panic=abort+strip,真机要栈请设该环境变量复现)`。闸验三件事：现场**恰好一行**（钩子二次 panic 会"abort 里再 abort、一行不落"，正是要防的形状）、四个字段齐、默认钩子没被吞。**判据形状踩坑一次**：最初用 `含 "PANIC"` 认行，结果环境变量名 `BG_SMOKE_PANIC_MS` 自己撞出第二行 → 改成认钩子独有的 `线程=` 字段 |
+| **裁决 D48② 的执行机制现形**（本批最有价值的一条） | 实测：**debug 档 UI 线程 panic 后进程不退出** —— 7 秒、14 秒两次取样都仍在场，事件循环继续跑；发布版立刻收手，靠的是 `[profile.release] panic = "abort"`，**不是** panic 钩子 | 这条差异以前没人写过。含义：机主那句「程序崩了要退出」现在由**编译档设置**兑现；谁把 `panic` 改回 unwind、或在 UI 线程包一层 `catch_unwind`，裁决就静默失效，而全工作区 616 条测试一条都不会响。于是把它钉进闸门（下一行） |
+| 新闸门 `gate(profile)` | `xtask/src/gate.rs::profile()` + `PROFILE_REQUIRED` 五条：`panic="abort"`（D48②）、`strip=true` / `opt-level="s"` / `lto="fat"` / `codegen-units=1`（`gate(size)` 那个数的原因）；只读 `[profile.release] **这一段**（不把 `[profile.dev]` 的值当它的） | `cargo run -q -p xtask -- gate` 五行逐条 OK。**变异验证**：`panic` 改 `"unwind"` → `gate(profile): 违规 —— panic 不是 "abort"(实测 panic = "unwind")，机主裁决 D48②…`，`gate` 退出码 1；改回后全绿 |
+| 正式版日志档名（原"要机主看一眼"项） | 真跑一次 release 产物（`APPDATA` 指临时根，12 秒后由测试方收掉自己起的进程） | 实测落点 `baigongdata/logs/app-2026-12-06.log`（**日期档名 = 本地当天**，与 `log_date(secs, local_offset_min())` 同口径），1530 字节，首两行 `data root ... kind=Roaming legacy=None` / `registry collected modules=5 planned=55`，行内时间戳带 `+08:00`；`grep -icE "token|password|secret"` = 0（脱敏闸在位）。**这条不需要机主眼睛了** |
+| 本批合计 | —— | `cargo xtask check` **EXIT=0**：**616 passed / 0 failed / 25 ignored**（新增 `crash_scene` 一条，默认不跑） |
+
 ## 3. 既有 spike 的证据级别
 
 | 验证项 | 仓内记录 | 可以复用的结论 | 不能据此签收的部分 |

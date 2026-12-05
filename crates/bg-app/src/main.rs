@@ -176,6 +176,26 @@ fn main() -> Result<()> {
         }
     }
 
+    // 冒烟钩子(仅调试构建 + 显式环境变量):**定时真崩**(在 UI 线程的定时器回调里 panic)。
+    // 为什么需要:B9 崩溃兜底的三条判据(现场落盘一行 / 进程真的退出 / 不硬撑着装死)
+    // 在单元层只能验到"文本怎么拼"(`panic_hook_text`),**"崩了以后进程到底死没死"
+    // 只有真起一个进程才验得出来**。以前这条挂在"要机主亲眼看一下"的清单里,
+    // 现在它有自己的端到端闸:`tests/crash_exit.rs`(#[ignore]，真 spawn 真收)。
+    // 注:release 构建 `panic = "abort"`,与这里同一条钩子;钩子本身 debug-gated,
+    // 生产路径零影响,也不给攻击面留新入口。
+    #[cfg(debug_assertions)]
+    if let Ok(ms) = std::env::var("BG_SMOKE_PANIC_MS") {
+        match ms.parse::<u64>() {
+            Ok(ms) => {
+                tracing::warn!(ms, "冒烟:定时 panic(UI 线程定时器回调内,验 B9 崩溃兜底)");
+                slint::Timer::single_shot(std::time::Duration::from_millis(ms), || {
+                    panic!("BG_SMOKE_PANIC_MS 现场标记 crash-exit-marker");
+                });
+            }
+            Err(e) => tracing::warn!(%e, "BG_SMOKE_PANIC_MS 不是数字 —— 忽略,不静默当 0"),
+        }
+    }
+
     win.show()?;
 
     // 冒烟钩子(仅调试构建):延时把主窗抓成 PNG(`BG_SMOKE_SHOT=路径`)。

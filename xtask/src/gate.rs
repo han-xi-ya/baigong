@@ -192,6 +192,76 @@ pub fn size() -> i32 {
     0
 }
 
+/// release 编译档的五条设定 —— 每一条都有下游闸门或机主裁决靠它，改了就红。
+///
+/// 为什么值得钉：
+/// - `panic = "abort"` 是机主裁决 D48②「程序崩了要退出」的**唯一执行机制**。
+///   实测(2026-12-06,`tests/crash_scene.rs`)：debug 档走 unwind，UI 线程 panic 后
+///   事件循环**继续跑**(14 秒仍在场)；发布版一崩立刻收手，靠的就是这一行。
+///   谁"好心"把它改成 unwind 或加 `catch_unwind`，那条裁决就静默失效 —— 所以钉在这儿。
+/// - `strip` / `opt-level="s"` / `lto="fat"` / `codegen-units=1` 是 `gate(size)`
+///   那个数(实测 12.02 MiB ≤ 15 MiB)的前提。体积闸只测**结果**，这里钉**原因**：
+///   少一条就会涨约 1–3 MiB，等 `gate(size)` 响的时候已经分不清是谁干的。
+const PROFILE_REQUIRED: &[(&str, &str, &str)] = &[
+    (
+        "panic",
+        "\"abort\"",
+        "机主裁决 D48②：崩了就退出，不硬撑着装死",
+    ),
+    ("strip", "true", "符号表不进产物(gate(size) 的前提)"),
+    ("opt-level", "\"s\"", "体积优先档(gate(size) 的前提)"),
+    (
+        "lto",
+        "\"fat\"",
+        "跨 crate 内联 + 死代码消除(gate(size) 的前提)",
+    ),
+    (
+        "codegen-units",
+        "1",
+        "单码制单元,lto 才吃得干净(gate(size) 的前提)",
+    ),
+];
+
+/// release 档闸门：`[profile.release]` 五条设定逐条对值。
+pub fn profile() -> i32 {
+    let root = workspace_root();
+    let text = match fs::read_to_string(root.join("Cargo.toml")) {
+        Ok(t) => t,
+        Err(_) => return report("profile", "根 Cargo.toml 读不到"),
+    };
+    // 只认 [profile.release] 这一段(别把 [profile.dev] 的值当成它的)
+    let block = match text
+        .split("\n[profile")
+        .find(|chunk| chunk.starts_with(".release]"))
+    {
+        Some(b) => b,
+        None => return report("profile", "Cargo.toml 里没有 [profile.release] 段"),
+    };
+    let mut bad = 0usize;
+    for (key, want, why) in PROFILE_REQUIRED {
+        let line = block
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("{key} =")));
+        match line {
+            Some(l) if l.split_once('=').map(|(_, v)| v.trim()) == Some(*want) => {
+                println!("gate(profile): {key} = {want} OK —— {why}")
+            }
+            Some(l) => {
+                bad += 1;
+                println!(
+                    "gate(profile): 违规 —— {key} 不是 {want}(实测 `{}`)，{why}",
+                    l.trim()
+                );
+            }
+            None => {
+                bad += 1;
+                println!("gate(profile): 违规 —— [profile.release] 里没有 {key}，{why}");
+            }
+        }
+    }
+    verdict("profile", bad, "release 档五条设定齐")
+}
+
 /// 数字单源对照表:`docs/FACTS.md` 的 key ↔ 代码里的常量/条目数。
 ///
 /// 为什么值得把这些数纳进闸门:它们全是**屏上会说话**的数(日志保留几档、最近使用几条、
