@@ -29,12 +29,8 @@ fn version_has_a_single_source() {
         bg_kernel::VERSION,
         "自检面必须走 bg_kernel::VERSION,不许各读各的"
     );
-    // HTTP UA 同源(fetch.rs 的 concat!("baigong/", env!("CARGO_PKG_VERSION")))
-    assert_eq!(
-        format!("baigong/{}", bg_kernel::VERSION),
-        format!("baigong/{}", env!("CARGO_PKG_VERSION")),
-        "UA 与产品版本不同源"
-    );
+    // UA / 资产名模板 / tag 形制这三处"脸"是否也还是同一个号,见
+    // `all_five_version_faces_carry_the_same_number`(读源码文本判,别在这里再抄一份)。
 }
 
 /// build.rs 生成的 .rc:品牌串必须逐字来自 `bg_kernel::PRODUCT`,版本串来自单源,
@@ -179,13 +175,32 @@ fn asset(name: &str) -> Asset {
 }
 
 fn rel(tag: &str, version: &str, pre: bool, assets: usize) -> Release {
+    // 第 0 个资产**按形制命名**(`self_asset_name` 派生,测试里也不写第二个资产名字面量),
+    // 其余是"挂了但不算数"的旁支;这样 `assets: 1` 的旧用例测的仍是"有可装包"那一档。
+    let names: Vec<String> = (0..assets)
+        .map(|i| {
+            if i == 0 {
+                selfupdate::self_asset_name(version)
+            } else {
+                format!("extra-{version}-{i}.zip")
+            }
+        })
+        .collect();
+    rel_named(
+        tag,
+        version,
+        pre,
+        &names.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+}
+
+/// 逐字指定资产名单的 Release 构造器(形制判据的用例用它)。
+fn rel_named(tag: &str, version: &str, pre: bool, names: &[&str]) -> Release {
     Release {
         tag: tag.into(),
         version: version.into(),
         pre_release: pre,
-        assets: (0..assets)
-            .map(|i| asset(&format!("baigong-{version}-{i}.zip")))
-            .collect(),
+        assets: names.iter().map(|n| asset(n)).collect(),
         ..Default::default()
     }
 }
@@ -395,6 +410,7 @@ fn report_serializes_with_the_promised_fields() {
         "current",
         "latest",
         "latest_tag",
+        "asset",
         "has_update",
         "reason",
         "release_url",
@@ -422,6 +438,377 @@ fn version_card_reports_stamp_status_honestly() {
         "exe_stamp 只有 embedded / skipped:<原因> 两档,实得 {stamp}"
     );
     assert_eq!(j["repo_url"], selfupdate::repo_page());
+}
+
+// ============================================================ 发布形制(资产名 / tag)
+
+/// 形制判据表驱动:**只有逐字对上的那一个名字**算"百工自己的包"。
+/// 大小写不同、裸 exe 直传、说明文件、形制不对(`.msi`)、名字里的号与 Release 不符 —— 全不命中。
+#[test]
+fn self_asset_shape_matches_only_the_exact_form() {
+    let v = "9.9.9";
+    let want = selfupdate::self_asset_name(v);
+    // (资产名, 判据命中?, 形制能抠出版本(哪怕号不对)?)
+    let cases: Vec<(&str, bool, bool)> = vec![
+        (want.as_str(), true, true),
+        ("baigong-1.0.0.zip", false, true),
+        ("baigong.exe", false, false),
+        ("notes.txt", false, false),
+        ("Baigong-9.9.9.zip", false, false),
+        ("baigong-9.9.9.msi", false, false),
+        ("baigong-9.9.9.zip.asc", false, false),
+        ("baigong-.zip", false, false),
+        ("baigong-9.9.9", false, false),
+    ];
+    for (name, hit, shape) in cases {
+        assert_eq!(
+            selfupdate::is_self_asset(name, v),
+            hit,
+            "`{name}` 在形制 `{}` 下该{}命中",
+            selfupdate::SELF_ASSET_TMPL,
+            if hit { "" } else { "不" }
+        );
+        assert_eq!(
+            selfupdate::self_asset_version(name).is_some(),
+            shape,
+            "`{name}` 是不是这个形制(能不能抠出版本)判错了"
+        );
+    }
+    // 判据与反解是同一条形制的两面,必须自洽
+    assert_eq!(selfupdate::self_asset_version(want.as_str()), Some(v));
+    assert_eq!(
+        selfupdate::tag_version(&selfupdate::self_tag("1.2.3")),
+        Some("1.2.3")
+    );
+    assert_eq!(
+        selfupdate::tag_version("1.2.3"),
+        None,
+        "不带 tag 形制的原值不猜"
+    );
+}
+
+/// 判新档位:形制对不上的资产**一个都不算数**。既不猜第一个,也不许说"已是最新"。
+#[test]
+fn assets_that_miss_the_shape_never_unlock_update_available() {
+    let v = "9.9.9";
+    let want = selfupdate::self_asset_name(v);
+    for name in [
+        "baigong.exe",       // 直传裸 exe
+        "notes.txt",         // 完全不相干
+        "Baigong-9.9.9.zip", // 大小写不同
+        "baigong-9.9.9.msi", // 形制不对
+        "baigong-1.0.0.zip", // 形制对、号不对(挂在 v9.9.9 下的另一个包)
+    ] {
+        let rep = selfupdate::classify("0.0.1", ok(vec![rel_named("v9.9.9", v, false, &[name])]));
+        assert_eq!(
+            rep.status,
+            Status::UpdateNoAsset,
+            "`{name}` 不该被认成可装的自身包(更不许当成可装)"
+        );
+        assert_eq!(rep.has_update, Some(true), "有新版仍是事实,只是装不了");
+        assert_eq!(rep.asset, None, "没命中就不许填资产名");
+        assert!(rep.determinate() && rep.determinate_latest());
+        assert!(rep.release_url.is_some(), "没有包也要给能打开的 Release 页");
+        let reason = rep.reason.as_deref().unwrap_or_default();
+        assert!(
+            reason.contains(&want),
+            "原因要点名期望的形制 `{want}`,机主照着改名就能修: {reason}"
+        );
+        assert!(reason.contains(name), "原因要点名实际挂了什么: {reason}");
+    }
+
+    // 一个资产也没挂:同一档,但原因说的是"未挂"
+    let rep = selfupdate::classify("0.0.1", ok(vec![rel_named("v9.9.9", v, false, &[])]));
+    assert_eq!(rep.status, Status::UpdateNoAsset);
+    assert!(
+        rep.reason
+            .as_deref()
+            .is_some_and(|r| r.contains("未挂任何")),
+        "两种成因要分得开: {:?}",
+        rep.reason
+    );
+
+    // 垃圾在前、正主在后:必须挑中形制对的那个(证明判据不是"取第一个资产")
+    let rep = selfupdate::classify(
+        "0.0.1",
+        ok(vec![rel_named(
+            "v9.9.9",
+            v,
+            false,
+            &["notes.txt", &want, "baigong-9.9.9.msi"],
+        )]),
+    );
+    assert_eq!(rep.status, Status::UpdateAvailable);
+    assert_eq!(rep.asset.as_deref(), Some(want.as_str()));
+
+    // 同版/更旧不选件:形制再对也不点亮"有新版可装"
+    let rep = selfupdate::classify(v, ok(vec![rel_named("v9.9.9", v, false, &["notes.txt"])]));
+    assert_eq!(rep.status, Status::UpToDate);
+    assert_eq!(rep.asset, None);
+}
+
+// ============================================================ 版本五处同源
+//
+// 版本只有一个老家(`Cargo.toml [workspace.package] version`),但它有**五张脸**:
+// ① 老家本身 ② `bg_kernel::VERSION` ③ HTTP UA ④ 自身包资产名模板 ⑤ git tag 形制。
+// 漂任意一张,屏上/线上就会出现两个版本号(与档案 #17 同族:抄一份就早晚会分叉)。
+// 下面每条判据都读**源码文本**对值,离线、零网络。
+
+/// 判据认这个记号表示"这一脸的号来自 `env!("CARGO_PKG_VERSION")`",即与老家同源。
+const ENV_FACE: &str = "$env";
+
+fn repo_file(rel: &str) -> String {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let p = root.join(rel);
+    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("读 {} 失败: {e}", p.display()))
+}
+
+/// 取 `const NAME: &str = "…";` 的字面量(单行内)。读不到 → None,由调用方判红
+/// (静默数 0 就等于把闸门拆了)。
+fn const_str<'a>(src: &'a str, name: &str) -> Option<&'a str> {
+    let line = src
+        .lines()
+        .find(|l| l.contains("const") && l.contains(name) && l.contains('"'))?;
+    line.split_once(name)?.1.split('"').nth(1)
+}
+
+/// 取 TOML 里 `[header]` 那一段(到下一个段头之前);容忍文件就以它开头。
+fn toml_block(text: &str, header: &str) -> Option<String> {
+    let padded = format!("\n{text}");
+    padded
+        .split("\n[")
+        .find(|b| b.starts_with(header))
+        .map(str::to_string)
+}
+
+/// 版本老家:`[workspace.package] version` 的字面量。
+fn workspace_version() -> String {
+    let block = toml_block(&repo_file("Cargo.toml"), "workspace.package]")
+        .expect("根 Cargo.toml 没有 [workspace.package] 段");
+    let line = block
+        .lines()
+        .find(|l| l.trim_start().starts_with("version ="))
+        .expect("[workspace.package] 里没有 version");
+    line.split('"')
+        .nth(1)
+        .expect("version 的值必须是带引号的字面量")
+        .to_string()
+}
+
+/// `[package]` 段里写死的 version(`version.workspace = true` 是继承 → None)。
+/// 成员包自己抄一份号,就是版本漂移的起点。
+fn package_literal_version(manifest: &str) -> Option<String> {
+    let block = toml_block(manifest, "package]")?;
+    let line = block
+        .lines()
+        .find(|l| l.trim_start().starts_with("version ="))?;
+    if line.contains("workspace") {
+        return None;
+    }
+    line.split('"').nth(1).map(str::to_string)
+}
+
+/// 工作区内所有成员包的 manifest 文本(根 Cargo.toml 的 members 是 `crates/*` + 两处定名)。
+fn member_manifests() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for dir in ["crates", "ui"] {
+        let Ok(rd) = std::fs::read_dir(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(dir),
+        ) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path().join("Cargo.toml");
+            if p.is_file() {
+                out.push((
+                    format!("{dir}/{}", e.file_name().to_string_lossy()),
+                    std::fs::read_to_string(&p).unwrap_or_default(),
+                ));
+            }
+        }
+    }
+    out.push(("xtask".to_string(), repo_file("xtask/Cargo.toml")));
+    out
+}
+
+/// UA 那张脸实际携带的号:每条 `"baigong/…"` 取一次。
+/// 走 `env!("CARGO_PKG_VERSION")` → [`ENV_FACE`];写死数字 → 把那个数带出(它就是第二份真相)。
+fn ua_faces(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = src;
+    while let Some(at) = rest.find("\"baigong/") {
+        let tail = &rest[at + "\"baigong/".len()..];
+        let end = tail.find(')').unwrap_or_else(|| tail.len().min(120));
+        let expr = &tail[..end];
+        out.push(if expr.contains("CARGO_PKG_VERSION") {
+            ENV_FACE.to_string()
+        } else {
+            dotted_number(expr).unwrap_or_else(|| "读不出号".to_string())
+        });
+        rest = tail;
+    }
+    out
+}
+
+/// 抠出第一段 `数字.数字[.数字…]`(UA 里的写死号、模板里抄的号都是这个形状)。
+fn dotted_number(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut dots = 0usize;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+            if bytes[i] == b'.' {
+                dots += 1;
+            }
+            i += 1;
+        }
+        let token = &s[start..i];
+        if dots >= 1
+            && token
+                .split('.')
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Some(token.to_string());
+        }
+    }
+    None
+}
+
+/// 五张脸逐一对值。
+#[test]
+fn all_five_version_faces_carry_the_same_number() {
+    let ws = workspace_version();
+    let self_src = repo_file("crates/bg-app/src/selfupdate.rs");
+    // ① 老家:必须是个能比对的版号,且没有成员包抄了自己的号
+    assert!(
+        bg_artifact::versioncmp::Version::parse(&ws).is_some(),
+        "workspace version `{ws}` 连 versioncmp 都解析不了,判新会恒落 indeterminate"
+    );
+    let mut copied = Vec::new();
+    for (who, manifest) in member_manifests() {
+        if let Some(v) = package_literal_version(&manifest) {
+            if v != ws {
+                copied.push(format!("{who} 自带 version = \"{v}\""));
+            }
+        }
+    }
+    assert!(
+        copied.is_empty(),
+        "有成员包抄了自己的版本号,与老家 {ws} 分叉: {}",
+        copied.join("; ")
+    );
+    // ② bg_kernel::VERSION:必须是老家的编译期投影,不许是抄下来的串
+    assert!(
+        repo_file("crates/bg-kernel/src/lib.rs")
+            .contains(r#"pub const VERSION: &str = env!("CARGO_PKG_VERSION");"#),
+        "bg_kernel::VERSION 不再是 CARGO_PKG_VERSION 的投影 = 抄了第二份数字"
+    );
+    assert_eq!(bg_kernel::VERSION, ws, "② bg_kernel::VERSION 与老家不一致");
+    // ③ HTTP UA:每条都得走同一个 env 投影,且前缀就是产品 exe 名剥 .exe
+    let fetch_src = repo_file("crates/bg-artifact/src/fetch.rs");
+    let faces = ua_faces(&fetch_src);
+    assert!(
+        !faces.is_empty(),
+        "读不到任何 UA 出处:字面量被挪走了,判据得跟着挪"
+    );
+    assert_eq!(
+        faces,
+        vec![ENV_FACE; faces.len()],
+        "③ HTTP UA 里出现了写死的版本号(第二份真相): {faces:?}"
+    );
+    let stem = bg_kernel::PRODUCT
+        .exe
+        .strip_suffix(".exe")
+        .expect("PRODUCT.exe 必须以 .exe 结尾");
+    assert!(
+        fetch_src.contains(&format!("\"{stem}/")),
+        "③ UA 前缀不是产品名 `{stem}/` —— UA 与产品身份分叉"
+    );
+    // ④⑤ 两条形制模板:号只能来自占位符,且渲染后能用产品自己的反函数解回来
+    for (name, rendered, parsed) in [
+        (
+            "SELF_ASSET_TMPL",
+            selfupdate::self_asset_name(&ws),
+            selfupdate::self_asset_version(&selfupdate::self_asset_name(&ws)),
+        ),
+        (
+            "SELF_TAG_TMPL",
+            selfupdate::self_tag(&ws),
+            selfupdate::tag_version(&selfupdate::self_tag(&ws)),
+        ),
+    ] {
+        let tmpl = const_str(&self_src, name)
+            .unwrap_or_else(|| panic!("selfupdate.rs 里读不到 `{name}`:形制单源被挪走了"));
+        assert!(
+            tmpl.contains(selfupdate::VERSION_SLOT),
+            "④/⑤ {name} = \"{tmpl}\" 不含 {},版本被抄进了形制里 —— 抬版号时它不会跟着走",
+            selfupdate::VERSION_SLOT
+        );
+        assert_eq!(
+            parsed,
+            Some(ws.as_str()),
+            "{name} 渲染成 `{rendered}` 后解不回原号:模板或反函数漂了"
+        );
+    }
+    // 判据函数吃的是同一条模板(不是测试里另拼的串)
+    assert!(selfupdate::is_self_asset(
+        &selfupdate::self_asset_name(&ws),
+        &ws
+    ));
+}
+
+/// 上面每条同源判据都要能**抓到**"某一处抄了一份号"。产品源码不许临时改(兄弟任务在跑),
+/// 所以把写错的源码文本注入同一批判据函数验红 —— 判据本身不许是永真式。
+#[test]
+fn every_face_check_catches_a_hardcoded_copy() {
+    // ③ UA 写死号 / 出处被挪走
+    assert_eq!(
+        ua_faces(r#".user_agent(concat!("baigong/", env!("CARGO_PKG_VERSION")))"#),
+        vec![ENV_FACE]
+    );
+    assert_eq!(
+        ua_faces(r#".user_agent(concat!("baigong/", "0.9.9"))"#),
+        vec!["0.9.9"],
+        "UA 里写死号必须被原样带出来,好让上一条判红"
+    );
+    assert_eq!(ua_faces(r#".user_agent("baigong/1.2.3")"#), vec!["1.2.3"]);
+    assert_eq!(
+        ua_faces("这里没有 UA"),
+        Vec::<String>::new(),
+        "出处读不到要报空(判红),不许当成通过"
+    );
+    // ①' 成员包自带号
+    assert_eq!(
+        package_literal_version("[package]\nversion = \"9.9.9\"\nedition = \"2021\"\n").as_deref(),
+        Some("9.9.9")
+    );
+    assert_eq!(
+        package_literal_version("[package]\nversion.workspace = true\n"),
+        None,
+        "继承不算抄第二份"
+    );
+    // ④/⑤ 形制把号抄死了 → 槽位判据必须落空
+    let drifted = "pub const SELF_ASSET_TMPL: &str = \"baigong-0.0.9.zip\";";
+    let tmpl = const_str(drifted, "SELF_ASSET_TMPL").expect("读得到这行");
+    assert!(
+        !tmpl.contains(selfupdate::VERSION_SLOT),
+        "抄号形制必须被槽位判据抓到: {tmpl}"
+    );
+    assert_eq!(
+        const_str("这两条常量都不在这儿", "SELF_TAG_TMPL"),
+        None,
+        "常量读不到时报 None(调用方判红),不许猜一个"
+    );
+    // 数字抠取本身:别把 `1` 这种单段当版号,也别漏掉四段
+    assert_eq!(dotted_number("x 1 y").as_deref(), None);
+    assert_eq!(dotted_number("v1.2.0.3-rc1").as_deref(), Some("1.2.0.3"));
 }
 
 // ============================================================ 注入落点

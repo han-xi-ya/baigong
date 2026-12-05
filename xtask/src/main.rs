@@ -1,8 +1,12 @@
 //! 本地 CI 闸门:`cargo xtask check` = gate(方向+unsafe+方言+体积+release档) + facts + fmt --check + clippy -D + test。
 //! (cargo-deny 接入为波 1 事项,骨架期用本 crate 的依赖方向闸门顶位。)
+//!
+//! 两条**不进 `check`** 的手动命令:`cargo xtask perf`(要真起 release 产物)与
+//! `cargo xtask release --check`(要读 GitHub/git,且只看发布链;它一个发布动作都不做)。
 
 mod gate;
 mod perf;
+mod release;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -22,6 +26,7 @@ fn main() {
         }
         "facts" => gate::facts(),
         "perf" => perf::run(),
+        "release" => release::run(&args[1..]),
         "fmt" => cargo(&["fmt", "--all", "--check"]),
         "clippy" => cargo(&[
             "clippy",
@@ -33,7 +38,9 @@ fn main() {
         ]),
         "test" => cargo(&["test", "--workspace"]),
         other => {
-            eprintln!("usage: cargo xtask [check|gate|facts|perf|fmt|clippy|test]  (got {other})");
+            eprintln!(
+                "usage: cargo xtask [check|gate|facts|perf|release --check|fmt|clippy|test]  (got {other})"
+            );
             2
         }
     };

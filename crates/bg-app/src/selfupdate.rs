@@ -3,7 +3,7 @@
 //! 与托管侧 [`crate::radar`] 的分工:radar 管**被托管模块**的红点(要账本、要落盘、
 //! 要订阅);这一件只管百工自己,没有账本 —— 结论是一次查询的回执,不点亮常驻状态位。
 //!
-//! 三条红线(档案 #17/#18 的病:收下摘要不校验、把"无从判定"说成"已是最新"):
+//! 四条红线(档案 #17/#18 的病:收下摘要不校验、把"无从判定"说成"已是最新"):
 //! 1. **不可判 ≠ 已是最新**。[`Status`] 分六档,`Unreachable` / `EmptyRelease` /
 //!    `Indeterminate` / `UpdateNoAsset` 四档都**不许**折算成"已是最新";
 //!    [`Report::has_update`] 因此是 `Option<bool>`(`null` = 真不知道),不是 `bool`。
@@ -13,10 +13,15 @@
 //!    [`bg_artifact::releaseinfo::release_url`]。这里只加"档位的语义"。
 //! 3. **仓库地址不硬编第二份**:[`SELF_REPO`] 是 (owner, name) 的唯一出处,
 //!    API 源与网页链接都从它派生(与 D26 的 `repo_url` 单源同纪律)。
+//! 4. **"这是我们自己的包"只有一条形制**:[`SELF_ASSET_TMPL`] / [`SELF_TAG_TMPL`] 是资产名
+//!    与 tag 名的唯一出处([`is_self_asset`] / [`self_tag`] 由它派生)。一条 Release 挂了
+//!    十个资产而没有一个逐字对上形制,结论是"有新版但没有可装的自身包"
+//!    ([`Status::UpdateNoAsset`]),**绝不"挑第一个下"** —— 挑错包比不下包更危险(档案 #25
+//!    同族:把"看着像"当成"是")。机主要换形制只改那一行常量,判据与文案自动跟上。
 
 use serde::Serialize;
 
-use bg_artifact::fetch::{gate_releases, releases, Release};
+use bg_artifact::fetch::{gate_releases, releases, Asset, Release};
 use bg_artifact::releaseinfo::release_url;
 use bg_artifact::spec::{Source, Spec};
 use bg_artifact::versioncmp::Version;
@@ -46,15 +51,93 @@ pub fn repo_page() -> String {
     format!("https://github.com/{}/{}", SELF_REPO.0, SELF_REPO.1)
 }
 
+// ============================================================ 发布形制单源(红线 4)
+
+/// 形制模板里代表版本号的那个占位符。两条模板共用这一个记号,别处不许再写第二个。
+pub const VERSION_SLOT: &str = "{version}";
+
+/// 自身发布包**资产名的唯一形制**。机主要换形制**只改这一行**:判据([`is_self_asset`])、
+/// 回执话术、以及 `cargo xtask release --check` 的对照表全部从它派生
+/// (xtask 按 crate 依赖方向闸门不许 use 产品 crate,它逐字读本常量的字面量,
+/// 见 `xtask/src/release.rs::load_faces` —— 那仍是同一处真相的读取,不是第二份抄写)。
+///
+/// 语义:`{version}` 处填**那条 Release 自己的版本号**(GitHub tag 剥 `v` 后的归一化形态,
+/// 与 [`bg_artifact::fetch::Release::version`] 同值),逐字对撞,不做大小写宽容、
+/// 不认"看着像"的别名(`baigong-1.0.0-win-x64.zip` 在当前形制下就是**不命中**)。
+/// 为什么是这个形状:发布动作是机主手工 `gh release create` 或网页上传,名字里带版本号
+/// 才能让"这个包是 1.2.3"由资产名自证,而不是靠"它是那条 Release 里唯一的 zip"去猜。
+pub const SELF_ASSET_TMPL: &str = "baigong-{version}.zip";
+
+/// 自身发布 **tag 名的唯一形制**(`v<版本>`)。发布侧照它打 tag,检查侧照它认 tag:
+/// [`release_page`] 的回验、`cargo xtask release --check` 的"tag 名与版本一致"都由它派生。
+/// 注意 [`bg_artifact::fetch::Release::tag_had_v`] 与 `releaseinfo::release_url` 认定的
+/// 就是"前导 `v` 剥掉即版本号"这一形态,换形制要连着核对那两处(它们在被禁改的 bg-artifact)。
+pub const SELF_TAG_TMPL: &str = "v{version}";
+
+/// 模板实例化:把 [`VERSION_SLOT`] 换成版本串。模板不含占位符 → 原样返回
+/// (那种定长形制如 `baigong-latest.zip` 意味着名字不携带版本,`self_asset_version` 恒 None)。
+pub fn render_tmpl(tmpl: &str, version: &str) -> String {
+    tmpl.replace(VERSION_SLOT, version)
+}
+
+/// 某个版本该用的资产名(消费方从这里派生,不许自己拼字面量)。
+pub fn self_asset_name(version: &str) -> String {
+    render_tmpl(SELF_ASSET_TMPL, version)
+}
+
+/// 某个版本该打的 tag(同上,单源派生)。
+pub fn self_tag(version: &str) -> String {
+    render_tmpl(SELF_TAG_TMPL, version)
+}
+
+/// 从 tag 原值抠出版本号([`self_tag`] 的反函数):不符合形制 → None,不猜。
+pub fn tag_version(tag: &str) -> Option<&str> {
+    split_slot(SELF_TAG_TMPL).and_then(|(head, tail)| slot_core(tag, head, tail))
+}
+
+/// 这个资产名**是不是**百工自己的包:逐字对形制 + 名字里的版本号必须等于该 Release 的版本。
+/// 大小写不同(`Baigong-9.9.9.zip`)、直传裸 exe(`baigong.exe`)、形制不对(`.msi`)、
+/// 版本对不上(`baigong-1.0.0.zip` 挂在 tag v2.0.0 下)一律 false。
+pub fn is_self_asset(name: &str, version: &str) -> bool {
+    match split_slot(SELF_ASSET_TMPL) {
+        // 名字里带版本的形制:名字自称的版本必须逐字等于这条 Release 的版本
+        Some((head, tail)) => slot_core(name, head, tail).is_some_and(|v| v == version),
+        // 定长形制:逐字相等即可(版本不参与名字,由 Release 自己说话)
+        None => name == SELF_ASSET_TMPL,
+    }
+}
+
+/// 一条 Release 的资产里被形制认下的那一个(取第一个命中的;没有命中 → None)。
+pub fn pick_self_asset<'a>(assets: &'a [Asset], version: &str) -> Option<&'a Asset> {
+    assets.iter().find(|a| is_self_asset(&a.name, version))
+}
+
+/// 资产名自称的版本号(与 [`tag_version`] 对称;不符合形制 → None)。
+pub fn self_asset_version(name: &str) -> Option<&str> {
+    split_slot(SELF_ASSET_TMPL).and_then(|(head, tail)| slot_core(name, head, tail))
+}
+
+/// 把模板切成 (前缀, 后缀);不含占位符 → None。
+fn split_slot(tmpl: &str) -> Option<(&str, &str)> {
+    tmpl.split_once(VERSION_SLOT)
+}
+
+/// 前后缀逐字对撞后取中段;对不上或中段为空(`baigong-.zip`)一律 None。
+fn slot_core<'a>(s: &'a str, head: &str, tail: &str) -> Option<&'a str> {
+    let mid = s.strip_prefix(head)?.strip_suffix(tail)?;
+    (!mid.is_empty()).then_some(mid)
+}
+
 /// 自检结论档位。**六档各自是一种事实**,不得互相折算(红线 1)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     /// 可比对,远端没有比当前更高的稳定版 —— **只有这一档能说"已是最新"**。
     UpToDate,
-    /// 远端有更高版本,且那条 Release 带可下载资产。
+    /// 远端有更高版本,且那条 Release 带着**按 [`SELF_ASSET_TMPL`] 命名的自身包**。
     UpdateAvailable,
-    /// 远端有更高版本,但那条 Release 一个资产也没有:有新版的真相、没可装的真相。
+    /// 远端有更高版本,但那条 Release 里**没有一个资产按 [`SELF_ASSET_TMPL`] 命名**
+    /// (一个也没挂 / 挂了但形制不对,都算这一档,差别写在 `reason` 里)。
     UpdateNoAsset,
     /// 取回了列表但它是空的(仓库一个 release 都没发过)—— 与"不可达"不同档。
     EmptyRelease,
@@ -70,7 +153,7 @@ impl Status {
         match self {
             Status::UpToDate => "已是最新",
             Status::UpdateAvailable => "有新版可装",
-            Status::UpdateNoAsset => "有新版,但无可下载资产",
+            Status::UpdateNoAsset => "有新版,但没有可装的自身包",
             Status::EmptyRelease => "远端没有任何版本记录",
             Status::Unreachable => "远端不可达,无法判断",
             Status::Indeterminate => "取到数据但无法比对",
@@ -99,6 +182,9 @@ pub struct Report {
     pub latest: Option<String>,
     /// 同上那条 Release 的**上游 tag 原值**(版本表纪律:直显原 tag,不剥 v);空 tag → null
     pub latest_tag: Option<String>,
+    /// 那条 Release 里被 [`SELF_ASSET_TMPL`] 认下的自身包资产名(逐字对上形制才有;
+    /// `UpdateNoAsset` 恒 null —— 那一档说的就是"没有一个对得上")
+    pub asset: Option<String>,
     /// 有无新版。`None` = 不可判(不可达/空列表/比不了),**绝不当成 false 说"已是最新"**。
     pub has_update: Option<bool>,
     /// 失败或不可判的原因(原样带出,可空)
@@ -117,6 +203,7 @@ impl Report {
             current: current_version().to_string(),
             latest: None,
             latest_tag: None,
+            asset: None,
             has_update: None,
             reason: None,
             release_url: None,
@@ -154,8 +241,9 @@ pub fn self_version_json() -> serde_json::Value {
     })
 }
 
-/// 取自身 Release 列表并判新。**唯一的联网入口**,零参数(判据全在 [`SELF_REPO`] 与
-/// 编译期版本里),便于装配根一行接:`serde_json::to_value(selfupdate::check().await)`。
+/// 取自身 Release 列表并判新。**唯一的联网入口**,零参数(判据全在 [`SELF_REPO`]、
+/// [`SELF_ASSET_TMPL`] 与编译期版本里),便于装配根一行接:
+/// `serde_json::to_value(selfupdate::check().await)`。
 pub async fn check() -> Report {
     let spec = self_spec();
     let fetched = releases(&spec.source)
@@ -229,14 +317,20 @@ pub fn classify(current: &str, fetched: Result<Vec<Release>, String>) -> Report 
         ));
         return rep;
     };
-    let mut rep = Report::of(if bv > cur {
-        if br.assets.is_empty() {
-            Status::UpdateNoAsset
-        } else {
-            Status::UpdateAvailable
-        }
+    // 判新 + 选件:更高的那一版**必须**带着按形制 [`SELF_ASSET_TMPL`] 命名的自身包,才说
+    // "有新版可装";对不上就换一档说"没有可装的自身包"。绝不退让成"挑第一个资产"——
+    // 装错包比不装更危险,而"这条 Release 里只有一个 zip"根本不是"那是百工"的证据。
+    let hit = if bv > cur {
+        pick_self_asset(&br.assets, &br.version)
     } else {
+        None
+    };
+    let mut rep = Report::of(if bv <= cur {
         Status::UpToDate
+    } else if hit.is_some() {
+        Status::UpdateAvailable
+    } else {
+        Status::UpdateNoAsset
     });
     rep.has_update = Some(matches!(
         rep.status,
@@ -244,11 +338,33 @@ pub fn classify(current: &str, fetched: Result<Vec<Release>, String>) -> Report 
     ));
     rep.latest = Some(br.version.clone());
     rep.latest_tag = (!br.tag.is_empty()).then(|| br.tag.clone());
+    rep.asset = hit.map(|a| a.name.clone());
     rep.release_url = release_page(br);
     if rep.status == Status::UpdateNoAsset {
-        rep.reason = Some(format!("最新 {} 未挂任何可下载资产", br.version));
+        rep.reason = Some(no_asset_reason(br));
     }
     rep
+}
+
+/// `UpdateNoAsset` 的成因要说清是"一个资产都没挂"还是"挂了但没一个对得上形制",
+/// 后者把**期望的名字**与**实际名单**都点名(机主照着改名就能修,不需要猜)。
+fn no_asset_reason(r: &Release) -> String {
+    let want = self_asset_name(&r.version);
+    if r.assets.is_empty() {
+        return format!("最新 {} 未挂任何可下载资产(自身包该叫 `{want}`)", r.version);
+    }
+    let shown: Vec<&str> = r.assets.iter().take(4).map(|a| a.name.as_str()).collect();
+    let more = r.assets.len() - shown.len();
+    format!(
+        "最新 {} 挂了 {} 个资产,没有一个按形制该叫 `{want}`:{tail}",
+        r.version,
+        r.assets.len(),
+        tail = if more > 0 {
+            format!(" 实际:{},另 {more} 个", shown.join(", "))
+        } else {
+            format!(" 实际:{}", shown.join(", "))
+        }
+    )
 }
 
 /// 逐版 Release 网页地址。三条判据照装配根同函数(`host_view.rs::release_page_url`):

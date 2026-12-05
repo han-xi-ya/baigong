@@ -333,6 +333,11 @@ const FACT_TABLE: &[(&str, &str, Src)] = &[
         "xtask/src/perf.rs",
         Src::Const("MEM_BUDGET_MIB"),
     ),
+    (
+        "release-probe-releases",
+        "xtask/src/release.rs",
+        Src::Const("RELEASES_PROBE"),
+    ),
 ];
 
 pub fn facts() -> i32 {

@@ -15,4 +15,5 @@
 | icon-stored | 4 | 图标入库轨的模块数（`bg_app::host_view::ICON_STORED`：frpc/airsnip/flclash/nanazip）；红线四家（openidea/rammap/recordly/heukms）永不进这张表 |
 | mem-budget-mib | 120 | 空闲常驻工作集预算 MiB（`xtask::perf::MEM_BUDGET_MIB`，出处 README「常驻 ≤120 MB」与 D18）；`cargo xtask perf` 按它判，取 6×2s 采样的**最大值**，漂移只报告不判红。机主自己开着百工时这条会 SKIP（release 档共用互斥体），不假通过 |
 | exe-budget-mib | 15 | 宿主 release exe 体积预算 MiB（`xtask::gate::EXE_BUDGET_MIB`，出处 D18 正式候选档与 README 首版目标）；`gate size` 按它判，release 产物不在就明说 SKIP 不假通过。2026-12-06 夜间批 9 后实测 12.02 MiB，余量 2.98 MiB |
+| release-probe-releases | 100 | `cargo xtask release --check` 每轮只读对照的 GitHub release 条数上限（`xtask::release::RELEASES_PROBE`，即 API 的 `per_page`）；只读不发布，看的就是「最近这几条」的资产名与当前形制对不对得上，拉不满就明说只看了最近 100 条，不假装看全 |
 
