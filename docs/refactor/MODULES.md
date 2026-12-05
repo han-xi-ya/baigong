@@ -144,13 +144,24 @@
 | 批次 | 选中模块 ID | 选中的子功能 | 明确不含 | 关键 D 项 | 实施/验收人 | 状态 |
 |---|---|---|---|---|---|---|
 | 地基收口 | 既有 AirSnip 示范链及公共能力 | 按 PLAN 近期清单 1—4 | 新模块、迁移执行、MCP、打包扩张 | D11/D18/D21 等涉及项逐项锁定 | 待分派 | 待实施/验收 |
-| 批 B（zip/便携形态，**已批准未开工**） | openidea、ccswitch、windterm、termora、flclash、markeron、bcu、rufus、eartrumpet(便携侧)、translucenttb(便携侧)、mangodisk | 各家 spec 声明面 + 方言 + 注册 + 离线判据 | 真机装卸验收（须机主在场）、迁移执行、MCP | D52；rufus/bcu 依赖提权通路（`bg_win32::elevate` 原语已实装、**装配根零消费点** ⇒ 相关能力位必须留 `Unwired`） | 在飞：RufusWire（rufus）、BcuWire（bcu）；排队：ccswitch → windterm → termora → mangodisk → markeron | 2026-12-06 开工（按形态复用、先便宜后贵排序；`lib.rs`/`registry.rs`/`host_view.rs` 归主会话串行代改） |
+| 批 B（zip/便携形态，**2026-12-06 开工，已交 2 家**） | openidea、ccswitch、windterm、termora、flclash、markeron、bcu、rufus、eartrumpet(便携侧)、translucenttb(便携侧)、mangodisk | 各家 spec 声明面 + 方言 + 注册 + 离线判据 | 真机装卸验收（须机主在场）、迁移执行、MCP | D52；rufus/bcu 依赖提权通路（`bg_win32::elevate` 原语已实装、**装配根零消费点** ⇒ 相关能力位必须留 `Unwired`） | **已交并入库**：rufus（`81ff923`，方言 161 行、判据 17 条）、bcu（`71d41ba`，方言 114 行、判据 22 条、双层锚点首家）；flclash 的 `import_local` 同批翻 Wired（`71d41ba`）。在飞：CcswitchWire。排队：windterm → termora → mangodisk → markeron（**markeron 卡在 A4 `msghost::encode_copydata` 未接线，不许先开工**） | 按形态复用、先便宜后贵排序；`lib.rs`/`registry.rs`/`host_view.rs`/`pump.rs` 归主会话串行代改 |
 | 批 C/D（信使/服务 + 长尾，**已批准未开工**） | quicklook、piik、papertodo、frpc、openidea(A5 依赖)、heukms、guoheview、recordly、piclite、douzy、paseo、dbx、gonavi、ddnsgo、rustdesk、subnetdesk、keyviz、litemonitor、rammap、portscan、portkill、envcheck、lan、jsonfmt、memo、msgboard、modpath、omp、fileshare、publicip、wechat、terminal | headless 服务状态、信使/管道原语消费点、argv 词表 | 未批的迁移执行与 MCP；papertodo 未定词表前不动 | D52；批 D 里 openidea 的前置是 A5 `Source::Channels`（现已有首个消费者）；papertodo 的前置是 argv 词表（未定） | 排队（08:00 停工前做多少算多少） | 记账 |
-| MSIX 批次（**2026-12-06 已开工**，D52 批准） | nanazip（D35）、eartrumpet、translucenttb（D36） | 包渠道安装/激活/卸载/缓存分离、三态文案、雷达改从包注册查询；TTB 另含框架包依赖检测与孤儿数据四条判据 | 迁移执行、MCP、商店版管理（只检测不接管）、把上游 bundle 打进发布物 | D5、D35、D36；TTB 还欠「先选便携还是 MSIX」这一道取舍 | MsixWiring（装配根接线，在飞）+ RealPackageGate（真部署用例，**已交并绿**）+ UpstreamEvidence（上游取证，**已交**） | **装卸半步开工**：真装链实机跑通（EarTrumpet 装→回查全等→卸，零残留，`00217c9`）；渠道判据立住（`SignatureKind` Store/Developer，见 TASKS-NANAZIP §10.5）；删缓存动词泵侧两处已接（`pump.rs:1137-1141`、`:1441-1443`）；**仍欠**：能力位显示面与「删除缓存」按钮、`DeferRegistrationWhenPackagesAreInUse`、取消通道、AUMID 激活真机验证 |
+| MSIX 批次（**2026-12-06 已开工**，D52 批准） | nanazip（D35）、eartrumpet、translucenttb（D36） | 包渠道安装/激活/卸载/缓存分离、三态文案、雷达改从包注册查询；TTB 另含框架包依赖检测与孤儿数据四条判据 | 迁移执行、MCP、商店版管理（只检测不接管）、把上游 bundle 打进发布物 | D5、D35、D36；TTB 还欠「先选便携还是 MSIX」这一道取舍 | MsixWiring（装配根接线，**已交并入库 `c8aeb1c`/`71d41ba`**）+ RealPackageGate（真部署用例，**已交 `00217c9`**）+ UpstreamEvidence（上游取证，**已交 `00bf01e`**） | **装卸半步已落地**：真装链实机跑通（EarTrumpet 装→回查全等→卸，零残留）；渠道判据立住（`SignatureKind` Store/Developer，TASKS-NANAZIP §10.5）并进了数据面（`apppackage::Package.signature_kind` + 三谓词）；装配根四动词分叉（`hosted_action_package`）+ 27 条离线编排闸；删缓存三处齐（类型化命令 / 泵两处 `pump.rs:1137-1141`+`:1441-1443` / balloon 两处 `:1950-1955`+`:2022-2027`）；能力位 `packages.remove_cache` 已翻 Wired ⇒「删除安装包缓存」那颗钮**自动出场**（`row-actions` 按 slot 分流，UI 零名单）；`install_chain_wired` 的"包渠道=没接"硬编码已改口。**仍欠（未证实）**：真机装/卸/删缓存全链（须机主在场）、`DeferRegistrationWhenPackagesAreInUse`、取消通道、AUMID 激活真机验证、降级 UI（`allow_downgrade` 恒 false）、EarTrumpet 的 appinstaller→`.appxbundle` 形制吃不进现缓存名闸（`msix::expected_asset_name` 写死 `.msixbundle`）、通用删缓存操作还住在 nanazip 方言里（第二家接入前必须提走） |
 
 后续模型应先读对应模块行、任务卡和验收组，再核对旧源码。spec-draft 中“照抄即可”、全部同构、业务名称及协议摘要都可能过时；必须以准确来源与批准语义实现。
 
-### 6.1 批次排序的当场实测（2026-12-06，主会话；**引这段前先重跑**，见踩坑档案 #41）
+### 6.1 2026-12-06 夜里落地的三条引擎事实（销账附证据，`71d41ba`/`c8aeb1c`/`00217c9`）
+
+| 事实 | 为什么值得单独记 | 判据在哪 |
+|---|---|---|
+| 裸 EXE 落位**按 `spec.process.exe` 定名**，不再要求资产名 == anchor 全等 | 逐版改名的交付（`rufus-4.16p.exe`）在旧规则下**永远过不了 `has_anchor`** ⇒ 装上了也当"未装"，三处真相分家。hanxi 同口径（`manager.go:21/:231/:275`，实测它**不用 glob 回退**，任务书那句是错的） | `bg-app/tests/bare_exe_naming.rs` 12 条（含"在册真 spec 装真资产名"与两版并列可切指针）；扩展名不同族仍拒（`.zip` 洗不成 `.exe`） |
+| `imported-<sha256 前 12 hex>` / `imported-<8位-6位>` 是**合法已装档** | 只认 `Version::parse` 会造出"盘上有、账本有、版本表里没有"，`set_active` 还回"未装版本" —— 静默谎报 | `bg-artifact/src/tree.rs::is_imported_token` + `installed_dirs_admits_imported_token`（8 个坏形状全拒；真版本仍排在令牌前） |
+| `SignatureKind` 能分商店版与直装版（`Store` / `Developer`） | §9.3/§10 四条旁证都否证过，这条是**真机撞出来的**；装卸链的安全闸从此可实机验证，不再靠常量名单 | `apppackage::{SIGNATURE_STORE, SIGNATURE_SIDELOAD, is_store_signature, …}` + `msix_orchestration.rs` 的 `store_signed_package_is_never_uninstalled/overwritten`、`only_developer_signature_is_allowed_to_uninstall`；台账 TASKS-NANAZIP §10.5 |
+
+**同夜纠出的一类测试病（不是代码 bug，是"绿得没有意义"）**：`pkgchan_readonly` 把已接线的"安装/卸载"仍圈在未接线名单里，靠 `refuse` 措辞里那句"已接的是 安装 / 卸载…"**恒真通过**；`bcu_spec` 有一条拿常量做断言。两处都改成断言真事实，并给 `refuse` 加 `debug_assert` + `#[should_panic]`：已接线的动词走到"还没做"那句拒语上就当场炸（档案 #39/#41 同族）。
+
+
+### 6.2 批次排序的当场实测（2026-12-06，主会话；**引这段前先重跑**，见踩坑档案 #41）
 
 | 项 | 实测读数 | 对排期的影响 |
 |---|---|---|
