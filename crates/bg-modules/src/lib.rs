@@ -40,6 +40,9 @@ pub mod rufus;
 // termora = 包装层固定名(tree_prefix 不许带下划线,否则远程链从第一天起全拒)首家(D52 批 B):
 // 逐字段取证与凭据红线见 `termora/spec.rs` 头注;唤窗/数据目录两颗钮今天 Unwired。
 pub mod termora;
+// translucenttb = 包渠道形态第二家(D36/D52,2026-12-06):通用面四处仍按第一家形制硬编,装卸链今天全哑;
+// 形态取舍、逐字段取证与前置批表见 `translucenttb/spec.rs` 头注。两颗钮今天 Unwired。
+pub mod translucenttb;
 pub mod windterm;
 
 // **上面八条 `pub mod <方言>;`(2026-12-06 批 B:rufus/bcu/ccswitch 进册,计数注释别再留化石) 就是"已注册骨架模块"的唯一真相**:

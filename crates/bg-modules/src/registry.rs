@@ -44,14 +44,15 @@ pub struct CatalogEntry {
     /// "托管 WindTerm SSH/Sftp/Shell/Telnet/Serial 终端"(「：」后丢弃;协议并列是身份,留);
     /// quicklook :429 → "开源空格秒预览工具 QuickLook"(「：」后是子功能列举,丢弃);
     /// piik :381 → "托管 headless 屏幕分享服务器 Piik"(「：」后丢弃;
-    /// 注意原句里**有两个「：」**,口径取**最先出现的那一个**,括号内那个不参与)。
+    /// 注意原句里**有两个「：」**,口径取**最先出现的那一个**,括号内那个不参与);
+    /// translucenttb :585 → "收纳任务栏透明工具 TranslucentTB"(「：」后丢弃)。
     pub description: &'static str,
 }
 
 // Serialize 手写而非 derive:C13/N9 要在下发 JSON 里多带一枚计算键
 // `icon = icon_track(id)`(三轨口径,见下),而 **不许**把字段补进各模块
 // spec.rs 的 ENTRY 字面量(装配根文件由主会话收口,在册每家 +1 行会撞车:
-// 现为十三处 —— airsnip/bcu/ccswitch/flclash/frpc/mangodisk/nanazip/openidea/quicklook/rufus/termora/windterm/piik。
+// 现为十四处 —— airsnip/bcu/ccswitch/flclash/frpc/mangodisk/nanazip/openidea/quicklook/rufus/termora/windterm/piik/translucenttb。
 // 表住在 registry = 单源仍在目录侧;新增结构字段时 Wire 必须同步补键
 // (漏键 = 目录消费方拿到没有 icon 的旧形制,回归闸 catalog-serializes-icon 钉住)。
 impl serde::Serialize for CatalogEntry {
@@ -368,7 +369,7 @@ mod tests {
         let reg = Registry::from_inventory();
         let json = serde_json::to_value(reg.catalog()).unwrap();
         let arr = json.as_array().unwrap();
-        assert_eq!(arr.len(), 13);
+        assert_eq!(arr.len(), 14);
         for e in arr {
             let id = e["id"].as_str().unwrap();
             assert_eq!(
@@ -438,6 +439,7 @@ mod tests {
         ); // catalog.go:633
         assert_eq!(desc("quicklook"), "开源空格秒预览工具 QuickLook"); // catalog.go:429
         assert_eq!(desc("piik"), "托管 headless 屏幕分享服务器 Piik"); // catalog.go:381
+        assert_eq!(desc("translucenttb"), "收纳任务栏透明工具 TranslucentTB"); // catalog.go:585
         for e in reg.catalog() {
             assert!(
                 e.description.contains(' '),
@@ -465,7 +467,7 @@ mod tests {
     #[test]
     fn inventory_collects_skeleton_modules() {
         let reg = Registry::from_inventory();
-        // 十三个已注册样例必须都在(nanazip = 包渠道形态首家,2026-12-04 只读半步进编译;
+        // 十四个已注册样例必须都在(nanazip = 包渠道形态首家,2026-12-04 只读半步进编译;
         // rufus = 裸 EXE 交付形态首家,D52 批 B 2026-12-06;bcu = 双层锚点首家,同日同批;
         // ccswitch = 便携 zip + 阈值空闲档首家,同日同批;mangodisk = 裸 EXE 逐版改名 + 三枚三哈希首家;
         // termora/windterm = SSH 终端族两家(凭据红线 + 包装层命名差异,同日同批)
@@ -481,11 +483,12 @@ mod tests {
             "mangodisk",
             "quicklook",
             "piik",
+            "translucenttb",
             "termora",
             "windterm",
         ] {
             assert!(reg.get(id).is_some(), "module {id} 未注册");
         }
-        assert_eq!(reg.len(), 13);
+        assert_eq!(reg.len(), 14);
     }
 }

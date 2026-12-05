@@ -1679,16 +1679,16 @@ fn terminate_button_reaches_all_declaring_modules() {
             );
         }
     }
-    // 在册的十三个托管模块里,十二个解包/裸 EXE/双层锚点/便携 zip/命名管道/headless 服务形态
+    // 在册的十四个托管模块里,十二个有托管进程形态
     // (airsnip/bcu/ccswitch/flclash/frpc/mangodisk/openidea/piik/quicklook/rufus/termora/windterm)
     // 都该走到"声明了"这一支;
-    // 第十三个 nanazip 是包渠道形态(零托管进程、无外部实例分档),
+    // 两家包渠道形态(nanazip/translucenttb)零托管进程、无外部实例分档,
     // 落在 silent 那一支 —— 数量变了说明模块表动了,这条闸的覆盖面要跟着人核对,不许静默缩水
     // (2026-12-06 批 B/C:rufus 5→6、bcu 6→7、ccswitch 7→8、mangodisk 8→9、termora/windterm 9→11、
-    //  quicklook 11→12、piik 12→13)
+    //  quicklook 11→12、piik 12→13、translucenttb 13→14)
     assert_eq!(
         declaring + silent,
-        13,
+        14,
         "在册托管模块数变了(现判出 {declaring} 个有钮 + {silent} 个无钮):按边表核对新模块的分档"
     );
     assert!(

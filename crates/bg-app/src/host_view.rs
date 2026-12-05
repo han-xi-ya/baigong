@@ -2650,7 +2650,10 @@ mod nav_presentation_tests {
         wave: 1,
         aliases: &[],
         hidden: false,
-        category: "system",
+        // 分组两证同词:hanxi catalog.go:322 Category="desktop" + navigation.ts:211 nanazip:'desktop'。
+        // **原先这份假目录写的是 "system",两处上游证据都不支持** —— 2026-12-06 集成 translucenttb
+        // 时逐条回查 catalog 才发现(同一个 fixture 里 bcu/rufus 才是 system,两证均同)。
+        category: "desktop",
         description: "安装、升级和卸载 NanaZip 官方 stable MSIX 完整版",
     };
     const RUFUS: CatalogEntry = CatalogEntry {
@@ -2753,6 +2756,18 @@ mod nav_presentation_tests {
         // 原句有两个「：」,括号内那个不参与)。
         description: "托管 headless 屏幕分享服务器 Piik",
     };
+    const TRANSLUCENTTB: CatalogEntry = CatalogEntry {
+        id: "translucenttb",
+        name_cn: "TranslucentTB 透明栏",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        // 分组三证同词:hanxi catalog.go:587 + navigation.ts:214 + module.go:75(GroupDesktop)
+        category: "desktop",
+        // 单源 = hanxi catalog.go:585 按 registry 的裁剪口径预裁(「：」后丢弃)
+        description: "收纳任务栏透明工具 TranslucentTB",
+    };
     const HEUKMS: CatalogEntry = CatalogEntry {
         id: "heukms",
         name_cn: "HEU KMS",
@@ -2775,8 +2790,22 @@ mod nav_presentation_tests {
     };
     fn full() -> Vec<&'static CatalogEntry> {
         vec![
-            &FRPC, &FLCLASH, &AIRSNIP, &OPENIDEA, &NANAZIP, &RUFUS, &BCU, &CCSWITCH, &MANGODISK,
-            &TERMORA, &WINDTERM, &QUICKLOOK, &PIIK, &HEUKMS, &TOYS,
+            &FRPC,
+            &FLCLASH,
+            &AIRSNIP,
+            &OPENIDEA,
+            &NANAZIP,
+            &RUFUS,
+            &BCU,
+            &CCSWITCH,
+            &MANGODISK,
+            &TERMORA,
+            &TRANSLUCENTTB,
+            &WINDTERM,
+            &QUICKLOOK,
+            &PIIK,
+            &HEUKMS,
+            &TOYS,
         ]
     }
     fn item(id: &str, status: &str) -> UiNavItem {
@@ -2904,11 +2933,21 @@ mod nav_presentation_tests {
             ["flclash", "frpc", "piik"],
             "同组按 id 字典序;piik 是 headless 服务但归网络组(catalog.go:382 单证)"
         );
-        assert_eq!(by("system"), ["bcu", "nanazip", "rufus"], "hidden 不进六组");
+        assert_eq!(
+            by("system"),
+            ["bcu", "rufus"],
+            "system 组两证同词(catalog.go:34/478 + navigation.ts:204/207);hidden 不进六组"
+        );
         assert_eq!(
             by("desktop"),
-            ["airsnip", "mangodisk", "quicklook"],
-            "同组按 id 字典序(nav_sort 实证),加一家不用改顺序"
+            [
+                "airsnip",
+                "mangodisk",
+                "nanazip",
+                "quicklook",
+                "translucenttb"
+            ],
+            "同组按 id 字典序(nav_sort 实证),加一家不用改顺序;两家包渠道形态都归 desktop(两证)"
         );
         assert_eq!(
             by("developer"),

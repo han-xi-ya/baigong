@@ -454,6 +454,11 @@ pub const MUTATING_ACTIONS: &[&str] = &[
     // 但**名单是引擎面的**:先登记,接线那天不会漏(`storage_backend` 的 SyncReceipt 闸
     // 就是钉这个方向的 —— 漏登记的表现是回执后界面停在旧值,不是报错)。
     "packages.remove_cache",
+    // 包渠道第五个动词(translucenttb,D36):改名隔离上次安装的残留数据,改的是磁盘事实。
+    // 这颗钮今天 `Unwired`(通用面四处仍按第一家形制硬编,见 `translucenttb/spec.rs` 前置批表),
+    // 但**名单是引擎面的**:先登记,接线那天不会漏 —— 漏登记的表现是回执后界面停在旧值,
+    // 不是报错(判据 `storage_backend::mutating_actions_cover_every_sync_receipt_action`)。
+    "msix.clean_orphan",
     // 强杀改的是「场上有没有这个实例」这条事实:回执落屏后必须重拉总览,
     // 否则界面继续挂着刚被结束掉的那个 pid(任务书 §4-4 的验收点就是它)
     crate::host_view::TERMINATE_ACTION,
