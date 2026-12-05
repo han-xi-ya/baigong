@@ -197,3 +197,23 @@
    `full()` 那一行时，替换串里的 `&FRPC` 被 sed 解释成"整个匹配"，一行炸成 717 字符的重复垃圾。
    已按行号重写修回并全文件扫过（`awk length>300`）无残留。**同族**：今晚还有一次 `write` 覆盖
    `MODULES.md`（靠 `git checkout` 救回）—— 结论同一条：**静态文件改动要用能预览 diff 的工具，不要用 shell 拼接**。
+
+### 6.5 在册 11 家与"名单不许手写"（2026-12-06 06:05 主会话实测，`grep -c '^pub mod ' lib.rs` 去 registry/trait_）
+
+批 B 收口：airsnip / bcu / ccswitch / flclash / frpc / mangodisk / nanazip / openidea / rufus / termora / windterm。
+**加一家的固定动作清单**（今晚每家都走一遍，漏一项就红一条）：
+
+| # | 落点 | 现在还要手改吗 |
+|---|---|---|
+| 1 | `bg-modules/src/lib.rs` 的 `pub mod <id>;` | 是（唯一单源） |
+| 2 | `registry.rs` 两处数量 + id 名单 + description 抽样（逐字核对 hanxi `catalog.go` 那一行） | 是 |
+| 3 | `host_view.rs` 假目录条目 + `full()` + 分组断言 | 是 |
+| 4 | `dispatch_offline.rs` 计数、`ui_navigation.rs` 的 `declaring+silent` | 是 |
+| 5 | `terminate_action.rs` 的 `ALL_COMPILED` | **不再手写** —— 06:05 起从 `Registry::from_inventory()` 派生（只排除包渠道 nanazip）。今晚 ccswitch/mangodisk 各漏一次，都是事后靠断言报红、而红的是别人的提交，所以把这张表删了 |
+
+**两处"同名不同表"的坑（今晚各踩一次）**：
+① terminate 话术的词表有**两份**，`bg-modules/tests/terminate_action.rs` 与 `bg-app/tests/ui_navigation.rs` 各一份，
+后者更严 —— termora 自查只过了前者，集成时缺"永久拒杀名单 / 不给强行继续"两条披露被当场打回。
+**子任务自查必须两份都跑**（下一批任务书已加这条）。
+② description 裁剪口径会把长句裁到只剩几个字（mangodisk 裁完是 "MangoDisk 原版 GUI"），
+与 name_cn 高度相似 ⇒ 原有"说明不许复读名称"那条 `!= name_cn` 挡不住冒充，已补一条**形态闸**（必须含空格）。
