@@ -13,7 +13,8 @@
 //! **volume(卷剩余空间:GetDiskFreeSpaceExW → 可用/总字节 + 失败分类)**、
 //! **time(本地时区偏置:GetDynamicTimeZoneInformation → 分钟,喂日志档名)**、
 //! **elevate(A2 提权:ShellExecuteW runas + 令牌 `TokenElevation`;参数块两侧分歧即拒)**、
-//! **registry(A7 读写:HKCU `REG_SZ` 写读删 + 开机自启 Run 键;HKLM 写一律前置拒)**。
+//! **registry(A7 读写:HKCU `REG_SZ` 写读删 + 开机自启 Run 键;HKLM 写一律前置拒)**、
+//! **iconfile(N9 运行期提取轨:从已装机的 PE 只读取图标像素,五档失败口径;像素只进内存)**。
 //! 仍待接线(签名即边界,返回 [`error::Error::NotWired`]):
 //! pipes 三条命名管道信使(CreateNamedPipeW/CallNamedPipe/hidden spawn)。
 
@@ -25,6 +26,8 @@ pub mod error;
 pub mod handle;
 /// A3 全局热键(`RegisterHotKey` + 专属消息窗线程 + RAII 注销)。
 pub mod hotkey;
+/// 运行期提取轨(`rt:`):从已装机的 PE 取图标像素,只读、只进内存、失败分档出声。
+pub mod iconfile;
 pub mod jobobject;
 pub mod metrics;
 /// MSI 管理映像提取通道（`/a … TARGETDIR=`，非系统安装）：参数构造口与执行口分离，测试零执行。
