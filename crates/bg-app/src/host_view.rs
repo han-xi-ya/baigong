@@ -2768,6 +2768,18 @@ mod nav_presentation_tests {
         // 单源 = hanxi catalog.go:585 按 registry 的裁剪口径预裁(「：」后丢弃)
         description: "收纳任务栏透明工具 TranslucentTB",
     };
+    const PAPERTODO: CatalogEntry = CatalogEntry {
+        id: "papertodo",
+        name_cn: "PaperTodo 便签",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        // 分组单证:hanxi catalog.go:346 category = "efficiency"(与 module.go:68 Nav Group 同组)
+        category: "efficiency",
+        // 单源 = hanxi catalog.go:345 按 registry 的裁剪口径预裁(「：」后是子功能列举,丢弃)
+        description: "托管桌面便签 PaperTodo",
+    };
     const HEUKMS: CatalogEntry = CatalogEntry {
         id: "heukms",
         name_cn: "HEU KMS",
@@ -2804,6 +2816,7 @@ mod nav_presentation_tests {
             &WINDTERM,
             &QUICKLOOK,
             &PIIK,
+            &PAPERTODO,
             &HEUKMS,
             &TOYS,
         ]
@@ -2953,7 +2966,11 @@ mod nav_presentation_tests {
             by("developer"),
             ["ccswitch", "openidea", "termora", "windterm"]
         );
-        assert_eq!(by("efficiency"), Vec::<String>::new(), "空组在场且计数 0");
+        assert_eq!(
+            by("efficiency"),
+            ["papertodo"],
+            "效率办公组首家(catalog.go:346);此前这里是空组 —— 空组仍须在场且计数 0,那条判据不变"
+        );
         let mut other = by("other");
         other.sort();
         assert_eq!(other, ["heukms", "toymod"], "其它 = hidden + 未知 category");

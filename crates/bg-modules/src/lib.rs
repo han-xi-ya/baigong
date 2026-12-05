@@ -28,6 +28,9 @@ pub mod mangodisk;
 // 装卸与删缓存链 2026-12-06 批 A 已落装配根(pkgchan + hosted_action_package),进度与逐条判据单源在 `nanazip/spec.rs` 头注的接线点清单。
 pub mod nanazip;
 pub mod openidea;
+// papertodo = 裸 EXE + 数据随套件目录首家(D52 批 C,2026-12-06):argv 词表取证与"删目录=删便签"两条红线
+// 见 `papertodo/spec.rs` 头注。
+pub mod papertodo;
 // piik = headless 服务首家(D52 批 C,2026-12-06):无窗无托盘无提权、stdin 优雅停、界面即浏览器;
 // 端口/数据目录两枚上下文与远程链两条拦路石逐字段见 `piik/spec.rs` 头注。
 pub mod piik;
