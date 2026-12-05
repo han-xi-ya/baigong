@@ -85,6 +85,8 @@
 | C17 | MCP 无头服务 | 零实现（D7 默认后置） | AI 工作流 | 1.5–2 |
 
 **口径补注（2026-12-06 实测，防"已实施"被读成"能用"）**：A2 / A3 / A4 三行的"已实施"只到**原语**为止 —— 装配根消费点实测为零：`grep -rn "hotkey::|elevate::|pipes::|msghost::" crates/bg-app/src` 四类各 **0 处**命中（bg-win32 自己的单测/集成测试不算消费方）。接线要等首个真需要它的模块获准（提权 = 要管理员跑的工具；热键 = clipboard 浮层 / quickmenu 轮盘；管道 = quicklook 本身）。对照三行是**真接通**的：A7 注册表 7 处、B12 通知 10 处、包渠道 9 处。**这条补注的来历**：机主问"还剩多少账"时，我按这些行回答过"A2/A3/A4 已完" —— 那不算错，但也不算对上，差的就是没把"有没有人用它"一起说。与档案 #28（把"写了"当"能用"）同族。
+
+**复核口径要用符号名，不要用模块名**（本条补注自己差点造的假案）：按 `jobobject::` 数消费点会得到 0，看起来像"Job Object 兜底没接"—— 实际 `bg-win32/src/lib.rs:56` 把 `Job` 再导出了，产品侧走的是 `Job::create_kill_on_close`（实测 **2 处**，在 `bg-process/src/guard.rs:398` 的 `CREATE_SUSPENDED → assign → resume` 那条 S4 流程里，真接了）。换成符号名复核，上面四类的零才算数：`run_elevated` / `is_elevated` / `HotkeySpec` / `hotkey::spawn_in` / `send_line` / `quicklook_pipe_name` 产品侧各 **0 处**。
 ### 2.5.3 结论口径
 
 - **只当 zip 工具台**：A/B 基本不用碰，加 B9 + B8（1.5 人日）即可放心日用。
