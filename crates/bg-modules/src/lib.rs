@@ -28,6 +28,9 @@ pub mod mangodisk;
 // 装卸与删缓存链 2026-12-06 批 A 已落装配根(pkgchan + hosted_action_package),进度与逐条判据单源在 `nanazip/spec.rs` 头注的接线点清单。
 pub mod nanazip;
 pub mod openidea;
+// quicklook = 命名管道首家(D52 批 C 首件,2026-12-06):预览由机主按空格发起,百工不代发;
+// 管道原语已实装但装配根零消费点 ⇒ reload 钮今天 Unwired,逐条判据见 `quicklook/spec.rs` 头注。
+pub mod quicklook;
 // rufus = 裸 EXE 交付形态首家(D52 批 B,2026-12-06):单文件便携 exe 经装配根
 // install_bare_exe 通路落位;逐字段取证与引擎缺口清单见 `rufus/spec.rs` 头注。
 pub mod rufus;

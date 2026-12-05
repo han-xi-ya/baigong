@@ -2727,6 +2727,18 @@ mod nav_presentation_tests {
         // 单源 = hanxi catalog.go:633 按 registry 的裁剪口径预裁(同上)
         description: "托管 WindTerm SSH/Sftp/Shell/Telnet/Serial 终端",
     };
+    const QUICKLOOK: CatalogEntry = CatalogEntry {
+        id: "quicklook",
+        name_cn: "QuickLook",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        // 分组两证:hanxi catalog.go:430 + module.go Nav Group(desktop)
+        category: "desktop",
+        // 单源 = hanxi catalog.go:429 按 registry 的裁剪口径预裁(「：」后丢弃)。
+        description: "开源空格秒预览工具 QuickLook",
+    };
     const HEUKMS: CatalogEntry = CatalogEntry {
         id: "heukms",
         name_cn: "HEU KMS",
@@ -2750,7 +2762,7 @@ mod nav_presentation_tests {
     fn full() -> Vec<&'static CatalogEntry> {
         vec![
             &FRPC, &FLCLASH, &AIRSNIP, &OPENIDEA, &NANAZIP, &RUFUS, &BCU, &CCSWITCH, &MANGODISK,
-            &TERMORA, &WINDTERM, &HEUKMS, &TOYS,
+            &TERMORA, &WINDTERM, &QUICKLOOK, &HEUKMS, &TOYS,
         ]
     }
     fn item(id: &str, status: &str) -> UiNavItem {
@@ -2861,7 +2873,11 @@ mod nav_presentation_tests {
         };
         assert_eq!(by("network"), ["flclash", "frpc"]);
         assert_eq!(by("system"), ["bcu", "nanazip", "rufus"], "hidden 不进六组");
-        assert_eq!(by("desktop"), ["airsnip", "mangodisk"]);
+        assert_eq!(
+            by("desktop"),
+            ["airsnip", "mangodisk", "quicklook"],
+            "同组按 id 字典序(nav_sort 实证),加一家不用改顺序"
+        );
         assert_eq!(
             by("developer"),
             ["ccswitch", "openidea", "termora", "windterm"]
