@@ -44,6 +44,7 @@ powershell -ExecutionPolicy Bypass -File scripts/capture-window.ps1 -ProcId <应
 阶段 2 已落地：页面状态按页归属（`state.slint` 的 `enum Page` + `HostedState`/`SettingsState` global，根属性 20→8）、设置页可用（浅色/深色/跟随系统即时生效并落盘 `state/app.json`，重启恢复，落盘失败只报错不回滚）、"打开数据目录"与日志行复制都有真实行为与反馈、首页/搜索/侧栏进入同一模块走同一条 `open` 命令。真机冒烟验证了切页、点击命中、深浅两档渲染与重启恢复（`cargo xtask check` 通过；联网下载测试默认跳过）。
 
 阶段 4 实测数据：release exe **10.09 MB**、空闲工作集 **20 MB**（关窗后台常驻 20.4 MB）——满足"首版 ≤15 MB / 常驻 ≤120 MB"，未达架构文档的 ≤8 MB 期望（差 2.1 MB，不阻塞验收）。真机全链已在 frpc 上走通「点击安装 → 10MB 真下载 → sha256 核对 → 落位 → 总览认账 → 点击卸载 → 零残留」；首次启动、重复启动礼貌退出、关窗隐藏后台存活均已验。本轮修掉三个真缺陷（下载镜像 URL 拼错、下载被 12s 总超时掐死、关窗隐藏实际变成进程退出，档案 #19/#20/#21）。
+2026-12-06 复测（资源进闸后）：release exe **12.02 MiB**（预算 15 MiB，余量 2.98，`cargo xtask gate` 里 `gate(size)` 自动判）；空闲工作集新起实例 **28.4 MiB**（专用 12.8，线程 28），已跑了 35 分钟的实例 **47.7 MiB**（专用 22.3）——预算 120 MiB，`cargo xtask perf` 自动判。两条口径都写进了数字单源表（`exe-budget-mib` / `mem-budget-mib`）。
 
 **待你动手（地基过线的最后三条）**：① S1 中文输入法 10 条勾选（`cargo run -p bg-app --bin spike --release -- s1`）；② 托盘双击恢复 + 右键「退出」实测；③ 若要补 AirSnip 自有实例的起停+卸载闭环，需先退出你正在运行的 AirSnip（我不会代杀外部实例）。
 

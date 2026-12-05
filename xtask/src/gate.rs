@@ -328,6 +328,11 @@ const FACT_TABLE: &[(&str, &str, Src)] = &[
         "xtask/src/gate.rs",
         Src::Const("EXE_BUDGET_MIB"),
     ),
+    (
+        "mem-budget-mib",
+        "xtask/src/perf.rs",
+        Src::Const("MEM_BUDGET_MIB"),
+    ),
 ];
 
 pub fn facts() -> i32 {

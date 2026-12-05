@@ -204,6 +204,16 @@
 | 正式版日志档名（原"要机主看一眼"项） | 真跑一次 release 产物（`APPDATA` 指临时根，12 秒后由测试方收掉自己起的进程） | 实测落点 `baigongdata/logs/app-2026-12-06.log`（**日期档名 = 本地当天**，与 `log_date(secs, local_offset_min())` 同口径），1530 字节，首两行 `data root ... kind=Roaming legacy=None` / `registry collected modules=5 planned=55`，行内时间戳带 `+08:00`；`grep -icE "token|password|secret"` = 0（脱敏闸在位）。**这条不需要机主眼睛了** |
 | 本批合计 | —— | `cargo xtask check` **EXIT=0**：**616 passed / 0 failed / 25 ignored**（新增 `crash_scene` 一条，默认不跑） |
 
+### 2.5.14 2026-12-06 夜间批 11 · 内存预算进闸（主会话自做）
+
+| 面 | 落点 | 实测证据 |
+|---|---|---|
+| 常驻内存闸 | 新子命令 `cargo xtask perf`（`xtask/src/perf.rs`）：真起**发布产物**（临时 `APPDATA` 根，自收尸），静置 8s 后 6×2s 采样，取**工作集最大值**判 `MEM_BUDGET_MIB=120`；漂移只报告不判红（6×2s 测不出慢性泄漏，拿它判红会把启动期正常涨落误杀） | 实测：`perf: 6 次采样（17.6s 窗口）工作集 max=28.4 MiB 首=22.7 末=28.4 漂移=+5.7 MiB；专用 max=12.8 MiB；线程=28` → `OK（余量 91.6 MiB）`。对照：机主那个跑了 35 分钟的实例 47.7 MiB / 专用 22.3（同一口径两个数，见 §2.5.12 与本节） |
+| 为什么不并进 `check` | 它要真起 GUI 并采样十几秒，还会与**机主自己开着的实例**撞单实例互斥体（release 档无调试旁路，第二个实例必须退出 —— 这是故意的） | 实测撞过一次：第一次跑 `perf` 时我自己留下的三个隔离实例还活着，它直接判 SKIP 而不是拿别人的进程凑数；收干净后才出数。**机主在跑 = SKIP 并说原因，不假通过** |
+| 采样器踩坑（值得留档） | PowerShell 的 `` `t `` 制表符转义**在单引号串里不生效**：上一版脚本 `'{0}`t{1}`t{2}'` 拿回来的是字面量 `22.6`t9`t25` —— 三个数挤成一行，按制表符切不开，采样整条判不了 | 改成**一行一个值**（不靠输出面分隔符），并加 4 条 xtask 单测钉住输出形状：三行认得、`22.6`t9`t25` 这种挤成一行必须判"读不出"（不许猜出 22.6 继续算）、行数不够/多了/不是数一律 `None`、脚本里不许再出现反引号转义。`cargo test -p xtask` 4 passed |
+| 数字单源 | `docs/FACTS.md` 第 11 个数 `mem-budget-mib = 120`（值在 `xtask::perf::MEM_BUDGET_MIB`） | `gate(facts): OK (11 个数字单源全对)` |
+| 本批合计 | —— | `cargo xtask check` **EXIT=0**：**620 passed / 0 failed / 25 ignored**；闸门六道（方向/unsafe/方言/体积/release档/数字）+ 手动 `perf` |
+
 ## 3. 既有 spike 的证据级别
 
 | 验证项 | 仓内记录 | 可以复用的结论 | 不能据此签收的部分 |

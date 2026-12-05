@@ -2,6 +2,7 @@
 //! (cargo-deny 接入为波 1 事项,骨架期用本 crate 的依赖方向闸门顶位。)
 
 mod gate;
+mod perf;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -20,6 +21,7 @@ fn main() {
             bad
         }
         "facts" => gate::facts(),
+        "perf" => perf::run(),
         "fmt" => cargo(&["fmt", "--all", "--check"]),
         "clippy" => cargo(&[
             "clippy",
@@ -31,7 +33,7 @@ fn main() {
         ]),
         "test" => cargo(&["test", "--workspace"]),
         other => {
-            eprintln!("usage: cargo xtask [check|gate|facts|fmt|clippy|test]  (got {other})");
+            eprintln!("usage: cargo xtask [check|gate|facts|perf|fmt|clippy|test]  (got {other})");
             2
         }
     };
@@ -59,6 +61,7 @@ fn dispatch(c: &str) -> i32 {
             bad
         }
         "facts" => gate::facts(),
+        "perf" => perf::run(),
         "fmt" => cargo(&["fmt", "--all", "--check"]),
         "clippy" => cargo(&[
             "clippy",
