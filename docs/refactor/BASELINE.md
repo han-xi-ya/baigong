@@ -225,6 +225,18 @@
 | 收口 | `GroupGlyphs` 从 `navrail.slint` **搬进** `button.slint`（表内容与口径一字未改），新增 `export global IconLookup.commands(name)` = 唯一分派规则；`RailRow` 与 `module-card` 都改调它；`main.slint` 再导出改源并带上 `IconLookup` | 修后截图 `target/navD-card-fixed.png`：OpenIDEA 卡片与开发者工具组头**同一枚**尖括号。判据补进 `ui_navigation::group_glyph_scenarios` 第④段：池内名经 `IconLookup` 与直接查池结果必须相等、非池名必须等于 `Glyphs` 档、陌生名必须落 generic box 不为空 |
 | 为什么值得单独记一节 | 这是"同一规则写两遍"的**现行案例**：两处都当时正确，改动其中一处依赖的事实（一个解析值升进池子）后立刻分叉，而且**没有任何测试会红** —— 直到有人看图。与档案 #2 同族 | `cargo test -p bg-app --test ui_navigation` 绿；`cargo xtask check` **EXIT=0，620 passed / 0 failed / 25 ignored** |
 
+### 2.5.16 2026-12-06 夜间批 12 · C15 只读预检半条：从"库里有"做到"屏上能用"（子任务 + 主会话接线）
+
+| 面 | 落点 | 实测证据 |
+|---|---|---|
+| 引擎三步（只读） | 新 `bg_kernel::preflight`：`PreflightRequest` / `PreflightReport`(schema v1) / `Surfaces`+`Live` / `Probe`。**碰磁盘的唯一通道是 `Probe`**，只有 metadata / read_dir / 有界头部读 / canonicalize 四类只读口，模块里没有任何写 API | `cargo test -p bg-kernel` → lib 13 + preflight 13 + stability_floor 10 全绿；`cargo clippy -p bg-kernel --all-targets` 零警告。只读性由 `read_only_preflight_leaves_source_untouched` 逐字节 + mtime 钉 |
+| 发现只探约定位置 | env 显式指定 / exe 同级 `hanxi.bind` 绑定指针 / HKCU Run 约定值名派生的 exe 目录 / `%APPDATA%` 约定目录名 / exe 同级已知目录名；**约定清单为空 → 报「没找到候选」，绝不因此扫盘** | `discover_with_absent_convention_roots_reports_none_found_without_scanning`（访问计数恰等于注入条数）+ `full_run_only_opens_paths_under_injected_roots`（访问审计 ⊆ 基座）+ `convention_specs_ignores_relative_env_source_and_scans_nothing` |
+| 预检四档不许谎报 | `target_independence` / `disk_room` / `target_path` / `running_writers` 四条固定判据，每条配反向测试 | 余量探不到 → 报「未知」不是「够」(`precheck_disk_unknown_is_never_enough`)；写入者探针不可用 ≠ 没人在写 (`precheck_writer_probe_unknown_never_claims_clean`)，另配 `precheck_all_clear_reaches_green` 防反向谎报；目标与源同根/嵌套 → 拒 |
+| 脱敏 | 复用**同一条** `logging::redact_line` 闸，不另造第二套 | `report_never_contains_secret_values_from_source_files`：config 密钥值 / 夹 token 的外部引用路径 / memo 正文三处埋雷，报告全文零命中，并断言 `token=***` 出现证明闸真开火 |
+| 装配根接线（主会话） | `Command::MigrationPreflight` → `bootstrap` 走 `spawn_blocking`（盘点要遍历目录树，不能占 dispatch 线程，与 `observe_sizes`/`terminate_flow` 同形制）→ 回执 `channel="migration-preflight"`；两件产出：一行话+明细进回执，机器可读清单落 `state/migration-preflight.json` | 端到端实测（隔离 `APPDATA` + 调试实例 + 烟测点按钮）：屏上「发现 0 个源根 · 注意 0 条 · 未指定目标(仅发现+盘点)」，清单落盘 1636 字节，报告里写明「探了 3 个约定位置…未遍历全盘」。截图 `target/pf-settings.png` |
+| 屏上形制 | 设置页「数据目录」组加一颗**「只读预检」**（动词开头 + 把"只读"写在脸上，机主第一次看到"迁移"字样时必须知道点它不动任何数据）；结果一行空串时整段不渲染（与 `terminate-no-ask` 同缺席口径，档案 #25） | 判据 `migration_preflight_scenarios`（`cargo test -p bg-app --test ui_navigation` 绿）：投递唯一、一行话原样上屏（UI 不重拼句子）、忙态解除、失败红字点名原因**且清空 headline**（不许留上次成功话术冒充跑过） |
+| 仍未做（如实） | 搬家/转换/暂存/提交/回退（§4 第 4-9 步）**一条都没做** —— 要机主批准；屏上那颗按钮只出报告，不产生任何写入 | `PreflightReport.precheck` 在未指定目标时为「未指定目标」档；`MigrationPlan` 结构在，消费方为零 |
+
 ## 3. 既有 spike 的证据级别
 
 | 验证项 | 仓内记录 | 可以复用的结论 | 不能据此签收的部分 |
