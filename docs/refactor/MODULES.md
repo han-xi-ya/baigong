@@ -264,3 +264,36 @@ TTB 本轮只交声明面 + 离线判据，两个动作一律 `Unwired` 并点�
 **规矩**：以上任何一条写进台账或提交信息时，必须同时回答"实装了吗、谁在调用"。今晚已经三次
 靠这条抓出自己人的假话（`remove_cached` 注释说装配根已截获而实测零调用、`install_chain_wired`
 接完还返回 false、`ALL_COMPILED` 派生了但排除项仍手写）。
+
+## 7. 2026-12-06 夜间批次收口（D52 队列，08:00 停工线）
+
+**在册 15 家**（`grep -c '^pub mod ' crates/bg-modules/src/lib.rs` 去 registry/trait_，06:35 实测）：
+airsnip / bcu / ccswitch / flclash / frpc / mangodisk / nanazip / openidea / papertodo / piik /
+quicklook / rufus / termora / translucenttb / windterm。
+
+**今晚新增 8 家**：bcu、ccswitch、mangodisk、papertodo、piik、quicklook、termora、translucenttb、windterm、rufus
+（逐家 sha 见 §6.6/批 C 行；判据总数：rufus 17 + bcu 22 + ccswitch 19 + mangodisk 17 + termora 22 +
+windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 条新离线判据**）。
+
+**引擎侧落地**：MSIX 包渠道装卸链装配根（27 条编排闸 + 真机装/卸跑通 EarTrumpet 零残留）、
+`SignatureKind` 渠道判据进数据面、导入本机副本链（`importctl`，13 条集成测试 + 12 条单测）、
+裸 EXE 逐版改名按定名落位（12 条）、`imported-<12hex>` 认作合法已装档、
+缓存根与方言闸排除项都改成按 spec/proof 派生（不再按 id 名单点名）、
+`%USERPROFILE%`/`%LOCALAPPDATA%` 两枚记号 + ccswitch 数据目录钮进场。
+
+**收工量具（新鲜 release 产物，非旧 exe —— 见踩坑档案 #42）**：
+- 体积：`gate(size): OK (宿主 exe 12.48 MiB ≤ 预算 15 MiB，余量 2.52 MiB)`；
+  profile 五条（strip/opt-level=s/lto=fat/codegen-units=1/panic=abort）齐。
+- 内存：`cargo xtask perf` 工作集 max **28.9 MiB**（首 23.1 / 末 28.9，漂移 +5.8 MiB 只报告不判红）、
+  专用 13.9 MiB、线程 29，预算 120 MiB 内 OK。机主自己开着百工时该命令会 SKIP，本轮是临时数据根跑的。
+- 全量：`cargo xtask check` **exit=0**（76 组 test result 全 ok，fmt/clippy 零告警）。
+
+**没做完的（如实，不宣称完成）**：
+1. **批 D 三家全部未开工**：frpc 多项目（hanxi 侧 1659 行，一夜做不完，硬做只留半截桩）、
+   A5 `Source::Channels`（openidea 的前置）、openidea 本体。
+2. **markeron 不许开工**：前置 A4 `msghost::encode_copydata` 仍未接线。
+3. **translucenttb 的装卸链今天全哑**：四处引擎硬编 + 方言闸按 id 点名（清单见 §6.7 与 `translucenttb/spec.rs` 头注）；
+   在飞子任务 `TtbPrereqBatch` 正在打通这四处，**收口时未交付 ⇒ 未入库**，工作区里它改的文件不要当成果算。
+4. **真机验收段全部未做**（须机主在场）：八家新模块的下载→落位→启动→唤窗→卸载；
+   TTB 本机是商店版，红线禁止拿它当装卸靶。
+5. §6.7 十条引擎待办里，今晚只办了第 7 条（记号）与第 1 条的一半（派生排除项）；其余八条原样挂着。
