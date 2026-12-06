@@ -445,3 +445,14 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
    "仅自有实例可信"）。这两条归 markeron 那一批做，前置判据 = 引擎有没有一枚 untracked spawn；
    在册两家（ccswitch/piclite）**刻意不声明 `Messenger::CopyData`** 的理由（上游没公开 dwData/载荷）
    仍然成立，不许被这条纠正带偏去猜协议。
+
+**wsl 那行的图标不是回落盒（03:3x 主会话）**：hanxi 两证同词（`wsl/module.go:43` 与
+`navigation.ts:313` 都是 `i:terminal`），但百工矢量池原本**没有** `terminal` 这一枚 ⇒ 光加
+`icon_track` 臂只会悄悄落回 `i:box`（正是档案 #17 那种"看着没坏其实没接线"）。本轮四处一起收编：
+`button.slint` 的 `BtnGlyph.terminal` + `commands()` path（16 网格 / 1.5 描边：窗廓 + 提示符 `>` +
+光标横线，与 `window` 那枚的"标题带 + 中间竖笔"刻意区分）+ `by_name` 名 + `host_view::ICON_ATLAS`
+放行 + `registry::icon_track("wsl") = "i:terminal"`。判据两处：`registry.rs::icon_track_three_rails_and_license_lines`
+钉住轨值，`nav_c13.rs` 的在册名循环钉住"path 表里有非空 path"（名单不抄第二份）。
+实测：`cargo test -q -p ui-lib --test nav_c13` 1 绿（含 slint 构建）、`-p bg-app --test ui_navigation`
+15 绿、`-p bg-modules --lib` 15 绿、`cargo clippy -q -p bg-app --lib` 0 条。
+**体积影响未复测**（沿用 03:0x 的 `gate(size)` 读数 12.48 MiB；一枚 path 字符串的量级在 08:00 收口复测里一并看）。

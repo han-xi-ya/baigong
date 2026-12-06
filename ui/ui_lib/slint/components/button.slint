@@ -77,6 +77,7 @@ export enum BtnGlyph {
     // 名字不是 UI 自造的口径:导航行/底栏条目的 icon 值由装配根从 registry 的
     // 三轨口径解析后下发(见 bg_app::host_view::nav_icon),UI 只按名取 path。
     workbench, // 工作台(侧栏置顶固定件)
+    terminal,  // 终端/命令行窗口(wsl 行;hanxi i:terminal 同名同物)
     logs,      // 日志页(底栏)
     about,     // 关于页(底栏;hanxi 用 info 圆 i 同形)
     toolbox,   // 工具箱(底栏聚合口)
@@ -106,6 +107,9 @@ export global Glyphs {
         // 盒形 = hanxi i:box(cube)同形:俯视立方体,顶三条棱汇聚中心
         if (g == BtnGlyph.box) { return "M8 2.2 13.4 5.1v5.8L8 13.8 2.6 10.9V5.1Z M2.6 5.1 8 8l5.4-2.9 M8 8v5.8"; }
         // 工作台 = 窗口框 + 左栏分隔(两层导航落点自身的隐喻,与旧品牌字位同形)
+        // 终端 = 窗廓 + 提示符 `>` + 光标横线(hanxi i:terminal 同物,给 wsl 行用)。
+        // 与 window 那枚刻意区分:window 带标题带 + 中间竖笔,这枚带的是命令行内容
+        if (g == BtnGlyph.terminal) { return "M2.5 3.5h11v9h-11Z M5 6.5l2 2l-2 2 M8.5 10.5h3"; }
         if (g == BtnGlyph.workbench) { return "M2.5 3.5h11v9h-11Z M6.2 3.5v9"; }
         // 日志 = 三行文本,末行短收(区别于满屏横线即「列表」档)
         if (g == BtnGlyph.logs) { return "M3.2 4.5h9.6 M3.2 8h9.6 M3.2 11.5h6"; }
@@ -131,6 +135,7 @@ export global Glyphs {
         if (n == "alert") { return BtnGlyph.alert; }
         if (n == "inbox") { return BtnGlyph.inbox; }
         if (n == "link") { return BtnGlyph.link; }
+        if (n == "terminal") { return BtnGlyph.terminal; }
         if (n == "workbench") { return BtnGlyph.workbench; }
         if (n == "logs") { return BtnGlyph.logs; }
         if (n == "about") { return BtnGlyph.about; }

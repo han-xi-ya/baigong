@@ -203,7 +203,7 @@ fn c13_nav_presentation_gates() {
 
     // ── N9/D31:矢量档五枚固定件 + 既有 + generic 逐枚有 path ──
     let gl = win.global::<Glyphs>();
-    for n in ["workbench", "settings", "logs", "about", "toolbox", "box"] {
+    for n in ["workbench", "settings", "logs", "about", "toolbox", "box", "terminal"] {
         let p = gl.invoke_commands(gl.invoke_by_name(n.into()));
         assert!(!p.is_empty(), "图柄 {n} 没进 path 表(渲染就是一格空气)");
     }

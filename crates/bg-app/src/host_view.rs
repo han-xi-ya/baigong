@@ -2190,6 +2190,8 @@ const ICON_ATLAS: &[&str] = &[
     "inbox",
     "link",
     "workbench",
+    // wsl 行用(hanxi `navigation.ts:313` + `wsl/module.go:43` 两证同词 `i:terminal`)
+    "terminal",
     "logs",
     "about",
     "toolbox",

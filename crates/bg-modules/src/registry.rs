@@ -213,6 +213,9 @@ pub fn icon_track(id: &str) -> &'static str {
         // 自建轨道首家:两证同词(hanxi module.go:48 与 navigation.ts:310 都是 `i:cpu`),
         // `cpu` 已在矢量在册名单内 ⇒ 零 UI 改动就能出真图(不是"缺图回 box"那种静默兜底)。
         "sysinfo" => "i:cpu",
+        // 自建轨道第六家:两证同词(hanxi `wsl/module.go:43` 与 `navigation.ts:313` 都是
+        // `i:terminal`);矢量名 2026-12-07 收编进 BtnGlyph/ICON_ATLAS ⇒ 出真图而不是回落 box
+        "wsl" => "i:terminal",
         _ => "i:box",
     }
 }
@@ -345,6 +348,10 @@ mod tests {
         assert_eq!(icon_track("flclash"), "app:flclash");
         assert_eq!(icon_track("nanazip"), "app:nanazip");
         assert_eq!(icon_track("openidea"), "rt:openidea|i:code");
+        // wsl 走矢量轨(两证:hanxi `wsl/module.go:43` + `navigation.ts:313` 同词)。
+        // 这条钉住的失败模式:装配根 UI 侧把 `terminal` 名收编了又删了,或 registry 改了名
+        // 而 UI 表没跟上 ⇒ 屏上悄悄回落成通用盒(档案 #17 的"看着没坏其实就是没接线")。
+        assert_eq!(icon_track("wsl"), "i:terminal");
         assert_eq!(icon_track("heukms"), "i:box");
         assert_eq!(icon_track("nope"), "i:box");
         // ②③:红线名单逐家钉死(谁哪天手滑给它们登记 app: 轨,这条当场红)
