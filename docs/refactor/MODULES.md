@@ -342,7 +342,7 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 下次全量若红，先单跑复现再决定，不许直接放宽那道闸。
 
 
-### 7.3 夜间批次 2026-12-07 05:40 收口（在册 **18 家**，逐项带实测）
+### 7.3 夜间批次 2026-12-07 07:30 收口（在册 **19 家**，逐项带实测）
 
 | 事项 | 状态 | 实测证据（当场跑的，不是引用） |
 |---|---|---|
@@ -351,19 +351,29 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 | 自建轨道首家 sysinfo | **已入库** `2b8cff0` | `sysinfo_spec` 23 条绿；本机只读实测原文在提交信息里（BaseBoard 子键本机不存在、`DriverDate` 是 REG_SZ、CentralProcessor 子键数 ≠ 插槽数） |
 | 自建轨道第二家 portkill 查询档 | **已入库** `2b8cff0` | `nettab` 20 条绿 + `portkill_spec` 绿；真机自靶实测（在听 → occupied + 本进程 pid；空闲 → vacant 四路全成功） |
 | portkill 第④档（执行档：双闸 + 一次性令牌 + 三指纹） | **已入库**（本轮） | `cargo test -q -p bg-modules --test portkill_spec` **24 条全绿**（含 `real_clock_token_expires` 真等 1.15s 的真实时间轴）；`clippy -p bg-win32 --all-targets` 0 条 |
-| 自建轨道装配根接线 | **查询/杀伤/总闸三枚已接；sysinfo 的 `Source` 未接** | `native_wiring.rs` **3 条绿**（自绑端口 → `occupied` + 本进程 pid 命中；detached 引擎仍回缺件回执；`wire_native` 三枚接缝恰好各生效一次 `a=3,b=0`）；`bootstrap::project_view` 离线 3 条绿 |
+| 自建轨道装配根接线 | **查询 / 杀伤 / 总闸三枚已接；sysinfo 的 `Source` 未接**（十项原语已入库，缺的是装配根那层适配器，见下方"下一批第一件"） | `native_wiring.rs` **3 条绿**（自绑端口 → `occupied` + 本进程 pid 命中；detached 引擎仍回缺件回执；`wire_native` 三枚接缝恰好各生效一次 `a=3,b=0`）；`bootstrap::project_view` 离线 3 条绿 |
 | 自建轨道结果表页（NativeReport + NativeState + 泵投影） | **已入库**（本轮） | `cargo test -q -p ui-lib` 全绿；`cargo test -q -p bg-app --lib` **118 绿**（含 6 条投影判据）；`ui_navigation` OK |
 | 设置页「能力授权」区（⓪-b） | **已入库**（本轮） | `settings_caps` **5 条绿**（十一行键序、只读档无钮、总闸缺文件=tone1 与不可采信=tone2 分档、坏档仍给钮给出路、无键切换拒手不建文件）；`cargo test -q -p bg-kernel` 全绿；`clippy -p bg-app -p bg-kernel` 0 条 |
-| piclite（批 G-1a，MSI 管理提取首家） | **已入库**（本轮，在册第 18 家） | `piclite_spec` **23 条绿**；`registry` 17→18 两处 + `dispatch_offline` 18 + `ui_navigation` 16 + `host_view` media 组首家断言 |
-| crossdesk（批 G-4） | **在飞**（子任务 CrossdeskWire） | 未收口 ⇒ 不写进已办 |
-| sysinfo 十项 Win32 原语（bg-win32） | **在飞**（子任务 SysinfoPrims） | 同上；`netif.rs` 的 `FreeMappedMemory` LNK2019 已打断它去修（SDK `iphlpapi.lib` 里没这枚符号，实测对照 `GetAdaptersAddresses` 命中 5 次） |
+| piclite（批 G-1a，MSI 管理提取首家） | **已入库**（本轮，在册第 18 家；`tag_glob`/`require_official_digest` 两枚都取**默认档**，实测三闸淘汰 0 条 = 零差异账） | `piclite_spec` **23 条绿**；`registry` 17→18 两处 + `dispatch_offline` 18 + `ui_navigation` 16 + `host_view` media 组首家断言 |
+| crossdesk（批 G-4，**在册第 19 家**） | **已入库** | `crossdesk_spec` **20 条全绿**；`spec_gates_default` 11 绿（`TIGHTENED` 从空表变一行 = crossdesk）；`registry` 19 处计数；`bg-app --lib` 119 绿、`dispatch_offline` 19、`ui_navigation` 17；`clippy -p bg-modules -p bg-app` 0 条。**两枚列表闸的第一家非默认消费者**：`tag_glob="v*.*.*"` 实测 57 条 → Listed 55 / TagShape 2（`latest` 挂 528 枚资产 + `android-` 前缀），四类合法变体零误伤 |
+| sysinfo 十项 Win32 原语（bg-win32） | **已入库** | `cargo test -q -p bg-win32` → **23 个测试二进制全 ok**；`clippy --all-targets` 0 条；`fmt --check` 0 处 Diff；`gate` ALL OK。**零语义变化复核**：`registry.rs`/`volume.rs` 只有追加，`lib.rs` 只加三行 `pub mod` ⇒ 在册调用路径一行没动 |
+| sysinfo 装配根 `Source` 适配器 | **未做**（下一批第一件） | 原语已齐（`MISSING_PRIMITIVES` 十件全落地，含加件 `get_filetime`），但 `bg-app` 侧还没有把 `bg_win32::{sysinfo,display,netif,volume,registry}` 包成 `sysinfo::collect::Source` 注进去 ⇒ **sysinfo 那一页今天屏上仍是诚实的缺件回执**（带施工单），不是空页也不是假数据。派工要点见下方"下一批第一件" |
 
 **"已实施"三问自查（本轮每一条都答了）**：实装了吗 / 谁在调用 / 有没有判据钉着。
 两条本轮新立的禁令已进 DECISIONS（D62 判据不许靠"算出来的坐标去点"、D63 能力授权区的形状）。
 
+**下一批第一件（sysinfo `Source` 适配器，主会话活，不在本轮已办里）**
+- 落点：`bg-app/src/bootstrap.rs` 新增 `Win32Source: bg_modules::sysinfo::collect::Source`，
+  `collect(section)` 按段把原语投影成 `Row`；`wire_native` 里加第四枚 `sysinfo::set_source`（返回值继续进 `native_wired`）。
+- 三条硬口径：① 段失败回 `Err(原因)`（整段进 errors），**不许**回 `Ok(空)`；
+  ② 格子拿不到用 `Fact::Absent(Reason::…)`，不许折成空串或 0；
+  ③ `Found<T>{Value,KeyMissing,ValueMissing,WrongType}` 四档要映射成**四种不同说法**上屏
+  （`bg-win32` 这次把四档分开就是为了这一条）。
+- 判据照 `native_wiring.rs` 的形状：一条离线（假 Source 构造样本）+ 一条真机（本机只读采集，断言零 `""`/`null` 叶子）。
+
 **未证实项（本轮，单列不装完成）**
 1. portkill ④ 的 **bg-win32 真机三条**（自靶全环杀 / pid4 名单拒 / 指纹不符即拒且子靶存活）——子任务被配额打断，没跑完。
-2. sysinfo 屏上那一页今天给的是**诚实的缺件回执**（`Source` 未注入），要等十项原语落地才出真数据。
+2. sysinfo 屏上那一页今天仍是**诚实的缺件回执**：十项原语已入库，但装配根的 `Source` 适配器还没接（口径见上方"下一批第一件"）。
 3. `host_view` 假目录与真 ENTRY 的 name_cn/description **没有任何断言在比对**（今晚两次靠人肉发现漂字）。
 4. `NativeReport` 的十条呈现纪律由**一个测试函数**覆盖 —— 这不是偷懒，是判据环境的硬约束：
    winit 事件循环每进程只能起一次（`tab_strip.rs:14` 与 `nav_c13.rs` 同坑，那两个也是各一个 `#[test]`）。
