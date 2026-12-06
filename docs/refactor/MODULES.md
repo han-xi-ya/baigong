@@ -412,7 +412,11 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 6. **在册数写错过一次派工**：给三家子任务的判据数写成 `22 行 / 19 家`，真值是 **21 行**（换算式 21 = 19 家 + `registry` + `trait_`）。已逐家发更正，今后派工单**必须附换算式**（档案 #41 同族）。
 7. **今晚新增的两块屏（自建结果表页、能力授权区）没有在真屏上看过**：机主实例占着单实例互斥体，第二个实例必须退出 ⇒ `cargo xtask perf` 今天 SKIP、release exe 也换不掉（体积数 12.48 MiB 是 12-06 06:42 的旧产物）。判据都是无头 `dispatch_event` 跑的，**渲染效果未证**。
 
-### 7.4 2026-12-07 03:0x 本轮（主会话；wsl 首片入库 + §6.7 第 10 条半办结）
+### 7.4 2026-12-07 03:00–03:4x 本轮（主会话；wsl 首片入库 + §6.7 第 10 条半办结）
+
+> **时刻口径**：本节各条的 `03:x` 是按 `date` 实测填的先后段（03:00 开工、03:4x 收尾），
+> 早先草稿里写的 04:0x/04:2x/04:5x/05:1x/05:4x 是**我按感觉估的假时刻**，已全部改回实测区间。
+> 提交信息里若还留着估错的分，以这里为准 —— 台账不许带假时刻（销账要附证据，时刻也是证据）。
 
 **在册 24 家**（判据当场重跑，不引 §7.3 的旧读数）：`grep -c '^pub mod ' crates/bg-modules/src/lib.rs` = **26 行**（= registry/trait_ + 24 家）、`registry.rs` 两处 `arr.len()/reg.len()` = **24**、`bg-app/tests/dispatch_offline.rs` = **24**、`bg-win32/src/lib.rs` = 31 行。
 
@@ -463,7 +467,7 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 15 绿、`-p bg-modules --lib` 15 绿、`cargo clippy -q -p bg-app --lib` 0 条。
 **体积影响未复测**（沿用 03:0x 的 `gate(size)` 读数 12.48 MiB；一枚 path 字符串的量级在 08:00 收口复测里一并看）。
 
-**⑥ lan 的取数件接线（04:0x 主会话；这一家从"缺件回执"变成真扫描）**
+**⑥ lan 的取数件接线（03:3x 主会话；这一家从"缺件回执"变成真扫描）**
 子任务交付 `bg-win32/src/lanprobe.rs`（`GetIpNetTable2` 邻居表 + `IcmpSendEcho2` 探测，四态分家）
 + `tests/lanprobe.rs` 24 条判据；主会话代做注册与注入三处：`bg-win32/src/lib.rs` 加 `pub mod lanprobe;`、
 `bootstrap::LanProbeEngine`（`LanProbe` 实现）、`wire_native` 三枚注入（探测件 / 闸目录 / 本机网段清单），
@@ -485,7 +489,7 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 **未证实**：真机整趟扫描没跑过（`lanprobe` 的判据里有真机 ARP 条目与网关 ping rtt 原文，但"64 并发跑完一个 /24"
 这一整条链只在假探针下验过；真机整趟归机主下次开屏时看）。
 
-**⑦ portscan 注册接线（04:2x 主会话；在册 24 → 25 家）**
+**⑦ portscan 注册接线（03:3x 主会话；在册 24 → 25 家）**
 子任务交付 `bg-modules/src/portscan/`（8 件：mod/spec/facts/scan/redline/ports/proxy/net/view）
 + `tests/portscan_spec.rs` **58 条判据**；主会话代做注册与接线：`lib.rs` 加 `pub mod portscan;`、
 `registry.rs` 两处计数 24→25 + id 名单 + description 抽样（**整句照录，登记无偏离**：全句无
@@ -515,7 +519,7 @@ network 组名单）、`dispatch_offline` 24→25、`wire_native` 注两枚（�
 公网代理地址体检受范围红线拦下；**屏上第一帧没看过**（要等真屏，档案 #47 同族：属性面绿≠屏上绿）；
 与 hanxi 屏面逐格对账未做。
 
-**批 G-2a recordly 入库 + 引擎补上 NSIS 裸名档（04:5x 主会话；在册 26 家）**
+**批 G-2a recordly 入库 + 引擎补上 NSIS 裸名档（03:4x 主会话；在册 26 家）**
 子任务交付 `bg-modules/src/recordly/{facts,spec,mod}.rs` + `tests/recordly_spec.rs`（19 条判据，含
 反例突变实测：改 `/q /D=` 与 idle 180 都当场变红）；主会话代做注册（`lib.rs` / `registry.rs` 两处
 25→26 + id 名单 + description 抽样「托管开源录屏工具 Recordly」按「：」裁前段 +
@@ -545,7 +549,7 @@ clippy bg-artifact/bg-modules/bg-app（scoped）**0 条**；`gate` **ALL OK**。
 （278 MB 级），改吃 zip 可绕开 NSIS 的注册表/快捷方式副作用，但会换掉"覆盖式单目录"语义——
 今天维持 NSIS（同 hanxi），翻不翻由机主定；③ 文件关联/录屏操作一概不接管（全程在 Recordly 自有窗口）。
 
-**批 G-2b guoheview 入库（05:1x 主会话；在册 27 家）——但它的远程链今天接不通，账要写清**
+**批 G-2b guoheview 入库（03:4x 主会话；在册 27 家）——但它的远程链今天接不通，账要写清**
 子任务交付 `bg-modules/src/guoheview/{facts,spec,mod}.rs` + `tests/guoheview_spec.rs`
 （26 个测试函数 / **32 条判据**，反例自证：填 `require_official_digest=true`、把 `tree_prefix` 换成
 hanxi 下划线形、把 `open_repo` 换成设默认关联 ⇒ 5 条当场变红）。主会话代做注册：`lib.rs` 注册行、
@@ -573,7 +577,7 @@ guoheview 的**远程版本/下载链今天接不通**，三条引擎阻塞逐�
 `--test dispatch_offline` 5 绿、`--test native_wiring` 6 绿、`--test ui_navigation` exit=0；
 clippy bg-modules（lib+guoheview_spec）与 bg-app（lib+tests）**0 条**；fmt 干净；`gate` **ALL OK**。
 
-**wsl 能力键拆两枚 + 伞键降墓碑（05:4x 主会话；§7.4 未证实项 4 就此销账）**
+**wsl 能力键拆两枚 + 伞键降墓碑（03:4x 主会话；§7.4 未证实项 4 就此销账）**
 交付汇报 R4 那条（"启停两动词各批各闸，键拆 `wsl_start`/`wsl_stop`，伞键留位防连坐"）落地，
 五处一起动，缺一处就是半截：
 - `bg-kernel/src/capswitch.rs`：`WslStart`/`WslStop` 两枚 Mutate 键 + `Wsl` 降**墓碑**
