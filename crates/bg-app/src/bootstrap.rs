@@ -274,7 +274,9 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) {
                     },
                 }
             }
-            None => Reply::err(format!("unknown module: {module}")),
+            None => Reply::err(format!(
+                "未知模块 “{module}”：注册表里没有这个名字，命令没有投递给任何模块"
+            )),
         },
     };
     core.router.emit(Event::Reply {
@@ -329,10 +331,17 @@ async fn dispatch_hosted(
     call: &HostedCommand,
 ) -> Reply {
     let Some(m) = core.registry.get(module) else {
-        return Reply::err(format!("unknown module: {module}"));
+        return Reply::err(format!(
+            "未知模块 “{module}”：注册表里没有这个名字，托管命令无处投递"
+        ));
     };
     let Some(spec) = m.spec() else {
-        return Reply::err(format!("module {module} is not hosted"));
+        // 自建模块(Native)天生没有版本面 ⇒ 安装/卸载/启停/总览这类托管命令对它不适用。
+        // 话术必须点名"为什么不适用"并指回它自己的方言动词,否则机主只看到一句英文(档案 #25 同族:
+        // 工具的显示文本不等于系统事实,反过来"看不懂的拒语"也不等于诚实)。
+        return Reply::err(format!(
+            "“{module}” 不是托管模块（没有版本面），安装/卸载/启停/总览这类命令对它不适用；自建模块请走它自己的方言动词"
+        ));
     };
     let tree = Tree::open(core.versions_root.clone(), spec);
     // 包渠道形态(MSIX)的本地轴不来自目录树 —— 已装真相是**包注册查询**(D39 只读半步)。

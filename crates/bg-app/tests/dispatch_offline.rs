@@ -96,10 +96,16 @@ fn dispatch_roundtrip_offline() {
         )
         .await;
         let reply = recv_hosted(&mut sub, 102, "nope", HostedCommand::Overview).await;
-        assert!(reply.0["error"]
-            .as_str()
-            .unwrap()
-            .contains("unknown module"));
+        // 拒语必须是给人看的中文(机主 2026-12-04 就为"半英文 + 拼写错误"的拒语截过图)。
+        // 原文案 `unknown module: nope` 是英文,2026-12-06 起改中文 ⇒ 断言跟着改,
+        // 并且要钉住"点名为什么不投递"这一位,不许退化成只报一个名字。
+        let err = reply.0["error"].as_str().unwrap().to_string();
+        assert!(err.contains("未知模块"), "拒语必须是中文:{err}");
+        assert!(err.contains("nope"), "拒语必须点名是哪个模块:{err}");
+        assert!(
+            err.chars().any(|c| c as u32 >= 0x4e00 && c as u32 <= 0x9fff),
+            "拒语必须含中文:{err}"
+        );
 
         // Overview 也受模块互斥；显式占用避免依赖网络/调度时序。
         core.hosted_inflight
