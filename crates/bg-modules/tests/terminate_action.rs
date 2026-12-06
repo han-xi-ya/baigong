@@ -50,11 +50,27 @@ fn all_compiled() -> Vec<String> {
     let mut ids: Vec<String> = reg
         .catalog()
         .iter()
+        // 计数基座 = "有托管 spec 的在册模块"。两档形态判据都按**数据**排除,不立 id 名单:
+        // ① 包渠道(零托管进程,永远不该有这颗钮)——原有排除;
+        // ② **自建轨道(`spec()` 返回 None)**——引擎根本不接管它,启停/强杀整族没有宾语
+        //    (首家 sysinfo,D57a ①)。漏掉这条 = 自建模块被算成"该有钮却没加",
+        //    2026-12-07 实测一次:sysinfo 进册当天四条同红。
         .filter(|e| !is_package_form(&reg, e.id))
+        .filter(|e| reg.get(e.id).and_then(|m| m.spec()).is_some())
         .map(|e| e.id.to_string())
         .collect();
     ids.sort();
     ids
+}
+
+/// 在册的**自建轨道**家数(`spec()` 缺席 = 引擎不接管;sysinfo 首家,D57a ①)。
+/// 与 `package_form_count()` 同形制:按形态判据派生,不写死数字,加一家不用改这里。
+fn native_form_count() -> usize {
+    let reg = Registry::from_inventory();
+    reg.catalog()
+        .iter()
+        .filter(|e| reg.get(e.id).and_then(|m| m.spec()).is_none())
+        .count()
 }
 
 /// 在册的包渠道形态家数(上面那条排除的计数面,同样派生,不写死"1")。
@@ -200,11 +216,12 @@ fn nanazip_is_registered_but_declares_no_terminate_button() {
         s.actions.iter().all(|a| a.id != TERMINATE_ID),
         "既然判据说不要,声明面就不许出现这条动作"
     );
-    // 在册模块数 = 有托管进程形态的家数 + 包渠道形态的家数(两边都派生,不写死 1)
+    // 在册模块数 = 有托管 spec 且非包渠道的家数 + 包渠道家数 + 自建(spec 缺席)家数
+    // 三档全部按形态判据派生,不写死任何一档(2026-12-07:自建档进册当天,写死的 `+ 1` 会红)
     assert_eq!(
         registry.len(),
-        all_compiled().len() + package_form_count(),
-        "在册模块数变了:判据表与这条断言要一起更新"
+        all_compiled().len() + package_form_count() + native_form_count(),
+        "在册模块数变了:判据表与这条断言要一起更新(三档形态各自派生)"
     );
     assert_eq!(
         s.install_channel.proof(),

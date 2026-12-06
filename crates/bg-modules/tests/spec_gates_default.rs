@@ -1,0 +1,80 @@
+//! 列表层两道闸的**取值账**（`bg-modules` 侧；引擎侧的构造路径对照在 `bg-artifact/tests/list_gates.rs`）。
+//!
+//! ## 为什么这条测试归这个 crate，而不是引擎侧
+//! 字段**存在性**由编译器管：`Spec` 顶层有 `tag_glob` / `require_official_digest`，
+//! 构造点不填就编不过（2026-12-07 01:00 就红过一次：引擎加了字段、15 家构造点没补，
+//! 整棵树停了 20 分钟）。但编译器**不管取值**：谁把某家的闸悄悄收紧（或该收紧的没记原因），
+//! 编译照样绿。所以这里钉的是**值**，引擎侧钉的是**逻辑**，两边不重复也不互相顶掉。
+//!
+//! ## 判据方向（DECISIONS §6.3 的"翻向要按全表扫，不许按名单点名"）
+//! 名单从 `Registry::from_inventory()` 派生，加一家自动进表；
+//! 例外必须写进 `TIGHTENED` 并附**为什么**，否则这条测试红。
+//!
+//! ## 拒因与档位序的出处
+//! `bg_artifact::fetch::GateVerdict`（下限 → 预发布 → 形状 → 摘要，一条只拿第一个拒因），
+//! 表驱动在 `bg-artifact/tests/list_gates.rs`。
+
+use bg_artifact::spec::Spec;
+use bg_modules::Registry;
+
+/// 已声明收紧的模块 → 收紧的是哪一枚 + 为什么（**当前为空**：在册各家全走默认档）。
+/// 要新增就往这里加一行，并在对应 `spec.rs` 里写清出处（crossdesk 建批时会第一个用 `tag_glob`）。
+const TIGHTENED: &[(&str, &str)] = &[];
+
+fn gates_of(spec: &Spec) -> (bool, bool) {
+    (spec.tag_glob.is_some(), spec.require_official_digest)
+}
+
+#[test]
+fn every_registered_spec_keeps_the_two_list_gates_at_default() {
+    let reg = Registry::from_inventory();
+    let mut checked = 0usize;
+    for e in reg.catalog() {
+        let Some(spec) = reg.get(e.id).and_then(|m| m.spec()) else {
+            // 自建模块（B 路：sysinfo 等）天生不构造 Spec，本闸不适用 —— 但必须**数得出来**，
+            // 否则"全表扫"会退化成"扫到几个算几个"。
+            continue;
+        };
+        let (has_glob, needs_digest) = gates_of(spec);
+        let listed = TIGHTENED.iter().any(|(id, _)| *id == e.id);
+        if listed {
+            // 登记在 TIGHTENED 里就必须真的收紧（另一条测试专门管这件事）
+            assert!(
+                has_glob || needs_digest,
+                "{} 登记在 TIGHTENED 里却没填任何一枚闸",
+                e.id
+            );
+        } else {
+            assert_eq!(
+                (has_glob, needs_digest),
+                (false, false),
+                "{} 的列表层闸偏离默认档却没登记原因（要在 TIGHTENED 里写清是哪一枚、为什么）：tag_glob={} require_official_digest={}",
+                e.id,
+                has_glob,
+                needs_digest
+            );
+        }
+        checked += 1;
+    }
+    // 防退化：一条都没扫到（比如全表都变成自建模块）就是这条闸失效，而不是通过。
+    assert!(
+        checked >= 15,
+        "托管模块少于 15 家 ⇒ 这条全表扫退化成空转（在册名单变了要同步核对）：实得 {checked}"
+    );
+}
+
+#[test]
+fn tightened_list_is_the_only_place_a_gate_may_be_non_default() {
+    let reg = Registry::from_inventory();
+    for (id, what) in TIGHTENED {
+        let spec = reg
+            .get(id)
+            .and_then(|m| m.spec())
+            .unwrap_or_else(|| panic!("TIGHTENED 里的 {id} 必须仍在册（撤模块要同步撤这条）"));
+        let (has_glob, needs_digest) = gates_of(spec);
+        assert!(
+            has_glob || needs_digest,
+            "{id} 登记在 TIGHTENED({what}) 里，但两枚闸都是默认档 —— 要么真收紧，要么把登记撤掉"
+        );
+    }
+}

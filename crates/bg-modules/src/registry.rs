@@ -47,14 +47,17 @@ pub struct CatalogEntry {
     /// 注意原句里**有两个「：」**,口径取**最先出现的那一个**,括号内那个不参与);
     /// translucenttb :585 → "收纳任务栏透明工具 TranslucentTB"(「：」后丢弃);
     /// papertodo :345 → "托管桌面便签 PaperTodo"(「：」后是子功能列举,丢弃;
-    /// 分组取 catalog.go:346 `efficiency` —— 这是该组**首家**,此前空组)。
+    /// 分组取 catalog.go:346 `efficiency` —— 这是该组**首家**,此前空组);
+    /// sysinfo :549 → "本机软硬件静态档案一览"(「：」后丢弃,**尾部括号整段丢弃** ——
+    /// 那句"（纯只读采集）"是括号附注;裁完是 11 个汉字的纯中文串,天生没有 ASCII 空格,
+    /// 所以下面那条形态闸放宽成"含空格 **或** ≥8 字"取或,见该处注释)。
     pub description: &'static str,
 }
 
 // Serialize 手写而非 derive:C13/N9 要在下发 JSON 里多带一枚计算键
 // `icon = icon_track(id)`(三轨口径,见下),而 **不许**把字段补进各模块
 // spec.rs 的 ENTRY 字面量(装配根文件由主会话收口,在册每家 +1 行会撞车:
-// 现为十五处 —— airsnip/bcu/ccswitch/flclash/frpc/mangodisk/nanazip/openidea/quicklook/rufus/termora/windterm/piik/translucenttb/papertodo。
+// 现为十七处 —— airsnip/bcu/ccswitch/flclash/frpc/mangodisk/nanazip/openidea/quicklook/rufus/termora/windterm/piik/translucenttb/papertodo/sysinfo/portkill。
 // 表住在 registry = 单源仍在目录侧;新增结构字段时 Wire 必须同步补键
 // (漏键 = 目录消费方拿到没有 icon 的旧形制,回归闸 catalog-serializes-icon 钉住)。
 impl serde::Serialize for CatalogEntry {
@@ -207,6 +210,9 @@ pub fn icon_track(id: &str) -> &'static str {
         "nanazip" => "app:nanazip",
         // 红线三族之一:rt: 轨,**永不入库**;`|` 后是提取不可用时的声明回落矢量
         "openidea" => "rt:openidea|i:code",
+        // 自建轨道首家:两证同词(hanxi module.go:48 与 navigation.ts:310 都是 `i:cpu`),
+        // `cpu` 已在矢量在册名单内 ⇒ 零 UI 改动就能出真图(不是"缺图回 box"那种静默兜底)。
+        "sysinfo" => "i:cpu",
         _ => "i:box",
     }
 }
@@ -371,7 +377,7 @@ mod tests {
         let reg = Registry::from_inventory();
         let json = serde_json::to_value(reg.catalog()).unwrap();
         let arr = json.as_array().unwrap();
-        assert_eq!(arr.len(), 15);
+        assert_eq!(arr.len(), 17);
         for e in arr {
             let id = e["id"].as_str().unwrap();
             assert_eq!(
@@ -443,11 +449,22 @@ mod tests {
         assert_eq!(desc("piik"), "托管 headless 屏幕分享服务器 Piik"); // catalog.go:381
         assert_eq!(desc("translucenttb"), "收纳任务栏透明工具 TranslucentTB"); // catalog.go:585
         assert_eq!(desc("papertodo"), "托管桌面便签 PaperTodo"); // catalog.go:345
+        assert_eq!(desc("sysinfo"), "本机软硬件静态档案一览"); // catalog.go:549
+                                                               // portkill 是**登记在案的裁剪偏离**:hanxi 原句「按端口定位占用进程，复核后安全结束」
+                                                               // (catalog.go:393)没有「。/；/：」可裁,而「，」后那半句是**执行档**子句 —— 本批只交查询档,
+                                                               // 照抄原句就等于宣称"能安全结束进程"。执行面零声明高于裁剪口径,故成品串自造、
+                                                               // 原句保留在 `portkill/spec.rs:187 DECL.description_full`(偏离的成文处在该文件头注)。
+        assert_eq!(desc("portkill"), "按端口定位占用进程 —— 查询档只读"); // catalog.go:393 的偏离,理由见上
         for e in reg.catalog() {
+            // 形态闸(挡"拿名称/组题冒充一行"):mangodisk 那类裁完只剩六字,`!= name_cn` 挡不住,
+            // 所以钉形态。**2026-12-07 取或放宽一次**:纯中文成品串按 D32 口径裁完没有 ASCII 空格
+            // (sysinfo = 「本机软硬件静态档案一览」),而"≥8 字"同样说清了一件事 ⇒
+            // 判据是"含空格 **或** ≥8 字",两种语言都能表达,不放松反冒充当子。
             assert!(
-                e.description.contains(' '),
-                "{} 的说明不含一个空格 = 拿名称/组题冒充一行的概率极高",
-                e.id
+                e.description.contains(' ') || e.description.chars().count() >= 8,
+                "{} 的说明既无空格也不满八字 = 拿名称/组题冒充一行的概率极高:{})",
+                e.id,
+                e.description
             );
         }
         // 在册即非空,且**不等于**名称或组题(拿合成句/名字冒充说明 = 这条钉死)
@@ -470,10 +487,12 @@ mod tests {
     #[test]
     fn inventory_collects_skeleton_modules() {
         let reg = Registry::from_inventory();
-        // 十五个已注册样例必须都在(nanazip = 包渠道形态首家,2026-12-04 只读半步进编译;
+        // 十七个已注册样例必须都在(nanazip = 包渠道形态首家,2026-12-04 只读半步进编译;
         // rufus = 裸 EXE 交付形态首家,D52 批 B 2026-12-06;bcu = 双层锚点首家,同日同批;
         // ccswitch = 便携 zip + 阈值空闲档首家,同日同批;mangodisk = 裸 EXE 逐版改名 + 三枚三哈希首家;
-        // termora/windterm = SSH 终端族两家(凭据红线 + 包装层命名差异,同日同批)
+        // termora/windterm = SSH 终端族两家(凭据红线 + 包装层命名差异,同日同批);
+        // sysinfo = **自建轨道第一家**(kind=Native、无 Spec、无进程面,D57a ①) ——
+        // 它进册后目录条数与 lib.rs 的 `pub mod` 数必须同涨,两边不同数就是档案 #2。
         for id in [
             "openidea",
             "frpc",
@@ -490,9 +509,11 @@ mod tests {
             "papertodo",
             "termora",
             "windterm",
+            "sysinfo",
+            "portkill",
         ] {
             assert!(reg.get(id).is_some(), "module {id} 未注册");
         }
-        assert_eq!(reg.len(), 15);
+        assert_eq!(reg.len(), 17);
     }
 }

@@ -32,6 +32,7 @@ pub mod jobobject;
 pub mod metrics;
 /// MSI 管理映像提取通道（`/a … TARGETDIR=`，非系统安装）：参数构造口与执行口分离，测试零执行。
 pub mod msiexec;
+pub mod nettab;
 /// B12 系统通知(`Shell_NotifyIconW` 的 `NIF_INFO` 气泡,复用托盘已挂的图标)。
 pub mod notify;
 /// NSIS 静默安装通道（`/S /D=` 原始命令行）+ HKCU 卸载表外部安装卫兵（只读）+ 卸载版本防呆。

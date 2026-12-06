@@ -40,6 +40,11 @@ pub mod quicklook;
 // rufus = 裸 EXE 交付形态首家(D52 批 B,2026-12-06):单文件便携 exe 经装配根
 // install_bare_exe 通路落位;逐字段取证与引擎缺口清单见 `rufus/spec.rs` 头注。
 pub mod rufus;
+// sysinfo = 自建模块轨道第一家(D57a ①,机主批准):零进程、零落盘、零出网的只读档案。
+// 轨道形状(目录条目 kind=Native + spec()=None + rpc 三动词 + 分档结果表)见 `sysinfo/spec.rs` 头注。
+pub mod sysinfo;
+// portkill = 自建轨第二家(D57a ②查询档):iphlpapi 四路表源只读,执行档第④批另派。
+pub mod portkill;
 // termora = 包装层固定名(tree_prefix 不许带下划线,否则远程链从第一天起全拒)首家(D52 批 B):
 // 逐字段取证与凭据红线见 `termora/spec.rs` 头注;唤窗/数据目录两颗钮今天 Unwired。
 pub mod termora;

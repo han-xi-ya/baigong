@@ -2810,6 +2810,34 @@ mod nav_presentation_tests {
         // 单源 = hanxi catalog.go:345 按 registry 的裁剪口径预裁(「：」后是子功能列举,丢弃)
         description: "托管桌面便签 PaperTodo",
     };
+    // ── 自建轨道两家(D57a ①②;kind=Native、无 Spec、无进程面)──
+    // 假目录必须**与真注册同形制**,否则"分组不漏件"这条闸只覆盖托管模块(档案 #41:
+    // 判据不许寄生在"别人恰好没加"的缝隙里)。
+    const SYSINFO: CatalogEntry = CatalogEntry {
+        id: "sysinfo",
+        // 与真 ENTRY 同值(sysinfo/spec.rs:195 取 hanxi module.go 的 Nav Title「系统信息」;
+        // 本 fixture 的展示名一律镜像真 ENTRY —— 两边漂字就是档案 #2,只是这条现在没人验)
+        name_cn: "系统信息",
+        kind: KindTag::Native,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        // 分组三证:hanxi catalog.go:550 + navigation.ts:235 + module.go:49(GroupSystem)
+        category: "system",
+        description: "本机软硬件静态档案一览",
+    };
+    const PORTKILL: CatalogEntry = CatalogEntry {
+        id: "portkill",
+        name_cn: "释放端口",
+        kind: KindTag::Native,
+        wave: 1,
+        aliases: &[],
+        hidden: false,
+        // 分组两证:catalog.go:394 + navigation.ts:203
+        category: "system",
+        // 登记在案的裁剪偏离(理由见 bg-modules/src/registry.rs 同处注释与 portkill/spec.rs 头注)
+        description: "按端口定位占用进程 —— 查询档只读",
+    };
     const HEUKMS: CatalogEntry = CatalogEntry {
         id: "heukms",
         name_cn: "HEU KMS",
@@ -2847,6 +2875,8 @@ mod nav_presentation_tests {
             &QUICKLOOK,
             &PIIK,
             &PAPERTODO,
+            &SYSINFO,
+            &PORTKILL,
             &HEUKMS,
             &TOYS,
         ]
@@ -2978,8 +3008,8 @@ mod nav_presentation_tests {
         );
         assert_eq!(
             by("system"),
-            ["bcu", "rufus"],
-            "system 组两证同词(catalog.go:34/478 + navigation.ts:204/207);hidden 不进六组"
+            ["bcu", "portkill", "rufus", "sysinfo"],
+            "system 组两证同词(catalog.go:34/478 + navigation.ts:204/207;自建两家 sysinfo/portkill \n            按 catalog.go:550/394 也归 system ⇒ 自建条目与托管条目同组混排,组是检索面不是形态镜像);hidden 不进六组"
         );
         assert_eq!(
             by("desktop"),
