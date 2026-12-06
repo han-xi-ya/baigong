@@ -2684,7 +2684,10 @@ mod nav_presentation_tests {
         name_cn: "frp 联调",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        // 与真 ENTRY 同值(`frpc/spec.rs:219`)。这条是**新闸抓出来的漂字**
+        // (`fake_catalog_mirrors_the_real_registry_word_for_word`):假目录此前一直是空别名,
+        // 于是"按 frp / 内网穿透 搜得到"这件事在判据里从来没被覆盖过。
+        aliases: &["frp", "frpc", "内网穿透"],
         hidden: false,
         category: "network",
         description: "管理 frp 内网穿透项目、多实例进程与本地版本",
@@ -2694,7 +2697,7 @@ mod nav_presentation_tests {
         name_cn: "FlClash 代理",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        aliases: &["flclash", "clash", "代理", "pental", "daili"],
         hidden: false,
         category: "network",
         description: "收纳 Clash 系代理客户端 FlClash",
@@ -2704,7 +2707,7 @@ mod nav_presentation_tests {
         name_cn: "AirSnip 截图",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        aliases: &["airsnip", "jietu", "截图", "jieping"],
         hidden: false,
         category: "desktop",
         description: "托管 1 MB 原生截图标注工具 AirSnip",
@@ -2714,7 +2717,7 @@ mod nav_presentation_tests {
         name_cn: "OpenIDEA",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        aliases: &["idea", "openidea", "编特"],
         hidden: false,
         category: "developer",
         description: "收纳 OpenIDEA（Rust 内核、IntelliJ 风格 IDE）",
@@ -2724,7 +2727,7 @@ mod nav_presentation_tests {
         name_cn: "NanaZip 压缩",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        aliases: &["nanazip", "nana", "压缩", "解压", "归档", "msix"],
         hidden: false,
         // 分组两证同词:hanxi catalog.go:322 Category="desktop" + navigation.ts:211 nanazip:'desktop'。
         // **原先这份假目录写的是 "system",两处上游证据都不支持** —— 2026-12-06 集成 translucenttb
@@ -2737,7 +2740,8 @@ mod nav_presentation_tests {
         name_cn: "Rufus 启动盘",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        // 与真 ENTRY 同值(`rufus/spec.rs` 的 ENTRY.aliases)——由镜像闸统一补上
+        aliases: &["rufus", "usb", "qdongpan", "启动盘", "u盘"],
         hidden: false,
         category: "system",
         // 单源 = hanxi catalog.go:477 按 registry 的裁剪口径预裁(「：」后丢弃);
@@ -2749,7 +2753,13 @@ mod nav_presentation_tests {
         name_cn: "BC 卸载工具",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        aliases: &[
+            "bcu",
+            "bcuninstaller",
+            "bulk crap uninstaller",
+            "卸载",
+            "卸载器",
+        ],
         hidden: false,
         category: "system",
         // 单源 = hanxi catalog.go:33 按 registry 的裁剪口径预裁(「：」后丢弃);
@@ -2761,7 +2771,15 @@ mod nav_presentation_tests {
         name_cn: "CC Switch",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        aliases: &[
+            "ccswitch",
+            "cc-switch",
+            "cc switch",
+            "供应商",
+            "模型供应商",
+            "claude",
+            "codex",
+        ],
         hidden: false,
         // 分组三处同词:hanxi catalog.go:58 + navigation.ts:232 + module.go:45
         category: "developer",
@@ -2774,7 +2792,7 @@ mod nav_presentation_tests {
         name_cn: "MangoDisk",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        aliases: &["mangodisk", "存储分析", "磁盘清理", "cunchufenxi", "qingli"],
         hidden: false,
         // 分组三证:hanxi catalog.go:275 + navigation.ts:213 + module.go:40 GroupDesktop
         category: "desktop",
@@ -2787,7 +2805,7 @@ mod nav_presentation_tests {
         name_cn: "Termora 终端",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        aliases: &["termora", "ssh", "sftp", "终端", "zhongduan"],
         hidden: false,
         // 分组两证:hanxi catalog.go:574 + module.go:56
         category: "developer",
@@ -2799,7 +2817,7 @@ mod nav_presentation_tests {
         name_cn: "WindTerm 终端",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        aliases: &["windterm", "wind", "ssh", "terminal", "zhongduan", "终端"],
         hidden: false,
         // 分组两证:hanxi catalog.go:634 + module.go:56
         category: "developer",
@@ -2811,7 +2829,14 @@ mod nav_presentation_tests {
         name_cn: "QuickLook",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        aliases: &[
+            "quicklook",
+            "quick look",
+            "空格",
+            "空格预览",
+            "预览",
+            "yulan",
+        ],
         hidden: false,
         // 分组两证:hanxi catalog.go:430 + module.go Nav Group(desktop)
         category: "desktop",
@@ -2820,10 +2845,17 @@ mod nav_presentation_tests {
     };
     const PIIK: CatalogEntry = CatalogEntry {
         id: "piik",
-        name_cn: "Piik",
+        name_cn: "Piik 屏幕分享",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        aliases: &[
+            "piik",
+            "屏幕分享",
+            "投屏",
+            "pingmu",
+            "fenxiang",
+            "screen share",
+        ],
         hidden: false,
         // 分组单证:hanxi catalog.go:382 category = "network"(服务型也归网络组,
         // 与"无窗即不是一类"无关 —— 组是机主可见的检索面,不是实现形态的镜像)
@@ -2837,7 +2869,7 @@ mod nav_presentation_tests {
         name_cn: "TranslucentTB 透明栏",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        aliases: &["translucenttb", "ttb", "透明", "任务栏", "透明栏", "msix"],
         hidden: false,
         // 分组三证同词:hanxi catalog.go:587 + navigation.ts:214 + module.go:75(GroupDesktop)
         category: "desktop",
@@ -2849,7 +2881,15 @@ mod nav_presentation_tests {
         name_cn: "PaperTodo 便签",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        aliases: &[
+            "papertodo",
+            "便签",
+            "桌面便签",
+            "bieqian",
+            "note",
+            "todo",
+            "sticky",
+        ],
         hidden: false,
         // 分组单证:hanxi catalog.go:346 category = "efficiency"(与 module.go:68 Nav Group 同组)
         category: "efficiency",
@@ -2866,7 +2906,19 @@ mod nav_presentation_tests {
         name_cn: "系统信息",
         kind: KindTag::Native,
         wave: 1,
-        aliases: &[],
+        aliases: &[
+            "sysinfo",
+            "系统信息",
+            "系统档案",
+            "软硬件",
+            "硬件",
+            "cpu",
+            "内存",
+            "显卡",
+            "显示器",
+            "磁盘",
+            "网卡",
+        ],
         hidden: false,
         // 分组三证:hanxi catalog.go:550 + navigation.ts:235 + module.go:49(GroupSystem)
         category: "system",
@@ -2877,7 +2929,15 @@ mod nav_presentation_tests {
         name_cn: "释放端口",
         kind: KindTag::Native,
         wave: 1,
-        aliases: &[],
+        aliases: &[
+            "portkill",
+            "端口",
+            "释放端口",
+            "端口占用",
+            "占用端口",
+            "端口查询",
+            "port",
+        ],
         hidden: false,
         // 分组两证:catalog.go:394 + navigation.ts:203
         category: "system",
@@ -3277,5 +3337,50 @@ mod nav_presentation_tests {
             .filter(|it| it.icon.starts_with("app:"))
             .count();
         assert_eq!(stored, ICON_STORED.len(), "入库轨命中数必须等于入库清长度");
+    }
+
+    /// 假目录里**允许**存在、但真注册表还没有的条目(提前测分组/导航面的计划项)。
+    /// 加一家真模块进来时,它必须从这个名单消失(否则下面那条闸会报"两边共同覆盖太少")。
+    const FAKE_ONLY: &[&str] = &["heukms", "toymod"];
+
+    #[test]
+    fn fake_catalog_mirrors_the_real_registry_word_for_word() {
+        // 假目录是**测试替身**,替的是真注册表:展示名/说明/分组/形态/别名/隐藏位必须逐字同值。
+        // 今晚两次靠人肉发现漂字(sysinfo 的展示名、piclite 的行号),所以这条从"人核对"升级成闸。
+        // 只比**两边都在场**的那些:假目录刻意不含全部在册模块(它测的是分组与导航面),
+        // 但反过来不许成立 —— 假目录里出现一个真注册表没有的 id,就是替身造了个假模块。
+        let reg = bg_modules::Registry::from_inventory();
+        let real: std::collections::HashMap<&str, &bg_modules::CatalogEntry> =
+            reg.catalog().into_iter().map(|e| (e.id, e)).collect();
+        let mut compared = 0usize;
+        for fake in full() {
+            let Some(r) = real.get(fake.id) else {
+                // 假目录允许带**没在册**的条目(它要提前测分组与导航面),但那份名单必须是
+                // 显式、有限、写死的 —— 否则"造一个假模块"就变成静默的常态。
+                assert!(
+                    FAKE_ONLY.contains(&fake.id),
+                    "假目录条目 “{}” 既不在真注册表、也不在点名认可的未在册名单里 \
+                     ⇒ 分组/导航判据在测一个没人承认的模块",
+                    fake.id
+                );
+                continue;
+            };
+            compared += 1;
+            assert_eq!(fake.name_cn, r.name_cn, "{} 的展示名漂了", fake.id);
+            assert_eq!(
+                fake.description, r.description,
+                "{} 的一句话说明漂了",
+                fake.id
+            );
+            assert_eq!(fake.category, r.category, "{} 的分组漂了", fake.id);
+            assert_eq!(fake.aliases, r.aliases, "{} 的搜索别名漂了", fake.id);
+            assert_eq!(fake.hidden, r.hidden, "{} 的隐藏位漂了", fake.id);
+            assert_eq!(fake.wave, r.wave, "{} 的批次号漂了", fake.id);
+            let _ = &fake.kind;
+        }
+        assert!(
+            compared >= 15,
+            "两边共同覆盖的条目太少(拿到 {compared}),这条闸会空转"
+        );
     }
 }

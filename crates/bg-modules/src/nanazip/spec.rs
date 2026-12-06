@@ -372,8 +372,12 @@ pub(crate) const ENTRY: CatalogEntry = CatalogEntry {
     wave: 1,
     aliases: &["nanazip", "nana", "压缩", "解压", "归档", "msix"],
     hidden: false,
-    // 文件归档/资源管理器集成型工具归 system(airsnip=desktop、flclash/frpc=network、
-    // openidea=developer 的同族分类判据;MODULES.md 未给分类列,此系百工侧归类)
-    category: "system",
+    // **2026-12-07 勘正:这里原先写 "system" 是错的**,而且注释自称"MODULES.md 未给分类列,
+    // 此系百工侧归类" —— 但一手证据有两处都明写 desktop:
+    //   · hanxi `internal/app/catalog.go:322` `Category: "desktop"`
+    //   · hanxi `frontend/src/constants/navigation.ts:211` `nanazip: 'desktop'`
+    // 拿"同族分类判据"盖过两处同词的一手读数,就是档案 #28 那一族(把推断当事实)。
+    // 这条是 `host_view::fake_catalog_mirrors_the_real_registry_word_for_word` 那条新闸抓出来的。
+    category: "desktop",
     description: "安装、升级和卸载 NanaZip 官方 stable MSIX 完整版", // hanxi catalog.go:321 全句直录
 };
