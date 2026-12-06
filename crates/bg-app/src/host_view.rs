@@ -2638,6 +2638,15 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
             auto_query: true,
             refresh_label: "重新采集",
         }),
+        "envcheck" => Some(NativePageDesc {
+            plan_method: "env.plan",
+            // 首屏只跑"本地探测"那一档(零出网、零子进程外的动作);官网那一格要 tool 参数,
+            // 由行内动作触发,不是页面级输入区
+            query_method: "tools.detect",
+            input_label: "",
+            auto_query: true,
+            refresh_label: "重新检测",
+        }),
         "wifi" => Some(NativePageDesc {
             plan_method: "wifi.plan",
             query_method: "wifi.query",
@@ -3020,6 +3029,32 @@ mod nav_presentation_tests {
         // 登记在案的裁剪偏离(理由见 bg-modules/src/registry.rs 同处注释与 portkill/spec.rs 头注)
         description: "按端口定位占用进程 —— 查询档只读",
     };
+    const ENVCHECK: CatalogEntry = CatalogEntry {
+        id: "envcheck",
+        // 与真 ENTRY 逐字同值(`bg-modules/src/envcheck/spec.rs` 的 ENTRY)
+        name_cn: "开发环境检测",
+        kind: KindTag::Native,
+        wave: 1,
+        aliases: &[
+            "envcheck",
+            "开发环境检测",
+            "环境检测",
+            "工具链",
+            "git",
+            "go",
+            "node",
+            "java",
+            "python",
+            "dotnet",
+            "npm",
+            "omp",
+        ],
+        hidden: false,
+        // 分组三证:hanxi catalog.go:129 "system" + navigation.ts:208 + 模块侧 Nav 组表
+        category: "system",
+        // 登记在案的裁剪偏离(理由见 bg-modules/src/registry.rs 同处注释)
+        description: "检测本机开发工具链（含 git 全局配置脱敏查看），查询官网版本",
+    };
     const WIFI: CatalogEntry = CatalogEntry {
         id: "wifi",
         // 与真 ENTRY 逐字同值(`bg-modules/src/wifi/spec.rs` 的 ENTRY;名字与说明都取 hanxi 原句)
@@ -3110,6 +3145,7 @@ mod nav_presentation_tests {
             &PICLITE,
             &CROSSDESK,
             &WIFI,
+            &ENVCHECK,
             &HEUKMS,
             &TOYS,
         ]
@@ -3241,7 +3277,7 @@ mod nav_presentation_tests {
         );
         assert_eq!(
             by("system"),
-            ["bcu", "portkill", "rufus", "sysinfo"],
+            ["bcu", "envcheck", "portkill", "rufus", "sysinfo"],
             "system 组两证同词(catalog.go:34/478 + navigation.ts:204/207;自建两家 sysinfo/portkill \n            按 catalog.go:550/394 也归 system ⇒ 自建条目与托管条目同组混排,组是检索面不是形态镜像);hidden 不进六组"
         );
         assert_eq!(

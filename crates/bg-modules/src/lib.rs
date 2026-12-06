@@ -19,6 +19,8 @@ pub mod bcu;
 // ccswitch = 便携 zip + 单实例信使唤窗首家(D52 批 B,2026-12-06):切换供应商不内嵌,
 // 逐字段取证与引擎缺口清单见 `ccswitch/spec.rs` 头注;唤窗/数据目录两颗钮今天 Unwired。
 pub mod ccswitch;
+// envcheck = 自建轨道第五家(D57a ⑨ 检测半边):只读探测,装/升/卸整族零声明(卸未批 ⇒ 不做也不出入口)。
+pub mod envcheck;
 // crossdesk = 批 G-4(D56/D59):上游在 hanxi 零命中 ⇒ 事实全来自 GitHub 一手;
 // 两枚列表闸第一家开非默认档(tag_glob 挡滚动 latest,require_official_digest 因 891/891 带摘要)。
 pub mod crossdesk;

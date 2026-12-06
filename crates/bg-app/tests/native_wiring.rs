@@ -67,9 +67,9 @@ fn assembly_root_injection_takes_effect_exactly_once() {
     let b = bootstrap::wire_native(&root);
     assert_eq!(
         (a, b),
-        (5, 0),
-        "五枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举),拿到 {a}/{b} —— \
-         第二次还回非零就是静默换引擎,第一次回不满就是有接缝没接上"
+        (6, 0),
+        "六枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举 / 环境探测),\
+         拿到 {a}/{b} —— 第二次还回非零就是静默换引擎,第一次回不满就是有接缝没接上"
     );
     assert!(
         portkill::has_probe(),
@@ -86,6 +86,65 @@ fn assembly_root_injection_takes_effect_exactly_once() {
     assert!(
         bg_modules::wifi::has_probe(),
         "wifi 的枚举接缝同理:set_probe 与 has_probe 必须读同一位"
+    );
+    assert!(
+        bg_modules::envcheck::has_detect(),
+        "envcheck 的探测接缝同理:set_detect 与 has_detect 必须读同一位"
+    );
+    // 另两枚**刻意不注入**(目录表与上游对照表还没照一手抄完):
+    // 断言它们仍是 None,免得哪天有人"顺手"注了一个凭印象的实现。
+    assert!(
+        !bg_modules::envcheck::has_disk() && !bg_modules::envcheck::has_upstream(),
+        "disk/upstream 未取证前必须保持未接线(缺件档才是诚实态)"
+    );
+}
+
+/// envcheck 探测件的真机判据(**只读**:只跑 `<tool> --version` 一类自报版本,零写、零安装、零出网)。
+#[test]
+fn envcheck_detect_reports_four_states_without_collapsing() {
+    use bg_modules::envcheck::{self, collect::Engine};
+    let eng = Engine::with_detect(Arc::new(bootstrap::EnvDetectProbe));
+    let v = envcheck::collect::reply(&eng, "tools.detect", &serde_json::json!({}))
+        .expect("探测档的回执不该是错误");
+    let tools = v["tools"].as_array().expect("必须带工具表");
+    assert!(
+        tools.len() >= 10,
+        "十家工具一家不许少(拿到 {} 行)",
+        tools.len()
+    );
+    let mut keys = std::collections::BTreeSet::new();
+    for t in tools {
+        // 键名跟着方言层走:`ToolView::to_json` 交的是 `status`(+ `statusLabel`)。
+        // 判据若读一个不存在的键会拿到空串,那就成了"看着在断言、其实在比空值"。
+        let k = t["status"].as_str().unwrap_or("");
+        assert!(
+            matches!(k, "installed" | "unreadable" | "missing" | "probe-failed"),
+            "四态之外不许出现第三种说法,拿到:{k:?}"
+        );
+        keys.insert(k.to_string());
+        // 装着的必须有版本号;没装的必须没有 —— 两边都不许用空串冒充
+        if k == "installed" {
+            assert!(
+                !t["version"].as_str().unwrap_or("").is_empty(),
+                "installed 却没有版本号:{t}"
+            );
+        }
+        assert!(
+            !t["statusLabel"].as_str().unwrap_or("").is_empty(),
+            "每一档都要有一句人话(屏上不靠 hint 兜底):{t}"
+        );
+    }
+    // 本机 git/go/node 之类至少有一家装着、一家没装:两档同时在场才算这条闸不是空转
+    assert!(
+        keys.len() >= 2,
+        "本机不可能十家全同一种状态(拿到 {keys:?})—— 只测出一档说明判据空转"
+    );
+    // 未接线态仍然可达:探测件没注进来时必须回缺件清单,而不是空表
+    let d = envcheck::collect::reply(&Engine::detached(), "tools.detect", &serde_json::json!({}))
+        .expect("未接线是缺件回执,不是错误");
+    assert!(
+        d.to_string().contains("未接线") || d["missing"].is_array(),
+        "缺件回执必须点名缺什么:{d}"
     );
 }
 
@@ -141,7 +200,10 @@ fn wifi_probe_answers_with_one_of_the_four_states() {
         e.contains("未接线") && e.contains("query_profiles"),
         "拒语要说清缺的是哪件取数件,收到:{e}"
     );
-    assert!(!e.contains(verdict), "缺件话术里不许混进真档位词:{e} vs {verdict}");
+    assert!(
+        !e.contains(verdict),
+        "缺件话术里不许混进真档位词:{e} vs {verdict}"
+    );
 }
 
 /// sysinfo 装配根取数件的真机判据（**只读**：读注册表与 WinAPI，零写、零出网、零起进程）。

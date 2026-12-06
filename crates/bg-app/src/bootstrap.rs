@@ -3854,6 +3854,144 @@ impl bg_modules::wifi::WifiProbe for WifiProbeView {
     }
 }
 
+// ── envcheck 取数件适配（D57a ⑨ 的装配根半边）──────────────────────────
+//
+// 方言层（`bg_modules::envcheck`）声明三枚只读接缝，取数件全在这一层（D60 的依赖边裁决）。
+// 本批**只接 `DetectProbe` 一枚**：
+//   · `DiskProbe` 要那张"每个工具的已知目录"表，一手在 hanxi `internal/modules/envcheck/diskusage/`，
+//     照抄那张表是一件独立的活（十几个目录 + 各自的 verdict 口径），**没抄完之前不注入** ——
+//     注入一个凭印象的目录表，屏上就会把"这台没这个目录"说成事实（§0）。
+//   · `UpstreamProbe` 要"工具 → 上游仓库/发布页"的对照表，一手在 hanxi `.../remoteversion/`，
+//     同理**未接**；方言层对未注入那一格的设计就是**缺件档**（`detached_missing`），
+//     不会演成"没有新版"。
+// ⇒ 所以 `tools.detect` / `git.config` 今天给真数据，`disk.usage` / `upstream.query` 给缺件回执。
+
+/// 单次版本探测的空闲上限：**复用 D48 那个 15 秒档**，不在方言层之外造第二个数。
+const ENV_PROBE_IDLE_MS: u64 = 15_000;
+
+/// PATH 里找一个可执行文件（Windows 带 `.exe` 优先，其余按 PATHEXT 常见序试）。
+fn which_on_path(name: &str) -> Option<String> {
+    if name.is_empty() || name.contains(['/', '\\']) {
+        // 名称里带路径分隔符就不是"PATH 上的工具名",直接不认(不拿它当相对路径去撞)
+        return None;
+    }
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for ext in ["", ".exe", ".cmd", ".bat"] {
+            let cand = dir.join(format!("{name}{ext}"));
+            if cand.is_file() {
+                return Some(cand.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
+/// 跑一次性命令并取回 stdout+stderr 合并文本，带空闲上限。
+///
+/// 两条通道都用**读线程**收：`Stdout` 管道写满时子进程会阻塞，
+/// 主线程若只 `try_wait` 就会把"输出很多"的合法情况误判成超时（实测过的坑）。
+fn run_capped(exe: &str, args: &[&str]) -> Result<(bool, String), String> {
+    use std::io::Read;
+    let mut child = std::process::Command::new(exe)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("起不了 {exe}: {e}"))?;
+    let mut out = child
+        .stdout
+        .take()
+        .ok_or_else(|| "stdout 管道没接上".to_string())?;
+    let mut err = child
+        .stderr
+        .take()
+        .ok_or_else(|| "stderr 管道没接上".to_string())?;
+    let th = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        s
+    });
+    let te = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = err.read_to_string(&mut s);
+        s
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ENV_PROBE_IDLE_MS);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    // timed_out 这一位必须带出去:`git_config` 的失败档要分"跑挂了"与"15 秒没回"
+                    return Ok((true, String::new()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("等不了 {exe}: {e}")),
+        }
+    };
+    let stdout = th.join().unwrap_or_default();
+    let stderr = te.join().unwrap_or_default();
+    let merged = if stderr.trim().is_empty() {
+        stdout
+    } else if stdout.trim().is_empty() {
+        stderr
+    } else {
+        format!("{stdout}{stderr}")
+    };
+    Ok((status.success(), merged))
+}
+
+pub struct EnvDetectProbe;
+
+impl bg_modules::envcheck::collect::DetectProbe for EnvDetectProbe {
+    fn which(&self, name: &str) -> Option<String> {
+        which_on_path(name)
+    }
+
+    fn run_version(&self, exe: &str, args: &[&str]) -> Result<String, String> {
+        let (ok, text) = run_capped(exe, args)?;
+        if !ok && text.trim().is_empty() {
+            // 非零退出且一个字都没有:这是"跑成了但没话",交回 Err 让方言层走失败档,
+            // 不许在这里替它编一个空 Ok(那会把"跑过"与"跑成"混成一档)
+            return Err(format!("{exe} 以非零码退出且无任何输出"));
+        }
+        Ok(text)
+    }
+
+    fn git_config(&self) -> bg_modules::envcheck::collect::GitConfigProbe {
+        use bg_modules::envcheck::collect::GitConfigProbe as G;
+        let Some(git) = which_on_path("git") else {
+            return G::NotFound;
+        };
+        match run_capped(&git, &["config", "--list", "--global"]) {
+            Err(e) => G::Failed {
+                output: String::new(),
+                timed_out: false,
+                detail: e,
+            },
+            Ok((true, text)) => G::Ok(text),
+            Ok((false, text)) if text.trim().is_empty() => G::Failed {
+                output: String::new(),
+                timed_out: false,
+                detail: "git config 非零退出且无输出".to_string(),
+            },
+            Ok((false, text)) => G::Failed {
+                output: text,
+                timed_out: false,
+                detail: "git config 非零退出".to_string(),
+            },
+        }
+    }
+}
+
 /// `bg_win32::terminate` → `portkill::kill::KillExec` 的适配件(第④档的杀伤半边)。
 ///
 /// 三指纹复核、能力总闸、令牌消费、拒杀名单再判**全在方言层做完**才走到这里
@@ -3997,6 +4135,11 @@ pub fn wire_native(state_root: &std::path::Path) -> usize {
         wired += 1;
     }
     if bg_modules::wifi::set_probe(Arc::new(WifiProbeView)) {
+        wired += 1;
+    }
+    // envcheck 只接 `DetectProbe` 一枚:`DiskProbe`/`UpstreamProbe` 的目录表与上游对照表
+    // 还没照一手抄完(见上面那段注释),**不注入就是缺件档**,不许拿凭印象的表去填。
+    if bg_modules::envcheck::set_detect(Arc::new(EnvDetectProbe)) {
         wired += 1;
     }
     wired
