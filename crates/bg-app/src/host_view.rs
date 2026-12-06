@@ -2944,6 +2944,19 @@ mod nav_presentation_tests {
         // 登记在案的裁剪偏离(理由见 bg-modules/src/registry.rs 同处注释与 portkill/spec.rs 头注)
         description: "按端口定位占用进程 —— 查询档只读",
     };
+    const CROSSDESK: CatalogEntry = CatalogEntry {
+        id: "crossdesk",
+        // 与真 ENTRY 逐字同值(`bg-modules/src/crossdesk/spec.rs` 的 ENTRY)——由镜像闸钉着
+        name_cn: "CrossDesk 远程桌面",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &["crossdesk", "远程桌面", "yuancheng", "remote", "desktop"],
+        hidden: false,
+        // 分组证据:hanxi 零命中本家 ⇒ 取 rustdesk 同族(rustdesk 在 catalog.go 归 network);
+        // 取材口径的登记偏离见 `bg-modules/src/registry.rs` 的 description 抽样处
+        category: "network",
+        description: "一款支持 Web 客户端访问的轻量级跨平台远程桌面软件",
+    };
     const PICLITE: CatalogEntry = CatalogEntry {
         id: "piclite",
         // 与真 ENTRY 逐字同值(bg-modules/src/piclite/spec.rs 的 ENTRY)
@@ -2998,6 +3011,7 @@ mod nav_presentation_tests {
             &SYSINFO,
             &PORTKILL,
             &PICLITE,
+            &CROSSDESK,
             &HEUKMS,
             &TOYS,
         ]
@@ -3124,7 +3138,7 @@ mod nav_presentation_tests {
         };
         assert_eq!(
             by("network"),
-            ["flclash", "frpc", "piik"],
+            ["crossdesk", "flclash", "frpc", "piik"],
             "同组按 id 字典序;piik 是 headless 服务但归网络组(catalog.go:382 单证)"
         );
         assert_eq!(
