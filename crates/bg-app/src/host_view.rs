@@ -2625,6 +2625,13 @@ pub struct NativePageDesc {
     pub auto_query: bool,
     /// 刷新钮的话术(单源在此,泵与 UI 都不另写)。
     pub refresh_label: &'static str,
+    /// 有输入区时,刷新重查要回填的**参数键名**(照本家 `reply` 里 `args.get(...)` 的那一枚);
+    /// 空串 = 这一页的查询不带参数(整份 args 就是 `{}`)。
+    ///
+    /// 为什么这位在装配根:泵原来在 `native-refresh` 那一支把键名**硬编成 `port`** ——
+    /// 那是 portkill 的形状,lan 的输入区(键名 `target`)一按刷新就发错 args(本轮翻 wsl 出口时
+    /// 顺手抓到的现行案例)。形状在装配根单源,泵只搬运,不再按模块猜。
+    pub arg_key: &'static str,
 }
 
 /// 在册自建模块的页面描述。**判据 = 注册表里的 `kind`**,不是 id 名单:
@@ -2639,6 +2646,8 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
             input_label: "",
             auto_query: true,
             refresh_label: "重新采集",
+            // 无输入区 ⇒ 刷新不带任何参数(args 恒 `{}`)
+            arg_key: "",
         }),
         "envcheck" => Some(NativePageDesc {
             plan_method: "env.plan",
@@ -2648,6 +2657,8 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
             input_label: "",
             auto_query: true,
             refresh_label: "重新检测",
+            // 无输入区 ⇒ 刷新不带任何参数(args 恒 `{}`)
+            arg_key: "",
         }),
         "publicip" => Some(NativePageDesc {
             plan_method: "ip.plan",
@@ -2658,6 +2669,8 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
             // 显式出口是页头那颗「重新查询」(native-refresh)
             auto_query: false,
             refresh_label: "重新查询",
+            // 无输入区 ⇒ 刷新不带任何参数(args 恒 `{}`)
+            arg_key: "",
         }),
         "lan" => Some(NativePageDesc {
             plan_method: "lan.plan",
@@ -2666,6 +2679,8 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
             input_label: "目标网段（仅私有网段，如 192.168.1.0/24）",
             auto_query: false,
             refresh_label: "重新扫描",
+            // lan 的输入区回填 `target`(方言层 `args.get("target")`)
+            arg_key: "target",
         }),
         "wifi" => Some(NativePageDesc {
             plan_method: "wifi.plan",
@@ -2675,6 +2690,8 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
             input_label: "",
             auto_query: true,
             refresh_label: "重新枚举",
+            // 无输入区 ⇒ 刷新不带任何参数(args 恒 `{}`)
+            arg_key: "",
         }),
         "wsl" => Some(NativePageDesc {
             plan_method: "wsl.plan",
@@ -2685,6 +2702,8 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
             // 只读取数、零出网、不经授权闸(sysinfo/wifi/envcheck 同判)⇒ 打开页面就列
             auto_query: true,
             refresh_label: "重新枚举",
+            // 无输入区 ⇒ 刷新不带任何参数(args 恒 `{}`)
+            arg_key: "",
             // **屏上今天只有列表这一条出口**:`wsl.start`/`wsl.stop` 两颗钮未做 ——
             // 结果表页没有行内动作机制(只有 query/refresh/copy 三条回调),输入区那条通用路
             // 还把参数键硬编成 `port`(pump.rs:1373-1383),给 wsl 用就是发错形状。
@@ -2699,6 +2718,11 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
             // Network 档默认关:打开页面就自动查只会把"没授权"当首屏(publicip 同口径)
             auto_query: false,
             refresh_label: "重新扫描",
+            // **屏上今天也没有扫描出口**:本家的 `portscan.scan` 要两枚参数
+            // (`target` + `ports`,mod.rs:184-185),而结果表页的输入区只有一格 ⇒
+            // 不做"一个框塞两个参数"的假形状(那是拿分隔符打包,见 `arg_key` 字段注)。
+            // 今天能用的路 = RPC(`portscan.scan` 带 target/ports)。账并到 D69 续条。
+            arg_key: "",
         }),
         "portkill" => Some(NativePageDesc {
             plan_method: "port.plan",
@@ -2708,6 +2732,8 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
             input_label: "端口号（1-65535）",
             auto_query: false,
             refresh_label: "重新查询",
+            // portkill 的输入区回填 `port`(方言层 `args.get("port")`)
+            arg_key: "port",
         }),
         _ => None,
     }

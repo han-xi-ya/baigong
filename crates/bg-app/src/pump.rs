@@ -378,8 +378,77 @@ struct NativePage {
     report: Option<serde_json::Value>,
 }
 
+/// 行内动作(D69,2026-12-07):三段原文 —— 屏上文案、点下去发哪个方法、带哪个参数键值。
+/// 全部来自**下发数据**,泵与组件都不发明:方法名是方言层声明过的那颗,参数值是上游/机主给的名字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowAction {
+    pub label: String,
+    pub method: String,
+    pub arg_key: String,
+    pub arg_value: String,
+}
+
 /// 结果表的一行(纯数据档,便于离线判据;上屏时才折成 `ui_lib::NativeRow`)。
-type NativeCell = (String, String, i32);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeCell {
+    pub key: String,
+    pub value: String,
+    pub tone: i32,
+    /// 空 = 这一行没有动作钮(在册前五家的形状零变化)
+    pub actions: Vec<RowAction>,
+}
+
+impl NativeCell {
+    fn new(key: String, value: String, tone: i32) -> Self {
+        Self {
+            key,
+            value,
+            tone,
+            actions: Vec::new(),
+        }
+    }
+    fn with_actions(key: String, value: String, tone: i32, actions: Vec<RowAction>) -> Self {
+        Self {
+            key,
+            value,
+            tone,
+            actions,
+        }
+    }
+}
+
+/// 下发 JSON 的一行里带的动作钮。契约 = `actions: [{label, method, argKey, argValue}]`。
+/// 三段(label/method/argKey)**缺一律丢这一颗** —— 宁可不长钮,也不长一颗
+/// "点了不知道发什么"的钮;`argValue` 允许空串(有的动作本来无参,如"重新列出")。
+fn row_actions(row: &serde_json::Value) -> Vec<RowAction> {
+    let Some(o) = row.as_object() else {
+        return Vec::new();
+    };
+    let Some(list) = o.get("actions").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|a| {
+            let o = a.as_object()?;
+            let label = o.get("label").and_then(|v| v.as_str())?;
+            let method = o.get("method").and_then(|v| v.as_str())?;
+            let arg_key = o.get("argKey").and_then(|v| v.as_str())?;
+            if label.is_empty() || method.is_empty() || arg_key.is_empty() {
+                return None;
+            }
+            Some(RowAction {
+                label: label.to_string(),
+                method: method.to_string(),
+                arg_key: arg_key.to_string(),
+                arg_value: o
+                    .get("argValue")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+            })
+        })
+        .collect()
+}
 /// 分段条的一项。`count = -1` 是"不知道",与 `0`(确实没有)必须分得开。
 type NativeTab = (String, i64, bool);
 
@@ -516,7 +585,11 @@ fn project_sysinfo(
         }
         Some(V::Array(rows)) => {
             if rows.is_empty() {
-                cells.push(("本段".to_string(), "这一段交回来 0 行".to_string(), 1));
+                cells.push(NativeCell::new(
+                    "本段".to_string(),
+                    "这一段交回来 0 行".to_string(),
+                    1,
+                ));
             }
             for (i, row) in rows.iter().enumerate() {
                 let Some(obj) = row.as_object() else { continue };
@@ -536,13 +609,18 @@ fn project_sysinfo(
                 } else {
                     0
                 };
-                cells.push((head, parts.join(" · "), row_tone));
+                cells.push(NativeCell::with_actions(
+                    head,
+                    parts.join(" · "),
+                    row_tone,
+                    row_actions(row),
+                ));
             }
         }
         Some(V::Object(o)) => {
             for (label, v) in ordered_cells(o) {
                 let (text, t) = fact_cell(&v);
-                cells.push((label, text, t));
+                cells.push(NativeCell::new(label, text, t));
                 if t > tone {
                     tone = t;
                 }
@@ -652,10 +730,11 @@ fn project_portkill(
                     parts.push(format!("属主档位 {tier}：{says}"));
                 }
             }
-            cells.push((
+            cells.push(NativeCell::with_actions(
                 head,
                 parts.join(" · "),
                 if row_is_complete(o) { 0 } else { 1 },
+                row_actions(o),
             ));
         }
     }
@@ -664,7 +743,7 @@ fn project_portkill(
     if fn_ > 0 {
         tabs.push(("未能读取的表源".to_string(), fn_ as i64, true));
         for f in failed.into_iter().flatten() {
-            cells.push((
+            cells.push(NativeCell::new(
                 format!(
                     "未能读取 {}",
                     f.get("route").and_then(|v| v.as_str()).unwrap_or("?")
@@ -682,7 +761,7 @@ fn project_portkill(
         if !missing.is_empty() {
             tabs.push(("缺件清单".to_string(), missing.len() as i64, true));
             for m in missing {
-                cells.push(("缺件".to_string(), fact_text(m), 1));
+                cells.push(NativeCell::new("缺件".to_string(), fact_text(m), 1));
             }
         }
     }
@@ -917,11 +996,23 @@ fn set_sections(model: &Rc<VecModel<ui_lib::NativeSection>>, tabs: &[NativeTab])
 
 fn set_rows(model: &Rc<VecModel<ui_lib::NativeRow>>, cells: &[NativeCell]) {
     model.clear();
-    for (key, value, tone) in cells {
+    for c in cells {
         model.push(ui_lib::NativeRow {
-            key: key.clone().into(),
-            value: value.clone().into(),
-            tone: *tone,
+            key: c.key.clone().into(),
+            value: c.value.clone().into(),
+            tone: c.tone,
+            actions: {
+                let m = std::rc::Rc::new(slint::VecModel::<ui_lib::NrRowAction>::default());
+                for a in &c.actions {
+                    m.push(ui_lib::NrRowAction {
+                        label: a.label.clone().into(),
+                        method: a.method.clone().into(),
+                        arg_key: a.arg_key.clone().into(),
+                        arg_value: a.arg_value.clone().into(),
+                    });
+                }
+                slint::ModelRc::from(m)
+            },
         });
     }
 }
@@ -1027,9 +1118,12 @@ fn native_query(win: &AppWindow, models: &UiModels, module: &str, text: &str) {
         // 无输入区 ⇒ 刷新就是按默认档重采一次
         serde_json::json!({ "level": "overview" })
     } else {
-        // 端口一类的参数**原样送**给方言层,由它判合法并给拒语(判据单源在 spec::parse_port_arg);
+        // 参数**原样送**给方言层,由它判合法并给拒语(判据单源在 spec::parse_port_arg);
         // 泵自己转数字就是把校验做两处,两边一旦漂了就是屏上与引擎各说一套。
-        serde_json::json!({ "port": text.trim() })
+        // 键名取装配根的形状位(2026-12-07 修:原先硬编 `port`,那是 portkill 的形状 ——
+        // lan 的输入区键名是 `target`,按查询钮就发成缺参,屏上表现是"点了没反应"。
+        // 同一份错误在 `native-refresh` 那一支还有第二处,一起修掉,不留"同一规则写两遍"。)
+        serde_json::json!({ desc.arg_key: text.trim() })
     };
     let cmd = Command::Module {
         module: module.to_string(),
@@ -1040,6 +1134,43 @@ fn native_query(win: &AppWindow, models: &UiModels, module: &str, text: &str) {
         let mut p = page.borrow_mut();
         p.native.busy = false;
         p.native.banner = format!("查询投递失败：{e}").into();
+        p.native.banner_tone = 2;
+        bind_native(win, &p);
+    }
+}
+
+/// 行内动作的泵侧落点(D69,2026-12-07):三段原文折成 `Command::Module{method, args:{key:value}}`
+/// 投出去。三条纪律:
+/// ① **只搬运不判定** —— 方法在不在本家动词表内、参数形状合不合法,都是方言层 `reply` 的
+///    机械拒(判据在那边);泵预演一遍就是第二套判据,两边迟早漂。
+/// ② 参数值**原样带上**(不 trim、不改写):trim 与形状闸归方言层,那里有拒语词表兜着。
+/// ③ 投递失败必须现形(同 `native_query`:busy 落下 + 告警条 + tone=2),不许静默丢。
+fn native_row_action(
+    win: &AppWindow,
+    models: &UiModels,
+    module: &str,
+    method: &str,
+    arg_key: &str,
+    arg_value: &str,
+) {
+    if module.is_empty() || method.is_empty() || arg_key.is_empty() {
+        // 三段里任何一段为空都不许投出去:那是一颗"点了不知道发什么"的钮,
+        // 组件侧已经把这种钮丢掉了(row_actions 的三段齐全闸),这里再兜一道是防御,
+        // 不是第二套判据 —— 它不解释语义,只拒绝畸形投递。
+        return;
+    }
+    let page = models.page(module);
+    page.borrow_mut().native.busy = true;
+    bind_native(win, &page.borrow());
+    let cmd = Command::Module {
+        module: module.to_string(),
+        method: method.to_string(),
+        args: serde_json::json!({ arg_key: arg_value }),
+    };
+    if let Err(e) = models.tx.try_send(cmd) {
+        let mut p = page.borrow_mut();
+        p.native.busy = false;
+        p.native.banner = format!("动作投递失败：{e}").into();
         p.native.banner_tone = 2;
         bind_native(win, &p);
     }
@@ -1220,6 +1351,24 @@ pub fn wire_commands(win: &AppWindow, core: &Core, models: &UiModels) {
     // 闭包是 'static 的,拿不到 `&Core` ⇒ 把注册表这一份 Arc 克隆进来。
     let registry = Arc::clone(&core.registry);
     let models = models.clone();
+    // 行内动作(D69):三段原文单独一条回调,**不塞进 `command` 的 arg/ctx** ——
+    // 参数值是机主/上游给的名字(发行版名、工具名),拿分隔符打包就是给注入开门。
+    {
+        let weak = win.as_weak();
+        let models = models.clone();
+        win.on_native_row_action(move |method, arg_key, arg_value| {
+            let Some(win) = weak.upgrade() else { return };
+            let module = win.get_current_module().to_string();
+            native_row_action(
+                &win,
+                &models,
+                &module,
+                method.as_str(),
+                arg_key.as_str(),
+                arg_value.as_str(),
+            );
+        });
+    }
     win.on_command(move |name, module, arg, ctx| {
         let Some(win) = weak.upgrade() else { return };
         match name.as_str() {
@@ -1369,17 +1518,20 @@ pub fn wire_commands(win: &AppWindow, core: &Core, models: &UiModels) {
                 let Some(desc) = host_view::native_page(module.as_str()) else {
                     return;
                 };
-                let args = if desc.input_label.is_empty() {
+                let args = if desc.input_label.is_empty() || desc.arg_key.is_empty() {
                     serde_json::json!({})
                 } else {
-                    // 有输入区时刷新沿用页面上已有的那份输入(不悄悄换目标)
+                    // 有输入区时刷新沿用页面上已有的那份输入(不悄悄换目标);
+                    // **参数键名取装配根的形状位**,泵不再硬编 `port`(那是 portkill 的形状,
+                    // lan 的输入区键名是 `target` —— 硬编时刷新发过去就是缺参,屏上表现为
+                    // "按了没反应"),见 `host_view::NativePageDesc::arg_key` 字段注。
                     let text = models
                         .page(module.as_str())
                         .borrow()
                         .native
                         .input_text
                         .to_string();
-                    serde_json::json!({ "port": text.trim() })
+                    serde_json::json!({ desc.arg_key: text.trim() })
                 };
                 let page = models.page(module.as_str());
                 page.borrow_mut().native.busy = true;
@@ -4071,19 +4223,50 @@ mod tests {
             "cpu":{"name":"Intel X","mhz":{"absent":"采集不到"}},"disk":[]},"errors":[]}"#);
         let (tabs, cells, _, _, _) = project_sysinfo(Some(&plan2()), &report, 0);
         assert_eq!(tabs[0].1, 1, "单值段有一行就是 1");
-        let by_key: Vec<&str> = cells.iter().map(|c| c.0.as_str()).collect();
+        let by_key: Vec<&str> = cells.iter().map(|c| c.key.as_str()).collect();
         assert_eq!(
             by_key,
             ["型号", "主频"],
             "表题必须取计划屏的 label,泵不另写一份"
         );
-        assert_eq!(cells[0].1, "Intel X");
-        assert_eq!(cells[0].2, 0);
+        assert_eq!(cells[0].value, "Intel X");
+        assert_eq!(cells[0].tone, 0);
         assert_eq!(
-            cells[1],
+            (cells[1].key.clone(), cells[1].value.clone(), cells[1].tone),
             ("主频".to_string(), "采集不到".to_string(), 1),
             "缺格必须出声:值位带原因、色档转黄(档案 #17)"
         );
+    }
+
+    /// 行内动作的投影(D69):下发带 `actions` 就折成 `NativeCell.actions`;
+    /// **三段(label/method/argKey)缺一律丢这一颗** —— 宁可不长钮,也不长一颗
+    /// "点了不知道发什么"的钮。`argValue` 允许空(有的动作本来无参)。
+    #[test]
+    fn row_actions_project_and_incomplete_ones_are_dropped() {
+        let report = v(r#"{"level":"overview","sections":{"cpu":{},"disk":[
+            {"name":"C:","fs":"NTFS","actions":[
+                {"label":"启动","method":"wsl.start","argKey":"name","argValue":"Debian"},
+                {"label":"缺方法","argKey":"name","argValue":"Debian"},
+                {"label":"缺键","method":"wsl.stop","argValue":"Debian"},
+                {"label":"","method":"wsl.stop","argKey":"name","argValue":"x"},
+                {"label":"空参数也合法","method":"wsl.list","argKey":"level","argValue":""}
+            ]},
+            {"name":"D:","fs":"NTFS"}]},"errors":[]}"#);
+        let (_, cells, _, _, _) = project_sysinfo(Some(&plan2()), &report, 1);
+        assert_eq!(cells.len(), 2);
+        let acts = &cells[0].actions;
+        assert_eq!(
+            acts.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(),
+            ["启动", "空参数也合法"],
+            "三段不齐的三颗必须被丢掉,合法的合法两颗留下:{acts:?}"
+        );
+        assert_eq!(acts[0].method, "wsl.start");
+        assert_eq!(acts[0].arg_key, "name");
+        assert_eq!(acts[0].arg_value, "Debian");
+        // 空 label 那颗被丢掉(长了也是一张没有字的脸);空 argValue 允许(无参动作)
+        assert_eq!(acts[1].arg_value, "", "argValue 允许空串(无参动作)");
+        assert_eq!(acts[1].method, "wsl.list");
+        assert!(cells[1].actions.is_empty(), "没有 actions 键的行零钮");
     }
 
     #[test]
@@ -4092,10 +4275,14 @@ mod tests {
             {"name":"C:","fs":"NTFS"},{"name":"D:","fs":{"absent":"采集不到"}}]},"errors":[]}"#);
         let (_, cells, _, _, _) = project_sysinfo(Some(&plan2()), &report, 1);
         assert_eq!(cells.len(), 2);
-        assert_eq!(cells[0].0, "C:", "行首要拿得到对象自己的名字");
-        assert_eq!(cells[0].1, "盘符：C: · 文件系统：NTFS");
-        assert_eq!(cells[0].2, 0);
-        assert_eq!(cells[1].2, 1, "行里有一格没采到 ⇒ 整行转黄,不许装绿");
+        assert_eq!(cells[0].key, "C:", "行首要拿得到对象自己的名字");
+        assert_eq!(cells[0].value, "盘符：C: · 文件系统：NTFS");
+        assert_eq!(cells[0].tone, 0);
+        assert_eq!(cells[1].tone, 1, "行里有一格没采到 ⇒ 整行转黄,不许装绿");
+        assert!(
+            cells[0].actions.is_empty(),
+            "sysinfo 的行不带动作钮 ⇒ 下发没有 actions 时一个都不许凭空长出来"
+        );
     }
 
     #[test]
@@ -4106,7 +4293,7 @@ mod tests {
         );
         let (tabs, cells, _, _, empty) = project_sysinfo(None, &report, 0);
         assert_eq!(tabs[0].0, "cpu", "没有计划屏时用原始键,不许瞎猜中文");
-        assert_eq!(cells[0].0, "name");
+        assert_eq!(cells[0].key, "name");
         assert!(
             empty.contains("字段表未到"),
             "退回原始键名这件事必须让机主看见:{empty}"
@@ -4130,13 +4317,13 @@ mod tests {
             ("未能读取的表源".to_string(), 1, true),
             "失败路要单独成段并在分段条上现形"
         );
-        assert_eq!(cells[0].0, "pid 4321 · svc.exe");
+        assert_eq!(cells[0].key, "pid 4321 · svc.exe");
         assert!(
-            cells[0].1.contains("镜像路径 C:\\x.exe"),
+            cells[0].value.contains("镜像路径 C:\\x.exe"),
             "值原文要能复制:{:?}",
-            cells[0].1
+            cells[0].value
         );
-        assert_eq!(cells[1].2, 2, "失败路是红档,不是黄档");
+        assert_eq!(cells[1].tone, 2, "失败路是红档,不是黄档");
         assert!(
             banner.contains("尽力清单"),
             "话术逐字来自回执 says:{banner}"
@@ -4157,7 +4344,7 @@ mod tests {
         assert_eq!(tabs[0].1, 0, "未接线时占用段是真的 0 行");
         assert_eq!(tabs[1].0, "缺件清单");
         assert_eq!(
-            cells[cells.len() - 1].1,
+            cells[cells.len() - 1].value,
             "装配根注入 PortProbe",
             "缺什么要逐条上屏"
         );
@@ -4171,16 +4358,16 @@ mod tests {
             "failedRoutes":[]}"#,
         );
         let (_, cells, _, _, _) = project_portkill(&denied);
-        assert_eq!(cells[0].2, 1, "档位不是 full ⇒ 行转黄,不许装成完整事实");
+        assert_eq!(cells[0].tone, 1, "档位不是 full ⇒ 行转黄,不许装成完整事实");
         assert!(
-            cells[0].1.contains("普通权限读不到"),
+            cells[0].value.contains("普通权限读不到"),
             "档位话术整句带上屏:{:?}",
-            cells[0].1
+            cells[0].value
         );
         assert!(
-            !cells[0].1.contains("镜像路径"),
+            !cells[0].value.contains("镜像路径"),
             "读不到的格子不许被折成一句空串冒充:{:?}",
-            cells[0].1
+            cells[0].value
         );
     }
 

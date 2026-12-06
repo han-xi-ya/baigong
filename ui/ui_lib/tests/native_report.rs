@@ -23,7 +23,7 @@ use slint::{Color, ComponentHandle, LogicalSize, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use ui_lib::{NativeReportProbe, NativeRow, NativeSection, Theme};
+use ui_lib::{NativeReportProbe, NativeRow, NativeSection, NrRowAction, Theme};
 
 fn rows(v: &[(&str, &str, i32)]) -> ModelRc<NativeRow> {
     ModelRc::from(Rc::new(VecModel::from(
@@ -32,6 +32,8 @@ fn rows(v: &[(&str, &str, i32)]) -> ModelRc<NativeRow> {
                 key: (*k).into(),
                 value: (*val).into(),
                 tone: *tone,
+                // 现有判据的行都不带动作钮(空 model ⇒ 一行一颗都不长)
+                actions: slint::ModelRc::default(),
             })
             .collect::<Vec<_>>(),
     )))
@@ -130,6 +132,7 @@ fn native_report_page_shape_and_gates() {
         query: RefCell::new(Vec::new()),
         copy: RefCell::new(Vec::new()),
     });
+    let acts: Rc<RefCell<Vec<(String, String, String)>>> = Rc::new(RefCell::new(Vec::new()));
     {
         let r = rec.clone();
         p.on_section_selected(move |i| r.sel.borrow_mut().push(i));
@@ -138,6 +141,13 @@ fn native_report_page_shape_and_gates() {
         let r = rec.clone();
         p.on_copy_value(move |k, v| {
             r.copy.borrow_mut().push((k.to_string(), v.to_string()));
+        });
+        // 行内动作(D69)的记录器:与上面三条同一条注册链,同一个窗(本文件的硬约束:
+        // winit 事件循环每进程只能起一次 ⇒ 不能为这条另开一个 `#[test]`)
+        let r = acts.clone();
+        p.on_row_action(move |m, k, v| {
+            r.borrow_mut()
+                .push((m.to_string(), k.to_string(), v.to_string()));
         });
     }
     let win = p.window();
@@ -507,6 +517,71 @@ fn native_report_page_shape_and_gates() {
         let (_, _, cp) = rec.take();
         assert_eq!(cp.len(), 1, "一次复制必须恰好发一次 copy_value");
         assert_eq!(cp[0].1, long, "长值复制必须完整(含中文/\\n/制表)");
+    }
+
+    // ══════════════ §11 行内动作钮(D69,2026-12-07)══════════════
+    // 屏上那颗钮与判据入口调的是**同一个函数**(`act-row(i, which)`),所以这里验的
+    // 就是那颗钮真正会做的事,不是替身路径。三条:
+    // ① 有动作的行:两颗钮各发一次 `row_action`,三段原文一字不改;
+    // ② 空数组的行(which=0 越界)⇒ 一个号都不发 —— 不发明不存在的钮;
+    // ③ 行越界 / which 越界 / 负下标同样静默 —— 屏上按不到的东西不该能产生投递。
+    {
+        let mk = |label: &str, method: &str, key: &str, val: &str| NrRowAction {
+            label: label.into(),
+            method: method.into(),
+            arg_key: key.into(),
+            arg_value: val.into(),
+        };
+        let two = ModelRc::from(Rc::new(VecModel::from(vec![
+            mk("启动", "wsl.start", "name", "Debian"),
+            mk("停止", "wsl.stop", "name", "Debian"),
+        ])));
+        let none = ModelRc::from(Rc::new(VecModel::<NrRowAction>::default()));
+        p.set_rows(ModelRc::from(Rc::new(VecModel::from(vec![
+            NativeRow {
+                key: "Debian".into(),
+                value: "Running".into(),
+                tone: 0,
+                actions: two,
+            },
+            NativeRow {
+                key: "Ubuntu".into(),
+                value: "Stopped".into(),
+                tone: 0,
+                actions: none,
+            },
+        ]))));
+        p.invoke_probe_row_action(0, 0);
+        assert_eq!(
+            acts.borrow_mut().drain(..).collect::<Vec<_>>(),
+            vec![(
+                "wsl.start".to_string(),
+                "name".to_string(),
+                "Debian".to_string()
+            )],
+            "第一颗钮必须送本行第一个动作的三段原文"
+        );
+        p.invoke_probe_row_action(0, 1);
+        assert_eq!(
+            acts.borrow_mut().drain(..).collect::<Vec<_>>(),
+            vec![(
+                "wsl.stop".to_string(),
+                "name".to_string(),
+                "Debian".to_string()
+            )],
+            "第二颗钮与第一颗走同一个函数,只差 which"
+        );
+        p.invoke_probe_row_action(1, 0);
+        p.invoke_probe_row_action(7, 0);
+        p.invoke_probe_row_action(0, 9);
+        p.invoke_probe_row_action(-1, 0);
+        assert!(
+            acts.borrow().is_empty(),
+            "空动作行/越界下标不许发号:{:?}",
+            *acts.borrow()
+        );
+        // 收尾:把 rows 交回空态,后面的 hide/清账不带着这一屏跑
+        p.set_rows(rows(&[]));
     }
 
     p.hide().expect("hide 失败 = 窗状态机不对");

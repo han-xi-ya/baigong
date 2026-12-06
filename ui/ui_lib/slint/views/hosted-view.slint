@@ -27,6 +27,8 @@ export component HostedView inherits Rectangle {
     callback native-query(text: string);
     callback native-copy(key: string, value: string);
     callback native-refresh();
+    // 行内动作(D69):三段原文(方法名 / 参数键 / 参数值),组件不打包、不拼分隔符
+    callback native-row-action(method: string, arg-key: string, arg-value: string);
 
     callback install(version: string);
     callback uninstall(version: string);
@@ -163,6 +165,7 @@ export component HostedView inherits Rectangle {
         query(t) => { root.native-query(t); }
         copy_value(k, v) => { root.native-copy(k, v); }
         refresh() => { root.native-refresh(); }
+        row_action(m, k, v) => { root.native-row-action(m, k, v); }
     }
 
     // ── 整页三态遮罩(只在「没有任何可用操作」时出现)──

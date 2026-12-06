@@ -131,6 +131,10 @@ export component AppWindow inherits Window {
     // 为什么不是把 version 拼进 arg:那会让 pump 反过来解析字符串猜语义,
     // 而"这个动作要不要版本"的判据在 spec(`ToolAction::scope`),不在 UI 的编码格式里。
     callback command(name: string, module: string, arg: string, ctx: string);
+    /// 自建结果表的**行内动作**(D69,2026-12-07):三段原文单独走一条回调,
+    /// 不塞进 `command` 的 `arg`/`ctx` —— 参数值是机主/上游给的名字,拿分隔符打包
+    /// 就是给注入开门(wsl 的发行版名、envcheck 的工具名都算)。
+    callback native-row-action(method: string, arg-key: string, arg-value: string);
 
     nav := NavRail {
         x: 0; y: 0;
@@ -288,6 +292,7 @@ export component AppWindow inherits Window {
             native-query(t) => { root.command("native-query", root.current_module, t, ""); }
             native-copy(k, v) => { root.command("copy", "", v, ""); }
             native-refresh() => { root.command("native-refresh", root.current_module, "", ""); }
+            native-row-action(m, k, v) => { root.native-row-action(m, k, v); }
         }
         settings := SettingsView {
             visible: root.page == Page.settings;

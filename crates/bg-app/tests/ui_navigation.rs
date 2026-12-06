@@ -1156,6 +1156,9 @@ fn main() {
     // ── N9 尾：运行期图标刷新只改该改的两格 ──
     runtime_icon_paint_scenarios();
 
+    // ── D69 行内动作钮 + 刷新参数键名(2026-12-07 主会话)──
+    native_row_action_scenarios();
+
     println!(
         "ui_navigation: routing, theme persistence, search, clipboard feedback, \
          correlated actions, duplicate suppression, failures, confirmation, \
@@ -1997,4 +2000,92 @@ fn runtime_icon_paint_scenarios() {
         other.has_runtime_icon,
         "给不存在的模块刷像素不许波及别的行"
     );
+}
+/// D69(2026-12-07 主会话)三条:
+/// ① 行内动作钮的三段原文 → `Command::Module{method, args:{key:value}}`,module 取当前页;
+/// ② 三段里 method/argKey 任一为空 ⇒ **不投递**(宁可不发,也不发一颗不知道发什么的号);
+/// ③ 刷新钮回填的**参数键名取装配根的形状位**:lan 是 `target`、portkill 是 `port`。
+///    这一条是抓现行错误抓出来的 —— 泵原来在两个分支都把键名硬编成 `port`(那是
+///    portkill 的形状),lan 的输入区按查询/刷新就发成缺参,屏上表现是"点了没反应"。
+fn native_row_action_scenarios() {
+    let mut ui = Ui::new(8);
+    ui.win.set_current_module("wsl".into());
+    ui.win
+        .invoke_native_row_action("wsl.start".into(), "name".into(), "Debian".into());
+    match ui
+        .commands
+        .try_recv()
+        .expect("行内动作必须投递一条 Module 命令")
+    {
+        Command::Module {
+            module,
+            method,
+            args,
+        } => {
+            assert_eq!(module, "wsl", "module 必须取当前页");
+            assert_eq!(method, "wsl.start");
+            assert_eq!(args["name"], "Debian", "参数三段原样折成 args 的一个键值对");
+        }
+        other => panic!("期望 Command::Module,得 {other:?}"),
+    }
+
+    // ② 畸形三段不投递(空方法名 / 空参数键)
+    for (m, k) in [("", "name"), ("wsl.stop", "")] {
+        ui.win
+            .invoke_native_row_action(m.into(), k.into(), "Debian".into());
+        assert!(
+            ui.commands.try_recv().is_err(),
+            "缺 method/argKey 的动作不该产生投递:{m:?} {k:?}"
+        );
+    }
+
+    // ③ lan:输入区送出 + 刷新沿用,两条都必须回填 `target`(装配根形状位),
+    //    并且**不再**多出 `port`。走的是真路(查询钮 → 刷新钮),不伸手进泵的私有页仓。
+    ui.command("native-query", "lan", "192.168.1.0/24");
+    match ui.commands.try_recv().expect("lan 的查询必须投递一条命令") {
+        Command::Module {
+            module,
+            method,
+            args,
+        } => {
+            assert_eq!((module.as_str(), method.as_str()), ("lan", "lan.scan"));
+            assert_eq!(args["target"], "192.168.1.0/24", "查询钮送的那份输入");
+            assert!(
+                args.get("port").is_none(),
+                "旧代码在这里硬编 `port`(portkill 的形状),这条钉住它不许回来:{args:?}"
+            );
+        }
+        other => panic!("期望 Command::Module,得 {other:?}"),
+    }
+    ui.command("native-refresh", "lan", "");
+    match ui.commands.try_recv().expect("lan 的刷新必须投递一条查询") {
+        Command::Module {
+            module,
+            method,
+            args,
+        } => {
+            assert_eq!((module.as_str(), method.as_str()), ("lan", "lan.scan"));
+            assert_eq!(
+                args["target"], "192.168.1.0/24",
+                "参数键名必须取装配根的形状位,不许按别家的形状硬编"
+            );
+            assert!(
+                args.get("port").is_none(),
+                "旧代码在这里硬编 `port`(portkill 的形状),这条钉住它不许回来:{args:?}"
+            );
+        }
+        other => panic!("期望 Command::Module,得 {other:?}"),
+    }
+
+    // ③' portkill 零差:它的形状位本来就是 `port`(先走一遍真输入,再按刷新)
+    ui.command("native-query", "portkill", "443");
+    let _ = ui.commands.try_recv().expect("portkill 的查询必须投递");
+    ui.command("native-refresh", "portkill", "");
+    match ui.commands.try_recv().expect("portkill 的刷新必须投递") {
+        Command::Module { method, args, .. } => {
+            assert_eq!(method, "port.query");
+            assert_eq!(args["port"], "443");
+        }
+        other => panic!("期望 Command::Module,得 {other:?}"),
+    }
 }

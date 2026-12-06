@@ -395,6 +395,23 @@
 | 编号 | 议题 | 决定 | 理由与代价 |
 |---|---|---|---|
 | **D69** | 自建结果表页（NativeReport）能不能对**某一行**发起动作（wsl 的"启动/停止这个发行版"、后续 envcheck 的"升级这个工具"都是这一形制） | **本轮不做，登记为前置账**。要做的最小形制三件：① 组件加一条 `callback row_action(method: string, key: string)`，钮只在行数据带 `actions[]` 时出；② 装配根 `NativePageDesc` 增加"动作方法表 + 参数键名"两位（**参数键不许再硬编 `port`**，见下）；③ 泵侧把 `Command::Module{method,args}` 的 args 键名按位下发，回执对账沿用 `pending_action` 那套 | 现状实测：`native-report.slint` 只有 `query` / `refresh` / `copy_value` / `section_selected` 四条回调（`:121-125`），**没有行内动作位**；`pump.rs:1373-1383` 的"有输入区就重查"分支把参数键**硬编成 `"port"`** —— 那是 portkill 的形状，任何第二家带输入的自建模块接上去都会发错 args（这条是本轮翻 wsl 出口时顺手抓到的现行案例，与 §6.7"同一规则写两遍"同族）。⇒ 代价如实：**`wsl.start`/`wsl.stop` 两颗钮今天在屏上没有出口**，方言层与取数件齐、RPC 路可发（`wsl.start` 带发行版名），但机主在界面上只能看列表不能启停。不硬做半截 UI |
+
+**D69 办结（2026-12-07 03:5x 主会话，本轮实施）**：三条最小形制全落地，另修掉一条现行错误。
+- 组件：`NativeRow` 加 `actions: [NrRowAction]`（`label/method/argKey/argValue` 四段，**全部来自下发**），
+  行尾按数组长度长钮；新增 `callback row_action(...)` 与判据入口 `probe-row-action(i, which)` ——
+  屏上那颗钮与判据调的是**同一个函数** `act-row(i, which)`（`copy-row` 的同款纪律）。
+- 装配根：`NativePageDesc` 新增 **`arg_key`** 一位（8 家逐个表态）；`host_view::row_actions` 契约 =
+  `actions:[{label,method,argKey,argValue}]`，**三段（label/method/argKey）缺一律丢那颗钮**，
+  `argValue` 允许空（无参动作）。
+- 泵：`native_row_action()` 把三段折成 `Command::Module{method, args:{key:value}}`，
+  **只搬运不判定**（方法与参数形状合法与否归方言层的机械拒）；畸形三段不投递；投递失败必须现形。
+- **顺手修的现行错误**：泵原来在 `native_query` 与 `native-refresh` **两处**把参数键名硬编成 `port`
+  （那是 portkill 的形状）⇒ lan 的输入区键名是 `target`，机主按「查询/重新扫描」就是发成缺参，
+  屏上表现"点了没反应"。现在键名取形状位，两处一起改；判据 `native_row_action_scenarios` 反向钉住
+  "不许再多出 `port`"。这正是 §6.7"同一规则写两遍"那一族的现行案例。
+- **仍未做的两格（不许算进办结）**：① `portscan.scan` 要两枚参数（`target` + `ports`），
+  结果表页只有一格输入区 ⇒ 本家屏上今天**没有扫描出口**，能用的路仍是 RPC；
+  ② 真屏没看过（沿用 §7.3 未证实项 0：机主实例占着体积数，本轮只跑离线判据）。
 
 ## 43. 本轮补充决策 D70（2026-12-07 03:4x 主会话记；**三条都待机主裁决**，本轮按"建议"档实施）
 

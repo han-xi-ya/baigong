@@ -903,3 +903,56 @@ fn legacy_umbrella_grant_authorizes_nothing_but_keeps_the_file_legal() {
     assert_eq!(off["stage"], "gate", "只勾 start 时 stop 必须仍拒:{off}");
     cleanup(&dir);
 }
+
+// ---------------------------------------------------------------------------
+// D69 续条(2026-12-07 主会话):行内动作钮的下发契约 —— 屏上那两颗钮真能发对东西
+// ---------------------------------------------------------------------------
+
+/// 结果表每一行必须带**两颗**钮(启动/停止),且三段齐全:
+/// · `method` ∈ `spec::ACTION_VERBS`(不是字面量第二份)
+/// · `argKey` == `spec::ARG_NAME_KEY`(键名漂了 ⇒ 方言层收到"缺参数",屏上就是"点了没反应")
+/// · `argValue` == 该行原文的发行版名(不重新拼、不 trim —— 执行侧另有字符闸)
+/// 非 `installed` 档没有行 ⇒ 一颗钮都不许长(未装机凭空长出"启动 Debian"就是演)。
+#[test]
+fn rows_carry_two_action_buttons_with_the_dialect_own_keys() {
+    let v = report_list(&installed_view());
+    let rows = v["rows"].as_array().expect("installed 档必须有行");
+    assert_eq!(rows.len(), 2, "本判据吃 installed_view 的两行 fixture");
+    for (i, row) in rows.iter().enumerate() {
+        let acts = row["actions"]
+            .as_array()
+            .expect("每一行都必须带 actions 数组(空数组也不行:两颗钮是这一家的出口)");
+        assert_eq!(acts.len(), 2, "第 {i} 行的钮数不对:{acts:?}");
+        for (j, a) in acts.iter().enumerate() {
+            assert_eq!(
+                a["method"].as_str(),
+                Some(spec::ACTION_VERBS[j]),
+                "第 {i} 行第 {j} 颗钮的方法名与本家动词表漂了:{a}"
+            );
+            assert_eq!(
+                a["argKey"].as_str(),
+                Some(spec::ARG_NAME_KEY),
+                "参数键名必须取 `spec::ARG_NAME_KEY` 单源:{a}"
+            );
+            assert_eq!(
+                a["argValue"].as_str(),
+                row["name"].as_str(),
+                "参数值必须是该行原文的发行版名:{a}"
+            );
+            assert!(
+                !a["label"].as_str().unwrap_or("").is_empty(),
+                "钮不许长一张没有字的脸:{a}"
+            );
+        }
+    }
+    // 非 installed 的三档:零行零钮
+    for verdict in ["vacant", "not-installed", "unreadable"] {
+        let o = view(verdict, "x");
+        let got = report_list(&o);
+        assert_eq!(
+            got["rows"].as_array().map(|a| a.len()).unwrap_or(0),
+            0,
+            "{verdict} 档不该有行,更不该有钮"
+        );
+    }
+}

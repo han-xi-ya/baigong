@@ -605,3 +605,41 @@ clippy bg-modules（lib+guoheview_spec）与 bg-app（lib+tests）**0 条**；fm
 `cargo run -q -p xtask -- gate` → `gate: ALL OK`。
 **仍未证实**：真机启停没跑过（本机唯一在册发行版 Debian 不是靶子）；这条与"屏上没有启停钮"（D69）
 是两件不同的事，别混着销账。
+
+**D69 办结（03:5x 主会话）：结果表页有行内动作了，wsl 的两颗钮第一次真长在屏上**
+四条改动一起落，缺一条就是半截：
+- `native-report.slint`：`NativeRow` 加 `actions: [NrRowAction]`，行尾按数组长度长钮；
+  `callback row_action(method, arg-key, arg-value)` + 出口函数 `act-row(i, which)` +
+  Probe 侧 `probe-row-action(i, which)`（**屏上那颗钮与判据走同一个函数**，同 `copy-row` 纪律）；
+  `NativeReportProbe` 补 `callback row_action` 转发（Rust 侧只能拿到壳件声明的回调）。
+- `hosted-view.slint` / `main.slint`：新增 `callback native-row-action(三段)` 一路透到泵 ——
+  **不塞进 `command` 的 `arg`/`ctx`**：参数值是机主/上游给的名字（发行版名、工具名），
+  拿分隔符打包就是给注入开门。
+- `host_view`：`NativePageDesc` 新增 `arg_key` 一位（8 家逐个表态：portkill `port`、lan `target`、
+  其余无输入区给 `""`）；`pump::row_actions()` 定下发契约
+  `actions:[{label,method,argKey,argValue}]`，三段缺一律丢那颗钮（宁可不长，也不长一颗"点了不知道发什么"的钮）。
+- `pump`：`NativeCell` 从三元组换成结构体（带 `actions`），`native_row_action()` 折成
+  `Command::Module{method, args:{key:value}}`，只搬运不判定；`native_query` 与 `native-refresh`
+  **两处硬编 `port`** 改成取形状位。
+- 方言侧：`wsl::row_actions()` 给每行两颗钮（启动/停止），方法名与参数键都取本家常量
+  （`spec::ACTION_VERBS` / `spec::ARG_NAME_KEY`），**不按 running 摘钮** —— 运行中的发行版点"启动"
+  会拿到 `already_running`（issued=false，不谎报发起），这比"屏上少一颗钮、机主以为功能没做"诚实。
+
+判据四处（含两条抓现行）：`ui/ui_lib/tests/native_report.rs` §11 段（两段原文送出 / 空数组行不发号 /
+越界不发号 —— 本文件的硬约束是"每进程只能起一次窗"，所以并进既有测试函数，不另开 `#[test]`）；
+`pump::tests::row_actions_project_and_incomplete_ones_are_dropped`（三段不齐的三颗丢掉、
+`argValue` 空串合法）；`pump::tests::sysinfo_*`（无 `actions` 键的行零钮，零差）；
+`ui_navigation::native_row_action_scenarios`（① 三段原文 → `Command::Module`；② 畸形三段不投递；
+③ lan 的查询与刷新都回填 `target` 且**不许再多出 `port`**；③' portkill 仍回填 `port` 零差）；
+`wsl_spec::rows_carry_two_action_buttons_with_the_dialect_own_keys`（钮数、方法 ∈ 本家动词表、
+键名 == `ARG_NAME_KEY`、值 == 行原文名；非 installed 三档零行零钮）。
+
+实测：`cargo test -q -p bg-app --lib` **122 绿**、`--test ui_navigation` exit=0（含新场景）、
+`--test dispatch_offline` 5 绿、`--test native_wiring` 6 绿、`--test settings_caps` 5 绿；
+`cargo test -q -p ui-lib --test native_report` 1 绿、`--test nav_c13` 1 绿；
+`-p bg-modules --test wsl_spec` **19 绿**；`clippy -p bg-app --lib --tests`、
+`-p bg-modules --lib --test wsl_spec`、`-p ui-lib --lib` 全 **0 条**；`gate` 9 行 OK 零 FAIL。
+
+**办结的两条边界（不许吹成整条链齐了）**：① `portscan.scan` 要两枚参数（`target`+`ports`），
+结果表页只有一格输入区 ⇒ 本家屏上今天**仍没有扫描出口**，能用的路是 RPC；
+② 真屏没看过（机主实例占着，本轮全是离线判据 —— 档案 #47 同族：属性面绿 ≠ 屏上绿）。

@@ -168,6 +168,35 @@ fn actions_unwired() -> Value {
 }
 
 /// 列表视图 → 下发 JSON(键表 = `facts::ROW_FIELDS`;自曝位独立键,不折进 says)。
+/// 一行的两颗动作钮(D69 的方言侧,2026-12-07):屏上结果表的每一行由此长出
+/// 「启动」/「停止」两颗钮 —— 之前这两颗钮在屏上**根本没有出口**(方言层声明了
+/// `wsl.start`/`wsl.stop`,结果表页却没有行内动作机制,账记 DECISIONS D69)。
+///
+/// 三条口径:
+/// · 方法名与参数键**都取本家常量**(`spec::ACTION_VERBS` 的两颗 + `spec::ARG_NAME_KEY`),
+///   不在这里再打一遍字面量 —— 键名漂了方言层的 `parse_distro_arg` 就收到"缺参数",
+///   那正是 D69 要修的形状;
+/// · 两行钮**都长**,不按 `running` 摘掉一颗:运行中的发行版点"启动"会拿到
+///   `already_running` 回执(issued=false,不谎报发起),这比"屏上少一颗钮、机主以为
+///   这功能没做"诚实;
+/// · `argValue` 用**行原文的发行版名**,不重新拼、不 trim(执行侧还有一道字符闸)。
+fn row_actions(r: &DistroView) -> Value {
+    json!([
+        {
+            "label": "启动",
+            "method": spec::ACTION_VERBS[0],
+            "argKey": spec::ARG_NAME_KEY,
+            "argValue": r.name,
+        },
+        {
+            "label": "停止",
+            "method": spec::ACTION_VERBS[1],
+            "argKey": spec::ARG_NAME_KEY,
+            "argValue": r.name,
+        },
+    ])
+}
+
 pub fn report_list(v: &ListView) -> Value {
     let rows: Vec<Value> = v
         .rows
@@ -179,6 +208,7 @@ pub fn report_list(v: &ListView) -> Value {
                 "version": r.version,
                 "running": r.running,
                 "default": r.is_default,
+                "actions": row_actions(r),
             })
         })
         .collect();

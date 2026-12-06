@@ -31,10 +31,21 @@ import { BaigongButton, BtnTone, BtnGlyph, IconLookup } from "button.slint";
 import { LineEdit } from "std-widgets.slint";
 
 // 左列字段名 + 右列值原文 + 档位。字段名来自下发数据,组件内不硬编码任何模块的字段。
+// 行内动作(D69):钮的文案与"点下去发哪个方法、带哪个参数"**全部来自下发数据**,
+// 组件内不写任何模块名、不猜任何方法名 —— 与"字段名来自下发"是同一条纪律。
+// 空数组 = 这一行没有动作钮(现有五家的形状零变化)。
+export struct NrRowAction {
+    label: string,
+    method: string,
+    arg-key: string,
+    arg-value: string,
+}
+
 export struct NativeRow {
     key: string,
     value: string,
     tone: int,   // 0=正常 1=缺件/未采到 2=段失败/读不到 3=隐私遮罩(默认打码)
+    actions: [NrRowAction],
 }
 
 // 分段(label + 行数 + 整段失败位)。
@@ -120,6 +131,9 @@ export component NativeReport inherits Rectangle {
 
     callback section_selected(index: int);   // 下标恒等于当帧 section_index(§6)
     callback query(text: string);            // 送出 input_text 原文(不 trim 语义由消费方定)
+    // 行内动作(D69):送的是 (方法名, 参数键, 参数值) 三段原文,组件不拼字符串、
+    // 不打包分隔符 —— 参数值是**机主/上游给的名字**,拿分隔符打包就是给注入开门。
+    callback row_action(method: string, arg-key: string, arg-value: string);
     callback copy_value(key: string, value: string);  // (key, 值原文);tone==3 也送原文(§4)
     in property <string> refresh-label: "";
     callback refresh();
@@ -214,6 +228,18 @@ export component NativeReport inherits Rectangle {
             root.query(root.input_text);
         }
     }
+    // 行内动作的**唯一出口**:屏上那颗钮与 Probe 判据调的是同一个函数(同 copy-row 的纪律)。
+    public function act-row(i: int, which: int) {
+        if (i < 0 || i >= root.rows.length) {
+            return;
+        }
+        let acts = root.rows[i].actions;
+        if (which < 0 || which >= acts.length) {
+            return;
+        }
+        root.row_action(acts[which].method, acts[which].arg-key, acts[which].arg-value);
+    }
+
     // 一格的原样复制(按钮与判据走同一个出口;屏显遮罩不进这条链,§4)
     public function copy-row(i: int) {
         if (i >= 0 && i < root.rows.length) {
@@ -492,6 +518,14 @@ export component NativeReport inherits Rectangle {
                                 vertical-stretch: 0;
                                 clicked => { root.copy-row(i); }
                             }
+                            // 行内动作钮(下发多少颗就长多少颗;空数组一行都不长)
+                            for a[j] in r.actions: actbtn := BaigongButton {
+                                text: a.label;
+                                tone: BtnTone.secondary;
+                                height: Theme.btn_h_row;
+                                vertical-stretch: 0;
+                                clicked => { root.act-row(i, j); }
+                            }
                         }
                     }
                 }
@@ -599,6 +633,8 @@ export component NativeReportProbe inherits Window {
     callback section_selected(index: int);
     callback query(text: string);
     callback copy_value(key: string, value: string);
+    // 行内动作(D69)的对外回调:三段原文,与组件本体的 `row_action` 同一形状
+    callback row_action(method: string, arg-key: string, arg-value: string);
 
     in property <int> probe-row: 0;
     in property <int> probe-section: 0;
@@ -661,6 +697,7 @@ export component NativeReportProbe inherits Window {
         section_selected(i) => { root.section_selected(i); }
         query(t) => { root.query(t); }
         copy_value(k, v) => { root.copy_value(k, v); }
+        row_action(m, k, v) => { root.row_action(m, k, v); }
     }
 
     // 判据入口:**直接调组件里那颗钮真正调的同一个函数**。
@@ -668,6 +705,8 @@ export component NativeReportProbe inherits Window {
     // 于是"§4 复制送原文""§5 未接线不发号"两条闸变成空转 —— 看着在测,其实什么都没测。
     callback probe-submit();
     callback probe-copy(index: int);
+    callback probe-row-action(index: int, which: int);
     probe-submit() => { s.submit(); }
     probe-copy(i) => { s.copy-row(i); }
+    probe-row-action(i, j) => { s.act-row(i, j); }
 }
