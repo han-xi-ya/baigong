@@ -1,7 +1,19 @@
-//! portscan spec/方言的**离线判据闸** —— 零真网络、零进程、零系统调用。
-//! 探测件是方言层内建的 `std::net` 实现(D66),但本闸**一行都不走它**:各态由假探针与
-//! 固定字节样本构造(任务书红线"判据不许真扫网络")。唯一碰网络的那条判据
-//! (`real_probe_scans_only_this_machine`)的靶子恒是**本机自己** —— 127.0.0.1 上自己起的监听。
+//! portscan spec/方言的判据闸:除下面点名的**真 socket 两条**外,全部离线 —— 零真网络、零进程。
+//! 探测件是方言层内建的 `std::net` 实现(D66),但除那两条外本闸**一行都不走它**:各态由假探针与
+//! 固定字节样本构造(任务书红线"判据不许真扫网络")。
+//!
+//! **真 socket 档(靶子恒是本机自己 = 127.0.0.1 上自己起的监听,不外探一台机)**:
+//! - `real_probe_scans_only_this_machine` —— `Engine::detached()` 不注探针 ⇒ 走内建
+//!   `net::StdProbe` 真连自靶监听端口(它 `bind` 不到就直接 `return` 跳过,不产假结果);
+//! - `real_probe_proxy_handshake_against_self_socks5_stub` —— 直调
+//!   `net::StdProbe::proxy_check`,真 SOCKS5 握手打自靶监听(出口取数也走这条隧道)。
+//!
+//! **真磁盘 IO 档(所以"零系统调用"这句本闸不成立)**:`temp_state_root()`/`write_grants()`
+//! 在 OS 临时目录写 `capabilities.json`,`capswitch::check` 每次调用**现读**它。机器被并行构建
+//! 打满时这枚读可能回 IO 错 ⇒ 方言走"派发前拒"档(`stage:"gate"`,回执里**没有** `ports` 这一格)。
+//! 踩坑档案 #43:`fingerprint_reserved_field_stays_empty_like_upstream` 在全量 check 并行
+//! release 体积构建时曾红在 `v["ports"].as_array().unwrap()` —— 它吃的是这一枚磁盘 IO(探针仍是
+//! 假的,不打 socket),现已按"两档如实判"改写。仓库零写盘:临时档只落 OS temp,测尾 `clean()` 删净。
 //!
 //! **为什么不依赖注册**:`pub mod portscan;` 归主会话(MODULES.md §6.5),本闸用 `#[path]`
 //! 把 `mod.rs` 直接编进测试 crate(facts/spec/scan/redline/ports/proxy/net 由它自己 `pub mod`
@@ -59,7 +71,7 @@ use portscan::{facts, net, ports, proxy, redline, report, scan, spec, Engine, Po
 use scan::{Connect, EgressRow, Opts, PortProbe, ProxyDial, ProxyOutcome, ServiceProbe};
 
 // ---------------------------------------------------------------------------
-// 假探针(判据专用;生产件是 net::StdProbe,本闸一行都不碰)
+// 假探针(除头注点名的真 socket 两条外,判据专用;生产件是 net::StdProbe)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
@@ -1008,9 +1020,91 @@ fn failed_service_probe_says_indeterminate_with_the_original_reason() {
     assert_eq!(row.service_basis, scan::BASIS_INFERRED);
 }
 
+/// 保留位判据的**两档如实判**(踩坑档案 #43:判据不许 `unwrap()` 一枚可能整段缺席的字段)。
+/// `portscan.scan` 的回执只有两种形状:
+/// - **① 走到了扫描**:`scan_run` 收尾过 `view::report`(`view.rs:37-60`),那张表里
+///   `"ports": rows`(`view.rs:52`)是**恒有**的一格(零开放端口时是空数组,不是缺键),
+///   同表还带 `ok:true`/`status`(`complete` 或 `cancelled`)/`incomplete`/`counts`。
+/// - **② 派发之前就拒**:`ports` 整段不存在,回执换成拒形,四档各自的字段名是
+///   `stage:"gate"` + `decision` + `says`(`mod.rs:131-141`)、
+///   `stage:"gate_unwired"` + `gateUnwired` + `missing`(`mod.rs:116-128`)、
+///   `stage:"redline"` + `says`(`mod.rs:203-207`)、`stage:"unimplemented"` + `says`
+///   (`mod.rs:178-183`);四档共同带 `ok:false`、`status:"refused"`、`noPacketsSent:true`。
+///   方言**没有**"扫到一半超时 ⇒ 把 ports 摘掉"这一档:取消/未完成是 ① 里的
+///   `status:"cancelled"` + `incomplete:true` + `says` 含「不完整」(`scan.rs:135-141`),
+///   `ports` 仍在。所以负载下丢的那枚键只能来自 ②,这一档也就只核"它有没有如实点名自己"。
+///
+/// ① 档的逐行核**一条不放宽**;② 档说不出拒因照样红。
+fn fingerprint_reserved_field_by_tier(v: &serde_json::Value) {
+    match v.get("ports").and_then(|p| p.as_array()) {
+        // ── ① 拿到结果表:逐行核,保留位空串 + 字段齐 + 状态归位,一条不许少 ──
+        Some(rows) => {
+            assert_eq!(v["ok"], json!(true), "带 ports 的回执该是扫描结果:{v}");
+            // AllOpen 假探针扫一个端口 ⇒ complete 档必有一行;没有行的"完成"会让下面的
+            // 逐行核空转成假绿,所以先钉住这张表不是空的。
+            if v["status"].as_str() == Some("complete") {
+                assert!(!rows.is_empty(), "完成档却是空表,逐行核会空转:{v}");
+            }
+            for row in rows {
+                assert_eq!(
+                    row["fingerprint"],
+                    json!(""),
+                    "保留位如实投影空串,不隐去字段"
+                );
+                for k in facts::PORT_FIELDS {
+                    assert!(row.get(*k).is_some(), "结果行缺字段 {k}");
+                }
+                assert_eq!(row["status"], json!(facts::ST_OPEN));
+            }
+        }
+        // ── ② `ports` 整段缺席:不红,但必须如实说清它没走到扫描、以及为什么 ──
+        None => {
+            assert_eq!(v["ok"], json!(false), "没有 ports 却说扫描成功:{v}");
+            assert_eq!(v["status"], "refused", "没扫成却不说 refused:{v}");
+            let stage = v["stage"].as_str().unwrap_or_default();
+            assert!(
+                matches!(stage, "gate" | "gate_unwired" | "redline" | "unimplemented"),
+                "ports 缺席却报方言里没有的档位:{v}"
+            );
+            assert_eq!(
+                v["noPacketsSent"],
+                json!(true),
+                "没扫成的那一手必须声明零发包:{v}"
+            );
+            // 各档点名原因的字段名逐档对 `mod.rs` 的拒形;拿空串糊过去也算谎报。
+            let reason = match stage {
+                "gate" => {
+                    let decision = v["decision"].as_str().unwrap_or_default();
+                    assert!(
+                        v["says"].as_str().unwrap_or_default().contains(decision)
+                            && !decision.is_empty(),
+                        "gate 档的拒因要用 Decision 原文点名:{v}"
+                    );
+                    decision
+                }
+                "gate_unwired" => {
+                    assert!(
+                        !v["gateUnwired"].as_str().unwrap_or_default().is_empty()
+                            && v["missing"].as_array().is_some_and(|m| !m.is_empty()),
+                        "gate_unwired 档要点名缺哪件:{v}"
+                    );
+                    v["gateUnwired"].as_str().unwrap_or_default()
+                }
+                _ => v["says"].as_str().unwrap_or_default(),
+            };
+            assert!(!reason.trim().is_empty(), "{stage} 档没点名拒因:{v}");
+        }
+    }
+}
+
 #[test]
 fn fingerprint_reserved_field_stays_empty_like_upstream() {
     // hanxi models.go:29 原注:wire 兼容保留位,现行探测链恒不填充。
+    //
+    // 形状判据在 `fingerprint_reserved_field_by_tier`(① 有 `ports` ⇒ 逐行核;② 无 `ports`
+    // ⇒ 必须是点名了拒因的拒形),两档的形状与出处逐条见那个函数的注(踩坑档案 #43)。
+    // 本条的探针是假的(`wired(probe, …)` ⇒ 零 socket),负载下能丢掉 `ports` 的那一步在
+    // **闸现读授权档**的磁盘 IO 上(`capswitch::check`/`read_capped`),不是扫描本身超时。
     let probe = Fake::new(Behavior::AllOpen);
     let (eng, dir) = wired(probe, Some(true), vec![]);
     let v = portscan::reply(
@@ -1019,18 +1113,39 @@ fn fingerprint_reserved_field_stays_empty_like_upstream() {
         &json!({ "target": loopback(), "ports": "22", "deepDetect": true }),
     )
     .unwrap();
-    for row in v["ports"].as_array().unwrap() {
-        assert_eq!(
-            row["fingerprint"],
-            json!(""),
-            "保留位如实投影空串,不隐去字段"
-        );
-        for k in facts::PORT_FIELDS {
-            assert!(row.get(*k).is_some(), "结果行缺字段 {k}");
-        }
-        assert_eq!(row["status"], json!(facts::ST_OPEN));
-    }
     clean(&dir);
+    fingerprint_reserved_field_by_tier(&v);
+
+    // ── ② 档的"形状见证":这条不许只是"万一撞上"的运气话 ──
+    // 把授权档换成"读不出来"的样子(`capabilities.json` 是目录不是文件),`read_capped`
+    // (bg-kernel/src/capswitch.rs:448-468)当场回 Err ⇒ `Decision::GrantUntrusted` ⇒ 拒形 ——
+    // 与负载下元数据/读取回 IO 错**同一枚形状**(只是原因文本不同),而且零 socket、零发包。
+    // 这一枚走同一条 ② 档判据:它必须**自己说清**"没扫、为什么没扫"。
+    let dir_bad = temp_state_root("untrusted");
+    std::fs::create_dir(dir_bad.join("capabilities.json")).unwrap();
+    let mut eng_bad = Engine::detached();
+    eng_bad.probe = Some(Fake::new(Behavior::AllOpen));
+    eng_bad.state_root = Some(dir_bad.clone());
+    let bad = portscan::reply(
+        &eng_bad,
+        "portscan.scan",
+        &json!({ "target": loopback(), "ports": "22", "deepDetect": true }),
+    )
+    .unwrap();
+    clean(&dir_bad);
+    assert!(
+        bad.get("ports").is_none(),
+        "这枚构造就该产出 ports 缺席的拒形:{bad}"
+    );
+    assert_eq!(bad["stage"], "gate", "读不出的授权档仍走 gate 档:{bad}");
+    assert!(
+        bad["decision"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("不可采信"),
+        "拒因要点名是授权档不可采信,不是笼统一句失败:{bad}"
+    );
+    fingerprint_reserved_field_by_tier(&bad);
 }
 
 // ---------------------------------------------------------------------------
