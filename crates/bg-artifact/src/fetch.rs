@@ -2026,7 +2026,7 @@ mod tests {
             "http://example.invalid/x",
             &c,
             512,
-            "baigong/test",
+            "curl/8.0.0",
             &["example.invalid"],
         );
         match got {
