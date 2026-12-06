@@ -3302,6 +3302,29 @@ mod nav_presentation_tests {
         // 按「：」裁到前段(长句只有一个分隔符,其后子功能列举整段丢弃;理由见 registry.rs 同处)
         description: "果核看图 GuoheView 极速 RAW 图片查看器",
     };
+    const MARKERON: CatalogEntry = CatalogEntry {
+        id: "markeron",
+        // 与真 ENTRY 逐字同值(bg-modules/src/markeron/spec.rs 的 ENTRY;名字两证
+        // hanxi catalog.go:284 与 module.go:33 同值「MarkerOn 标注」)
+        name_cn: "MarkerOn 标注",
+        kind: KindTag::Hosted,
+        wave: 1,
+        // 别名是**百工自造**(hanxi 无 MODULE_ALIASES 表;同先例 piclite/crossdesk)
+        aliases: &[
+            "markeron",
+            "标注",
+            "批注",
+            "屏幕标注",
+            "biaozhu",
+            "annotate",
+        ],
+        hidden: false,
+        // 分组两证:hanxi catalog.go:286 "desktop" + navigation.ts:210 同词
+        category: "desktop",
+        // 按「：」裁到首段;这层裁剪还挡掉一件事:原句后半带"标注开关/快捷键"一类动作面,
+        // 而本家那颗钮今天 Unwired ⇒ 照抄就等于宣称屏上能切(理由见 registry.rs 同处)
+        description: "收纳屏幕标注工具 MarkerOn",
+    };
     const HEUKMS: CatalogEntry = CatalogEntry {
         id: "heukms",
         name_cn: "HEU KMS",
@@ -3351,6 +3374,7 @@ mod nav_presentation_tests {
             &PORTSCAN,
             &RECORDLY,
             &GUOHEVIEW,
+            &MARKERON,
             &HEUKMS,
             &TOYS,
         ]
@@ -3500,6 +3524,7 @@ mod nav_presentation_tests {
                 "airsnip",
                 "guoheview",
                 "mangodisk",
+                "markeron",
                 "nanazip",
                 "quicklook",
                 "translucenttb"

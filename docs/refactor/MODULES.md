@@ -242,7 +242,7 @@
 | piik | headless 服务 | `6247453` | 17 | **不能远程装**（资产名恒裸名不带版本 ⇒ 选择核必回"无匹配资产"）；本地导入是唯一通路；v1.1.0~1.5.0 八版包带 `./` 条目会被 ZipSlip 拒 |
 
 **批 C 三家（quicklook/piik/papertodo）里前两家已交，papertodo 在飞**；
-`markeron` 仍**不许开工**（前置 A4 `msghost::encode_copydata` 未接线），`frpc 多项目`仍**不开**（hanxi 侧 1659 行）。
+`markeron` 的前置**已在 2026-12-07 纠正**（不是 `send_copydata`，缺的是「不受治理的一次性拉起」那一枚引擎件，见 §6.7 第 4 条与 D69 前后记录），本家方言层 + 38 条判据**已入库**，那颗 `toggle_annotate` 钮今天 `Unwired`；`frpc 多项目`仍**不开**（hanxi 侧 1659 行）。
 
 **新立的前置批（translucenttb 装卸半步的开工条件，TtbWire 07:00 实测预警，四处 nanazip 硬编）**：
 
@@ -263,7 +263,7 @@ TTB 本轮只交声明面 + 离线判据，两个动作一律 `Unwired` 并点�
 | 1 | ~~包渠道通用面四处按第一家形制硬编~~ **已办结（`8145eb6`，2026-12-06 08:15）**：精确名按 spec 派生、版本段数派生、回查归一"只补不做前缀"、pick 加"名不含版本"声明位（默认=现状 ⇒ 第一家零差异）、方言闸按 spec/proof 分派并钉"nanazip 候选集逐字不变" | 四家全通 | translucenttb 两颗钮已翻 Wired（**真机段仍未证实**，本机商店版红线） | 后续 eartrumpet 直接吃到 |
 | 2 | `bg_win32::elevate`（`run_elevated`/`is_elevated`） | 已实装 | **装配根零消费点** | rufus/bcu 的提权档只能给指引 |
 | 3 | `Messenger::SecondInstance` | 已实装 | **bg-process/bg-app 零消费点** | termora/ccswitch/mangodisk/quicklook 的唤窗钮只能 `Unwired` |
-| 4 | `msghost::encode_copydata` | 已实装 | **未接线** | markeron 整家不许开工 |
+| 4 | `msghost::encode_copydata` | 已实装 | **未接线**（消费点只有它自己的测试；`window::send_copydata` 仍是 `Err(NotWired)`、零调用者） | **不再挡 markeron**（2026-12-07 一手取证：hanxi 的"信使"只是再拉起同路径 exe，WM_COPYDATA 由上游自身在收）；本家真正缺的是 R7 那枚 `spawn_untracked`，见 §7.4 |
 | 5 | `bg_win32::pipes`（命名管道 send/quit/reload） | 已实装且自环验通过（A-NIGHT/14） | **装配根零消费点**；`QuitSignal` 谱里连管道档都没有 | quicklook 的 `reload` 钮、优雅退出 |
 | 6 | `Guard::with_detached` | 已实装 | **零调用**，且退出无条件 `graceful_stop_all` | "默认独立常驻"这条红线只有声明位没有实现面（quicklook/piik 受害最重） |
 | 7 | ~~`expand_config_dir` 只认 `%APPDATA%`/`%DATA_ROOT%`~~ **已办结（2026-12-07 08:20 主会话）**：实装 = 四枚记号 `%APPDATA%`/`%DATA_ROOT%`/`%USERPROFILE%`/`%LOCALAPPDATA%`（`host_view.rs:527-539` 的注释把"缺记号 ⇒ `config_dir` 整键 null ⇒ 那颗钮整件缺席 ⇒ 三不像"这条因果写死在那儿）；**判据本轮补上**（此前只有实现没有判据，也算半条欠账）：`host_view::config_dir_expansion_tests` 2 条 —— 四枚记号逐个真展（含 ccswitch/termora 那种"主目录下点目录"的尾巴形制）+ 未知记号/缺尾百分号/空串/纯空白四种一律 null；实测 `cargo test -q -p bg-app --lib` **121 绿** | 已实装 | 有 | 原受害面（ccswitch/termora/mangodisk 的"打开数据目录"缺席）已消 |
@@ -306,7 +306,7 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
    它的 stable/nightly 用 `Source::Github` + prerelease 标签 + 雷达 StableOnly 就表达完了
    （`openidea/spec.rs:1-6`，照 hanxi `remote.go:233-238` 口径），动作表里**零条 Unwired**。
    所以待办清单里"openidea IDE（排在 A5 之后）"这条是错的，已删。
-2. **markeron 不许开工**：前置 A4 `msghost::encode_copydata` 仍未接线。
+2. **markeron 已开工并入库**（2026-12-07 批 G-1c）：前置纠正见 §6.7 第 4 条与 `66f90c1`；今天 `toggle_annotate` 因缺 `spawn_untracked` 保持 `Unwired`（缺件档 + 三处禁完成断言，判据 11/30/36）。
 3. **translucenttb 的装卸链今天全哑**：四处引擎硬编 + 方言闸按 id 点名（清单见 §6.7 与 `translucenttb/spec.rs` 头注）；
    在飞子任务 `TtbPrereqBatch` 正在打通这四处，**收口时未交付 ⇒ 未入库**，工作区里它改的文件不要当成果算。
 4. **真机验收段全部未做**（须机主在场）：八家新模块的下载→落位→启动→唤窗→卸载；
@@ -643,3 +643,40 @@ clippy bg-modules（lib+guoheview_spec）与 bg-app（lib+tests）**0 条**；fm
 **办结的两条边界（不许吹成整条链齐了）**：① `portscan.scan` 要两枚参数（`target`+`ports`），
 结果表页只有一格输入区 ⇒ 本家屏上今天**仍没有扫描出口**，能用的路是 RPC；
 ② 真屏没看过（机主实例占着，本轮全是离线判据 —— 档案 #47 同族：属性面绿 ≠ 屏上绿）。
+
+**批 G-1c markeron 入库（04:3x 主会话；在册 28 家）——信使那颗钮今天 Unwired，账写清**
+子任务交付 `bg-modules/src/markeron/{mod,spec,facts}.rs` + `tests/markeron_spec.rs`（**38 条判据**，
+13/13 反例突变全命中：关摘要闸 / 改 WindowClose / 把 Unwired 标成 Wired / `measured:true` /
+改声明 CopyData / 关 anchor_at_root / external 话术越权 / 已接档说"已切换" / external 也翻奇偶 /
+卸载吞掉"不可恢复" / 撤窗台账 / `is_state` 恒真 / external 也说"仅自有实例可信"）。
+主会话代做注册：`lib.rs` 注册行、`registry.rs` 两处 27→28 + id 名单 + description 抽样
+（「收纳屏幕标注工具 MarkerOn」按「：」裁首段；**这层裁剪还挡掉一件事**：原句后半带
+"标注开关/快捷键"一类动作面，而那颗钮今天 Unwired ⇒ 照抄就等于宣称屏上能切）、
+`spec_gates_default` 的 `TIGHTENED` 加行（`require_official_digest` 开闸 = hanxi 本就"缺失一律拒装"
++ 实测 83/83 带 sha256 且本机下载件 sha256sum 逐字全等；`tag_glob` **必须留 None**：151/151 条 tag
+已是 `^vX.Y.Z$`，引擎 glob 说不出段数，填它只是假动作）、`dispatch_offline` 27→28、
+`ui_navigation` 19→20 + 注释名单、`host_view` 假目录 `MARKERON` + desktop 组名单。
+图标轨**不加臂**（`app:markeron` 入库受 D31 约束，要三处同步 + 资产搬运 ⇒ 今天按 `i:box` 如实回落）。
+
+**这颗钮为什么还不能按**（缺件档，不是桩）：引擎侧没有"不受治理的一次性拉起" ——
+`Messenger::SecondInstance` 在 bg-app/bg-process **零消费点**（本波实测），`Guard::start` 恒建 Job
+（`bg-process/src/guard.rs:361-372`）。子任务给的 R7 建议签名：
+`bg_process::spawn_untracked(exe, working_dir) -> Result<u32>`（`suspend_for_job=false` + 立即 drop 句柄，
+绝不 assign Job、绝不 wait —— hanxi `messenger.go:12-18` 原注「请勿好心改成 Wait」）；
+`bg_win32::process::spawn` 已能表达该语义但**没有收口封装与调用点**。R8 的装配根半边
+（`hosted_action` 加 `toggle_annotate` 分支 + `set_messenger` 注入 + drawing 奇偶账归装配根 +
+800ms `settleDelay`）同理未做。**接线当天只需把 `served: Unwired` 翻成 `Wired`，UI 零改动。**
+
+实测：`cargo test -q -p bg-modules --test markeron_spec` **38 绿**、`--lib` 30 绿、
+`--test spec_gates_default` 2 绿、`--test terminate_action` 11 绿、`--test envcheck_spec` 45 绿；
+`-p bg-app --lib` 122 绿、`--test dispatch_offline` 5 绿、`--test native_wiring` 6 绿、
+`--test ui_navigation` exit=0；`cargo clippy -q -p bg-modules --all-targets` **0 条**；
+`cargo run -q -p xtask -- gate` → **`gate: ALL OK`**（此前 `wsl/mod.rs` 顶破 300 行那条已由 `524c999` 修掉）。
+
+**需机主裁的（子任务原列五条，一条没替机主选）**：① 信使路线 (A) hanxi 同形二次拉起（需 R7 引擎件）
+还是 (B) 直投 WM_COPYDATA 帧（dwData 1542 与 UTF-8 载荷已一手实证，但要改 `send_copydata` 签名的
+UTF-16 假设，且 fork 面变大）；② 全局快捷键 `Ctrl+Shift+D` 接管 / 共存 / 只给钮 + 指引
+（不接管则推算位天然脱同步 —— 这正是判据 6/7 要自曝的原因）；③ 便携 `data\` 与百工版本隔离冲突
+（上游姿势"覆盖 exe 保留 data"，百工按 `markeron_<ver>/` ⇒ 切版本 = 换配置）；
+④ 厂商图标是否入库（上游 MIT 已实测，但 D31 那条红线口径是机主的话）；
+⑤ `terminate_external` 这颗钮留不留（markeron 会真报 external，按全表判据它必须在册）。

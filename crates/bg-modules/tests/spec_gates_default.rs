@@ -21,6 +21,13 @@ use bg_modules::Registry;
 /// 已新增第一行 = crossdesk(2026-12-07)。要再新增就往这里加一行,并在对应 `spec.rs` 里写清出处(crossdesk 建批时第一个用 `tag_glob`）。
 const TIGHTENED: &[(&str, &str)] = &[
     (
+        "markeron",
+        "require_official_digest:hanxi `version/manager.go:173-180` 本就「缺失一律拒装,不做无校验安装」,\
+         且 2026-12-07 实测 83/83 条便携资产带 sha256(本机对 v2.41.0 下载件 sha256sum 逐字全等)\
+         ⇒ 开闸今天零代价;tag_glob **必须留 None**——实测 151/151 条 tag 已是 ^vX.Y.Z$,\
+         引擎 glob 说不出段数,填它只是假动作",
+    ),
+    (
         "recordly",
         "require_official_digest:hanxi 列表闸「无官方摘要不入列表」口径(recordly/version/remote.go:221-224),\
          且实测 49/49 枚同名 exe 全带 sha256(2026-12-07 API)⇒ 开闸今天零代价;\

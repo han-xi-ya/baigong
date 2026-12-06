@@ -46,7 +46,7 @@ fn dispatch_roundtrip_offline() {
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(
             v.as_array().unwrap().len(),
-            27,
+            28,
             "已注册模块数(含包渠道 nanazip、裸 EXE rufus/mangodisk、双层锚点 bcu、便携 zip + 阈值空闲档 ccswitch)"
         );
 

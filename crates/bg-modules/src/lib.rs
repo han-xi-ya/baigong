@@ -54,6 +54,10 @@ pub mod piclite;
 // 逐字段取证与拦路石见 `recordly/spec.rs` 头注。
 pub mod piik;
 pub mod recordly;
+// markeron = 屏幕标注(D52 批 G-1c,2026-12-07):托管启停 + 上游单实例信使切换标注;
+// 信使那一枚引擎件(不受治理的一次性拉起)未接 ⇒ `toggle_annotate` 今天 Unwired,
+// 逐字段取证与推算位自曝口径见 `markeron/spec.rs` 头注。
+pub mod markeron;
 // quicklook = 命名管道首家(D52 批 C 首件,2026-12-06):预览由机主按空格发起,百工不代发;
 // 管道原语已实装但装配根零消费点 ⇒ reload 钮今天 Unwired,逐条判据见 `quicklook/spec.rs` 头注。
 pub mod quicklook;
