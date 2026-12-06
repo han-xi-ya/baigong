@@ -99,6 +99,14 @@ fn c13_nav_presentation_gates() {
     );
     win.set_confirm_kind(2);
     assert!(!win.get_tip_open(), "模态在场:浮层门必须关(D32 红线 2)");
+    // D73 新增的第三档(行内不可逆动作的确认框)也必须被这道门认出来。
+    // 门写的是 `confirm_kind != 0`,加档天然过 —— 但"天然过"正是最容易漏的地方:
+    // 当年有人把它写成 `== 1 || == 2`,行内确认框一开,悬停浮层就叠在模态上。
+    win.set_confirm_kind(3);
+    assert!(
+        !win.get_tip_open(),
+        "kind=3 也是模态:浮层门必须关(否则确认框上叠悬停字)"
+    );
     win.set_confirm_kind(0);
     win.set_palette_open(true);
     assert!(!win.get_tip_open(), "搜索面板在场:不叠字");
