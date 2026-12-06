@@ -3992,6 +3992,31 @@ impl bg_modules::envcheck::collect::DetectProbe for EnvDetectProbe {
     }
 }
 
+/// publicip 的出网件（D57a ⑤）：一次性 GET，带取消位、512 B 上限、指定 UA。
+///
+/// 三条契约都在这一处落地（`publicip::facts::ADAPTER_CONTRACT` 是清单，这里是实现）：
+/// · 超时/取消/失败**分档**（`ProbeFail::Timeout` 与 `Failed` 不互折，屏上"超时"话术靠它）；
+/// · 正文上限 512 B：超限截断**不是失败**（旧仓 `io.LimitReader` 同口径）；
+/// · 非 2xx = 该源没答上，原文进 detail（不冒充空结果）。
+pub struct PublicIpProbe;
+
+impl bg_modules::publicip::diag::RemoteProbe for PublicIpProbe {
+    fn get(
+        &self,
+        url: &str,
+        cancel: &bg_artifact::Cancel,
+    ) -> Result<String, bg_modules::publicip::diag::ProbeFail> {
+        use bg_artifact::fetch::{http_get_text, GetFail};
+        match http_get_text(url, cancel, 512, "curl/8.0.0") {
+            Ok(text) => Ok(text),
+            Err(GetFail::Timeout) => Err(bg_modules::publicip::diag::ProbeFail::Timeout),
+            Err(GetFail::Failed(detail)) => {
+                Err(bg_modules::publicip::diag::ProbeFail::Failed(detail))
+            }
+        }
+    }
+}
+
 /// `bg_win32::terminate` → `portkill::kill::KillExec` 的适配件(第④档的杀伤半边)。
 ///
 /// 三指纹复核、能力总闸、令牌消费、拒杀名单再判**全在方言层做完**才走到这里
@@ -4135,6 +4160,12 @@ pub fn wire_native(state_root: &std::path::Path) -> usize {
         wired += 1;
     }
     if bg_modules::wifi::set_probe(Arc::new(WifiProbeView)) {
+        wired += 1;
+    }
+    if bg_modules::publicip::set_probe(Arc::new(PublicIpProbe)) {
+        wired += 1;
+    }
+    if bg_modules::publicip::set_gate_state_root(state_root.to_path_buf()) {
         wired += 1;
     }
     // envcheck 只接 `DetectProbe` 一枚:`DiskProbe`/`UpstreamProbe` 的目录表与上游对照表

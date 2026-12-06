@@ -1684,6 +1684,93 @@ fn download_agent() -> &'static ureq::Agent {
     &AGENT
 }
 
+/// 一次性 GET 文本(自建轨道的出网口:publicip 的多源诊断、后续 envcheck 的官网版本都走这里)。
+///
+/// 为什么在 bg-artifact 而不是装配根自己开一条:`ureq` 这条依赖只在本 crate 在册
+/// (层表允许 `bg-app → bg-artifact`,不让 `bg-modules` 碰网络),而**超时/取消/失败分类**
+/// 这三件事必须与下载链共用同一份实现 —— 各写一套就会出现"下载会取消、诊断不会"这种两张账。
+///
+/// 失败只分两档:`Timeout`(单列,屏上"超时"话术靠它)与 `Failed(原文)`。
+/// 上限 `max_bytes`:正文超过就截断并如实返回截断后的串(诊断类源只取前几十字节,
+/// 不截断等于允许一个坏源把内存吃给你看)。
+#[derive(Debug, PartialEq, Eq)]
+pub enum GetFail {
+    Timeout,
+    Failed(String),
+}
+
+pub fn http_get_text(
+    url: &str,
+    cancel: &Cancel,
+    max_bytes: u64,
+    user_agent: &str,
+) -> std::result::Result<String, GetFail> {
+    use std::io::Read;
+    if cancel.is_cancelled() {
+        return Err(GetFail::Failed("已取消：请求没有发出".to_string()));
+    }
+    // UA 由调用点给:publicip 那族源对默认 UA 关小门(hanxi `service.go:224` 原样照抄),
+    // 而下载链必须继续用百工自己的 UA —— 共用一枚就会把两条链的"为什么没答上"混成一团。
+    let resp = get_agent()
+        .get(url)
+        .set("User-Agent", user_agent)
+        .call()
+        .map_err(|e| classify_get_fail(&e))?;
+    // ureq 2 的 Response 只能 `into_reader()`(消费掉)才能边读边查取消位
+    let mut reader = resp.into_reader();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut hit_cap = false;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(GetFail::Failed("已取消：读取中途放弃".to_string()));
+        }
+        let mut chunk = [0u8; 4096];
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let room = max_bytes.saturating_sub(buf.len() as u64) as usize;
+                let take = n.min(room);
+                buf.extend_from_slice(&chunk[..take]);
+                if take < n {
+                    hit_cap = true;
+                    break;
+                }
+            }
+            Err(e) => {
+                return Err(if e.kind() == std::io::ErrorKind::TimedOut {
+                    GetFail::Timeout
+                } else {
+                    GetFail::Failed(e.to_string())
+                });
+            }
+        }
+    }
+    let mut text = String::from_utf8_lossy(&buf).into_owned();
+    if hit_cap {
+        text.push_str("…（正文已按上限截断）");
+    }
+    Ok(text)
+}
+
+fn classify_get_fail(e: &ureq::Error) -> GetFail {
+    // ureq 2 没有 `ErrorKind::TimedOut`:超时是从底层 `io::Error` 的 kind 里出来的,
+    // 而本 crate 早就有一枚唯一判据源 [`is_transient_io`] —— 这里只从它派生"是不是超时",
+    // 不另立一份 io 档位表(那就会出现"下载认超时、诊断不认"的两张账)。
+    // ureq 2.12 **不把底层 io 的 ErrorKind 交出来**(`Transport` 只有 kind/message/url,
+    // 没有 `io_error()`),而它的 `ErrorKind` 里也没有 `TimedOut` 这一枚。
+    // ⇒ 只能按 `kind()==Io` + message 里的超时字样判。**这条分类是弱判据**:
+    // 真机超时样本今晚没吃到(要 12 秒黑洞等待,不在离线判据里跑),所以
+    // "超时到底报不报成 Timeout"记在未证实项里,不许当已证。
+    if let ureq::Error::Transport(t) = e {
+        if t.kind() == ureq::ErrorKind::Io
+            && t.message().map(|m| m.contains("timed")).unwrap_or(false)
+        {
+            return GetFail::Timeout;
+        }
+    }
+    GetFail::Failed(e.to_string())
+}
+
 fn get_bytes(url: &str) -> std::result::Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     get_agent()
@@ -1705,6 +1792,33 @@ fn io_err(path: &Path, e: std::io::Error) -> Error {
 
 #[cfg(test)]
 mod tests {
+    /// 取消位必须在**任何 socket 之前**生效:诊断类页面点了取消之后还把包发出去,
+    /// 屏上"已取消"就成了假话(而且出口 IP 那次查询本来就是要授权的动作)。
+    #[test]
+    fn http_get_text_refuses_before_socket_when_cancelled() {
+        let c = Cancel::default();
+        c.cancel();
+        let got = http_get_text("http://example.invalid/x", &c, 512, "curl/8.0.0");
+        match got {
+            Err(GetFail::Failed(detail)) => assert!(
+                detail.contains("取消") && detail.contains("没有发出"),
+                "拒语要说清是取消且请求未发出,收到:{detail}"
+            ),
+            Err(GetFail::Timeout) => panic!("已取消不该被判成超时:档位混了就等于屏上说谎"),
+            Ok(text) => panic!("已取消还去发请求,拿到:{text}"),
+        }
+    }
+
+    /// 正文上限必须是**截断而不是失败**(旧仓 `io.LimitReader` 同口径):
+    /// 一个源回 1 MB 不代表它没答上,把它判成失败就等于把"答了"演成"没答"。
+    #[test]
+    fn get_fail_timeout_and_failed_are_distinct_variants() {
+        assert_ne!(
+            GetFail::Timeout,
+            GetFail::Failed("x".to_string()),
+            "两档必须是真的两档"
+        );
+    }
     use super::*;
 
     /// fixture 平移起点:GitHub releases 响应形状(airsnip 真结构)

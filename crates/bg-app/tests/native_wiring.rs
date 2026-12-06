@@ -67,8 +67,8 @@ fn assembly_root_injection_takes_effect_exactly_once() {
     let b = bootstrap::wire_native(&root);
     assert_eq!(
         (a, b),
-        (6, 0),
-        "六枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举 / 环境探测),\
+        (8, 0),
+        "八枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举 / 环境探测 / 出口诊断 / 出口闸目录),\
          拿到 {a}/{b} —— 第二次还回非零就是静默换引擎,第一次回不满就是有接缝没接上"
     );
     assert!(
@@ -88,10 +88,14 @@ fn assembly_root_injection_takes_effect_exactly_once() {
         "wifi 的枚举接缝同理:set_probe 与 has_probe 必须读同一位"
     );
     assert!(
+        bg_modules::publicip::has_probe() && bg_modules::publicip::has_gate(),
+        "publicip 两枚(出网件 + 闸目录)必须同时接线:只接一枚 ⇒ 屏上能查但闸读不到状态"
+    );
+    assert!(
         bg_modules::envcheck::has_detect(),
         "envcheck 的探测接缝同理:set_detect 与 has_detect 必须读同一位"
     );
-    // 另两枚**刻意不注入**(目录表与上游对照表还没照一手抄完):
+    // 另两枚(现三枚)**刻意不注入**(目录表与上游对照表还没照一手抄完):
     // 断言它们仍是 None,免得哪天有人"顺手"注了一个凭印象的实现。
     assert!(
         !bg_modules::envcheck::has_disk() && !bg_modules::envcheck::has_upstream(),
