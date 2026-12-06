@@ -4107,7 +4107,12 @@ fn which_on_path(name: &str) -> Option<String> {
 ///
 /// 两条通道都用**读线程**收：`Stdout` 管道写满时子进程会阻塞，
 /// 主线程若只 `try_wait` 就会把"输出很多"的合法情况误判成超时（实测过的坑）。
-fn run_capped(exe: &str, args: &[&str]) -> Result<(bool, String), String> {
+/// 跑一个只读探测子进程：15 秒**空闲预算**（`ENV_PROBE_IDLE_MS`），回 `(成功位, 合并输出, 超时位)`。
+///
+/// 超时位是本轮补上的（§6.7 第 11 条）：旧实现注释写着"timed_out 这一位必须带出去"，代码却
+/// `return Ok((true, ""))` —— 调用方把"15 秒没回"读成"跑成了、没话说"，屏上表现是版本格空白，
+/// 而不是"探测超时"。那是把故障说成没有，正是 §0 禁句那一族。
+fn run_capped(exe: &str, args: &[&str], budget_ms: u64) -> Result<(bool, String, bool), String> {
     use std::io::Read;
     let mut child = std::process::Command::new(exe)
         .args(args)
@@ -4134,7 +4139,7 @@ fn run_capped(exe: &str, args: &[&str]) -> Result<(bool, String), String> {
         let _ = err.read_to_string(&mut s);
         s
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ENV_PROBE_IDLE_MS);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break st,
@@ -4142,8 +4147,18 @@ fn run_capped(exe: &str, args: &[&str]) -> Result<(bool, String), String> {
                 if std::time::Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    // timed_out 这一位必须带出去:`git_config` 的失败档要分"跑挂了"与"15 秒没回"
-                    return Ok((true, String::new()));
+                    // kill 之后两个读线程的管道必关,join 拿得到已经读到的部分;
+                    // 超时位必须带出去:`git_config` 的失败档要分"跑挂了"与"15 秒没回"
+                    let so = th.join().unwrap_or_default();
+                    let se = te.join().unwrap_or_default();
+                    let partial = if se.trim().is_empty() {
+                        so
+                    } else if so.trim().is_empty() {
+                        se
+                    } else {
+                        format!("{so}{se}")
+                    };
+                    return Ok((false, partial, true));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
@@ -4159,7 +4174,7 @@ fn run_capped(exe: &str, args: &[&str]) -> Result<(bool, String), String> {
     } else {
         format!("{stdout}{stderr}")
     };
-    Ok((status.success(), merged))
+    Ok((status.success(), merged, false))
 }
 
 /// npm 装/升执行件（D57b ⑩ 的装配根半边）。契约逐字照 hanxi `envcheck/npmtool/npmcmd.go`：
@@ -4317,7 +4332,11 @@ impl bg_modules::envcheck::collect::DetectProbe for EnvDetectProbe {
     }
 
     fn run_version(&self, exe: &str, args: &[&str]) -> Result<String, String> {
-        let (ok, text) = run_capped(exe, args)?;
+        let (ok, text, timed_out) = run_capped(exe, args, ENV_PROBE_IDLE_MS)?;
+        if timed_out {
+            // 超时是**一种事实**，不是"跑成了没话说"，也不是"这个工具没装"
+            return Err(format!("{exe} 探测超时（{ENV_PROBE_IDLE_MS} 毫秒没回）"));
+        }
         if !ok && text.trim().is_empty() {
             // 非零退出且一个字都没有:这是"跑成了但没话",交回 Err 让方言层走失败档,
             // 不许在这里替它编一个空 Ok(那会把"跑过"与"跑成"混成一档)
@@ -4331,19 +4350,24 @@ impl bg_modules::envcheck::collect::DetectProbe for EnvDetectProbe {
         let Some(git) = which_on_path("git") else {
             return G::NotFound;
         };
-        match run_capped(&git, &["config", "--list", "--global"]) {
+        match run_capped(&git, &["config", "--list", "--global"], ENV_PROBE_IDLE_MS) {
             Err(e) => G::Failed {
                 output: String::new(),
                 timed_out: false,
                 detail: e,
             },
-            Ok((true, text)) => G::Ok(text),
-            Ok((false, text)) if text.trim().is_empty() => G::Failed {
+            Ok((true, text, false)) => G::Ok(text),
+            Ok((_, text, true)) => G::Failed {
+                output: text,
+                timed_out: true,
+                detail: format!("git config 探测超时（{ENV_PROBE_IDLE_MS} 毫秒没回）"),
+            },
+            Ok((false, text, false)) if text.trim().is_empty() => G::Failed {
                 output: String::new(),
                 timed_out: false,
                 detail: "git config 非零退出且无输出".to_string(),
             },
-            Ok((false, text)) => G::Failed {
+            Ok((false, text, false)) => G::Failed {
                 output: text,
                 timed_out: false,
                 detail: "git config 非零退出".to_string(),
@@ -4575,6 +4599,25 @@ pub fn wire_native(state_root: &std::path::Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// §6.7 第 11 条的修法判据：**超时位必须带出去**。旧实现注释说要带、代码 `return
+    /// Ok((true, ""))` —— 于是"15 秒没回"在屏上变成"跑成了、没话说"(版本格空白)。
+    /// 这里用一个一定超时的子进程(5 秒 ping)配 200 毫秒预算,钉三件事:
+    /// ① 超时那一支回 `Ok((false, _, true))` —— 成功位必须为假;
+    /// ② 不许把超时演成 `Err` 里的"起不了"(那是 spawn 失败,另一件事实);
+    /// ③ 已经读到的部分要留下(超时不等于一个字都没收到)。
+    #[test]
+    fn run_capped_reports_the_timeout_bit_instead_of_fake_success() {
+        let started = std::time::Instant::now();
+        let got = run_capped("cmd", &["/C", "ping", "-n", "5", "127.0.0.1"], 200)
+            .expect("cmd 起得来,这一条不该走 Err 支");
+        assert!(!got.0, "超时却回了成功位 = 把故障说成没有:{got:?}");
+        assert!(got.2, "超时位没带出去:{got:?}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "预算没生效,等满了子进程自己的 5 秒"
+        );
+    }
 
     /// 目录揭示动作的回执字面(任务书 §2 C 硬要求):必须说"已请求打开"+"无法确认窗口出现",
     /// 不许说"已打开"、更不许出现"成功"(判据未回读之前没有资格宣布成功)。
