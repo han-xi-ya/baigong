@@ -3945,6 +3945,18 @@ fn receipt_view(r: bg_win32::wsl::ActionReceipt) -> bg_modules::wsl::ReceiptView
 // 这一层**只做搬运**：把 `bg_artifact`/`bg_win32` 的错误原文转成 `String`，
 // 不加话术、不吞态、不重试（hanxi `messenger.go:22-26` 也是"起不来就报错，别的什么都不做"）。
 
+/// 官网对照的出网件（接缝签名 `releases(tool)` 里没有 `Cancel` ⇒ 每颗新造一颗永不置位的，
+/// 见 `get_one` 里那条偏差注）。`Default` 手写而不用 `#[derive]`：derive 出来的构造函数
+/// 会被"取数件都长什么样"这类全表扫判据当成同形制成员数进去（2026-12-07 就红过一次：
+/// `self_version` 的 UA 扫描把我测试里的 `"baigong/test"` 当成第二份版本真相）。
+impl Default for EnvUpstream {
+    fn default() -> Self {
+        Self {
+            cache: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }
+    }
+}
+
 pub struct MarkerMessengerView;
 
 impl bg_modules::markeron::MarkerMessenger for MarkerMessengerView {
@@ -4304,7 +4316,6 @@ const UPSTREAM_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// 官网对照的出网件。缓存按工具分桶（旧仓 `Cache` 也是每家一枚），
 /// 同一颗 `Mutex` 兼当并发合并（旧仓全程持锁 ⇒ 同刻两个请求只发一趟网络）。
-#[derive(Default)]
 pub struct EnvUpstream {
     cache: std::sync::Mutex<
         std::collections::BTreeMap<
