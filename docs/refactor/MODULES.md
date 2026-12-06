@@ -1066,7 +1066,7 @@ id 名单加 `"heukms"`；description 抽样加 `desc("heukms") == "托管 HEU K
 | 9（真屏验收） | 未变：今晚所有屏面改动（D69 行内钮、D73 确认框、wsl/lan/portscan/envcheck 页、heukms）**都没在真屏看过** | 机主在场开一次百工逐屏看 |
 | **新增 A** | **envcheck 官网对照已接线**（`50e066a` + §7.8）：六家真数据、TTL 10 分钟、stale-if-error、逐跳复验 | **真网端到端一趟没跑**（离线判据不碰网络）；三条有意偏差待裁：不可取消 / 本机线置顶不复现 / 超限口径不同 |
 | **新增 B** | envcheck 官网**剩三家**未取证：`npmregistry`（缺"按包名分桶"的接缝形状）、`ompversion`/`ompofficial`（没抓到真实响应） | 补三家或裁"这三位不做官网对照"；端点表为空 = 今天拒得干净（`native_wiring` 两条范围闸钉住） |
-| **新增 C** | **`portscan_spec` 一条判据负载敏感**（踩坑档案 #43，**根因已按源码改正**）：不是 socket、不是超时——探针是假的；红在**能力闸每次现读 `capabilities.json`**（`capswitch.rs:448-468` IO 错 ⇒ `GrantUntrusted` ⇒ `portscan/mod.rs:131-141` 回拒形，那张表**没有 `ports`**）⇒ 判据 `unwrap()` 炸。单跑 58 绿 | **判据半边已修净（`f484654`，07:10）**：新增两档共用件 `fingerprint_reserved_field_by_tier`（`portscan_spec.rs:1038`）——① 拿到 `ports` 逐行核一条不放宽（并先钉"complete 档不许空表"，否则逐行核空转成假绿）；② `ports` 缺席不红，但必须核它如实说清没扫成（`ok:false`/`status:"refused"`/`stage` 只能是方言那四档之一/`noPacketsSent:true`/各档拒因字段不许空串糊）。头注也已点名两条真 socket 判据 + 承认"零系统调用"原本就不成立。**还剩四处同形制待照搬**（不改产品代码）：`:555`、`:597` 两处 `as_array().unwrap()`，以及负载轮里**真红过**的 `a_new_scan_replaces_the_previous_one`（`:672`，A 轮第 74 次）与 `proxy_ok_requires_an_egress_ip_not_just_a_handshake`（`:1169`，C 轮第 59 次；150 次循环命中 1 次）。**全量 check 与体积构建不许并行这条继续有效** |
+| **新增 C** | **`portscan_spec` 一条判据负载敏感**（踩坑档案 #43，**根因已按源码改正**）：不是 socket、不是超时——探针是假的；红在**能力闸每次现读 `capabilities.json`**（`capswitch.rs:448-468` IO 错 ⇒ `GrantUntrusted` ⇒ `portscan/mod.rs:131-141` 回拒形，那张表**没有 `ports`**）⇒ 判据 `unwrap()` 炸。单跑 58 绿 | **判据半边已修净（`f484654`，07:10）**：新增两档共用件 `fingerprint_reserved_field_by_tier`（`portscan_spec.rs:1038`）——① 拿到 `ports` 逐行核一条不放宽（并先钉"complete 档不许空表"，否则逐行核空转成假绿）；② `ports` 缺席不红，但必须核它如实说清没扫成（`ok:false`/`status:"refused"`/`stage` 只能是方言那四档之一/`noPacketsSent:true`/各档拒因字段不许空串糊）。头注也已点名两条真 socket 判据 + 承认"零系统调用"原本就不成立。**四处同形制已全部照搬完（07:2x，`85a4131`）**：通用件 `rows_or_honest_refusal(v, key)` 套到 counts 那族、`zero_open_is_a_honest_result_not_an_error`、`a_new_scan_replaces_the_previous_one`、`proxy_ok_requires_an_egress_ip_not_just_a_handshake` 与真 socket 那条 `real_probe_scans_only_this_machine`；三处 `as_array().unwrap()` 换成守卫给出的表，并钉"complete 档不许是空表"。并行负载复跑两轮各 58 绿、clippy 0 条、fmt 干净。纪律保留：新增走闸判据必须按两档写（`presets`/`deviations` 走的是不过闸的只读档，今天不受影响）
 | **新增 D** | recordly 安装物形制存疑：v1.4.0 的 `windows-x64.exe` = **185,307,721 B** + blockmap + latest.yml ⇒ 更像 NSIS **全量包**，与台账转抄 hanxi 的"在线安装器"不自洽 | 未下载核验 ⇒ 记"疑似全量包，未证实"。真要销这格需要一次带 size/哈希的下载取证（要机主放行） |
 
 ## 7.9 本批收口（2026-12-07 07:1x，机主指令"干到 08:00"）
@@ -1098,7 +1098,7 @@ id 名单加 `"heukms"`；description 抽样加 `desc("heukms") == "托管 HEU K
 **没做完的（留在队列里，逐条有落点，不宣称完成）**
 - **屏面验收**：今晚所有屏面改动（行内钮、确认框、wsl/lan/portscan/envcheck 页、heukms）**一次都没在真屏看过**；
   官网对照**真网端到端也没跑过**（离线判据不碰网络）。⇒ §7.6 第 9 行。
-- **portscan 还剩四处同形制待照搬**：`:555`/`:597` 两处 `unwrap()` + 负载轮真红过的 `:672`/`:1169`。⇒ §7.6 新增 C。
+- **portscan **四处同形制已全部照搬完（07:2x，`85a4131`）**：通用件 `rows_or_honest_refusal(v, key)` 套到 counts 那族、`zero_open_is_a_honest_result_not_an_error`、`a_new_scan_replaces_the_previous_one`、`proxy_ok_requires_an_egress_ip_not_just_a_handshake` 与真 socket 那条 `real_probe_scans_only_this_machine`；三处 `as_array().unwrap()` 换成守卫给出的表，并钉"complete 档不许是空表"。并行负载复跑两轮各 58 绿、clippy 0 条、fmt 干净。纪律保留：新增走闸判据必须按两档写（`presets`/`deviations` 走的是不过闸的只读档，今天不受影响）
 - **envcheck 剩三家官网未取证**（npmregistry 缺按包名分桶的接缝形状、ompversion/ompofficial 没抓到响应）；
   接线带来的三条有意偏差（不可取消 / 本机线置顶不复现 / 超限口径不同）待裁。⇒ §7.8。
 - **heukms 两格未取证**：65.0.1 包内文件名形制（不解包取不到，按规矩也不下它的档）、
