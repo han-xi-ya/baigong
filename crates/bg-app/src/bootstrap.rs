@@ -3307,6 +3307,513 @@ pub fn project_view(outcome: &bg_win32::nettab::Outcome) -> bg_modules::portkill
     }
 }
 
+use bg_modules::sysinfo::collect::{Row, Section, Source};
+use bg_modules::sysinfo::facts::{Fact, Reason};
+use bg_win32::registry::Found;
+
+// ── sysinfo 取数件适配（D57a ① 的装配根半边）────────────────────────────
+//
+// 方言层（`bg_modules::sysinfo`）只交判据与形状，unsafe 与系统调用全在这一层（D60 的依赖边裁决）。
+// 三条硬口径在这一处统一实现，段实现里不各自分叉：
+//   ① 段失败 ⇒ `Err(原因)`（整段进 errors），**绝不**回 `Ok(空表)`；
+//   ② 单格拿不到 ⇒ `Fact::Absent(原因档)` —— "键没 / 值没 / 类型不合 / 采集件坏了"是四件事；
+//   ③ 上游声明了但没有采集点的格子 ⇒ `NotCollected`（"采集器没交"≠"机器上没有"）。
+
+/// 一格的采集结果。`Has` 的空串在投影时按 `ValueAbsent` 交出去：
+/// 注册表里存着一根空字符串与"这一格没读到"对机主是同一件事，没必要演成两种说法。
+#[derive(Clone)]
+enum Cell {
+    Has(String),
+    KeyAbsent,
+    ValueAbsent,
+    TypeMismatch,
+    Broken(String),
+    NotCollected,
+}
+
+impl Cell {
+    fn fact(self) -> Fact {
+        match self {
+            Cell::Has(s) if s.is_empty() => Fact::Absent(Reason::ValueAbsent),
+            Cell::Has(s) => Fact::Known(serde_json::Value::String(s)),
+            Cell::KeyAbsent => Fact::Absent(Reason::KeyAbsent),
+            Cell::ValueAbsent => Fact::Absent(Reason::ValueAbsent),
+            Cell::TypeMismatch => Fact::Absent(Reason::TypeMismatch),
+            Cell::Broken(e) => Fact::Absent(Reason::ApiFailure(e)),
+            Cell::NotCollected => Fact::Absent(Reason::NotCollected),
+        }
+    }
+
+    fn text(&self) -> Option<&str> {
+        match self {
+            Cell::Has(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+}
+
+fn found_cell<T: std::fmt::Display>(res: bg_win32::error::Result<Found<T>>) -> Cell {
+    match res {
+        Ok(Found::Value(v)) => Cell::Has(v.to_string()),
+        Ok(Found::KeyMissing) => Cell::KeyAbsent,
+        Ok(Found::ValueMissing) => Cell::ValueAbsent,
+        Ok(Found::WrongType(_)) => Cell::TypeMismatch,
+        Err(e) => Cell::Broken(e.to_string()),
+    }
+}
+
+const BIOS: &str = "HARDWARE\\DESCRIPTION\\System\\BIOS";
+const BASEBOARD: &str = "HARDWARE\\DESCRIPTION\\System\\BaseBoard";
+const CURRENT_VERSION: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+const CPU_ROOT: &str = "HARDWARE\\DESCRIPTION\\System\\CentralProcessor";
+const GPU_CLASS: &str =
+    "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-ccc3-42fe-99a2-7de612063b65}";
+
+fn reg_str(subkey: &str, value: &str) -> Cell {
+    found_cell(bg_win32::registry::get_string_found(
+        bg_win32::registry::Hive::Hklm,
+        subkey,
+        value,
+    ))
+}
+
+fn reg_dword(subkey: &str, value: &str) -> Cell {
+    found_cell(bg_win32::registry::get_dword(
+        bg_win32::registry::Hive::Hklm,
+        subkey,
+        value,
+    ))
+}
+
+fn reg_filetime(subkey: &str, value: &str) -> Cell {
+    found_cell(bg_win32::registry::get_filetime(
+        bg_win32::registry::Hive::Hklm,
+        subkey,
+        value,
+    ))
+}
+
+/// FILETIME（1601-01-01 起的 100ns 计数）→ `YYYY-MM-DD`。口径照 hanxi `collect_windows.go:320-322`。
+fn filetime_day(ft: i64) -> String {
+    const EPOCH_DIFF_100NS: i64 = 116_444_736_000_000_000;
+    epoch_day(((ft - EPOCH_DIFF_100NS) / 10_000_000).max(0) as u64)
+}
+
+/// unix 秒 → `YYYY-MM-DD`（纯 std，不引 chrono；闰年与每月天数都按日历算，不用 365 天近似）。
+fn epoch_day(secs: u64) -> String {
+    let leap = |yy: i64| (yy % 4 == 0 && yy % 100 != 0) || yy % 400 == 0;
+    let mut y = 1970i64;
+    let mut rem = secs as i64 / 86_400;
+    loop {
+        let len = if leap(y) { 366 } else { 365 };
+        if rem < len {
+            break;
+        }
+        rem -= len;
+        y += 1;
+    }
+    let mut month = 12u32;
+    for m in 1..=12u32 {
+        let dim: i64 = match m {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            _ => {
+                if leap(y) {
+                    29
+                } else {
+                    28
+                }
+            }
+        };
+        if rem < dim {
+            month = m;
+            break;
+        }
+        rem -= dim;
+    }
+    format!("{y:04}-{month:02}-{:02}", rem + 1)
+}
+
+/// hanxi `normalizeProductName`（:97-116）的逐字对应：注册表写着 "Windows 10" 而构建号已到 22000+，
+/// 屏上就该说 Windows 11。这是**改名规则**不是采集事实，所以留在装配根，方言层不重写第二遍。
+fn normalize_product_name(name: &str, build: &str) -> String {
+    let base = build.trim().split('.').next().unwrap_or("");
+    let mut num: i64 = 0;
+    for c in base.chars() {
+        match c.to_digit(10) {
+            Some(d) => num = num * 10 + d as i64,
+            None => {
+                num = 0;
+                break;
+            }
+        }
+    }
+    if name.contains("Windows 10") && num >= 22000 {
+        return name.replacen("Windows 10", "Windows 11", 1);
+    }
+    name.to_string()
+}
+
+/// hanxi `firstTwoSegments`（:118-124）：`BuildLabEx` 去掉 `.amd64fre` 尾巴后取前两段。
+fn first_two_segments(s: &str) -> String {
+    s.split('.').take(2).collect::<Vec<_>>().join(".")
+}
+
+/// 机器架构词表。`bg_win32::sysinfo::Arch` 是 `IMAGE_ARCH_*` 码族（本机 `0x8664`），
+/// 与 `GetNativeSystemInfo` 的 `PROCESSOR_ARCHITECTURE_*` 码族（同机给 `9`）是**两套码两个函数**
+/// —— hanxi 的 `is64Bit` 用 `GOARCH ∨ IsWow64Process(自身)` 说的是**进程**，本家这一格说的是**机器**。
+fn arch_word(a: bg_win32::sysinfo::Arch) -> &'static str {
+    match a {
+        bg_win32::sysinfo::Arch::X86 => "x86（32 位）",
+        bg_win32::sysinfo::Arch::X64 => "x64",
+        bg_win32::sysinfo::Arch::Ia64 => "IA-64",
+        bg_win32::sysinfo::Arch::Arm => "ARM（32 位）",
+        bg_win32::sysinfo::Arch::Arm64 => "ARM64",
+        bg_win32::sysinfo::Arch::Arm64Ec => "ARM64EC",
+        _ => "未知架构",
+    }
+}
+
+/// 盘符类型六档（`GetDriveTypeW`），词表与 hanxi `collect_windows.go:346-359` 同档。
+fn drive_type_word(t: u32) -> &'static str {
+    match t {
+        1 => "无根目录",
+        2 => "可移动",
+        3 => "本地磁盘",
+        4 => "网络",
+        5 => "光盘",
+        6 => "RAM 磁盘",
+        _ => "未知",
+    }
+}
+
+/// 系统档案的取数件：把 `bg-win32` 的原语投影成方言层的 `Row`。
+pub struct Win32Source;
+
+impl Source for Win32Source {
+    fn collect(&self, section: Section) -> Result<Vec<Row>, String> {
+        match section {
+            Section::Machine => machine(),
+            Section::Os => os(),
+            Section::Cpu => cpu(),
+            Section::Memory => memory(),
+            Section::Gpu => gpu(),
+            Section::Displays => displays(),
+            Section::Volumes => volumes(),
+            Section::Network => network(),
+        }
+    }
+}
+
+fn machine() -> Result<Vec<Row>, String> {
+    let hostname = bg_win32::sysinfo::computer_name()
+        .map(Cell::Has)
+        .unwrap_or_else(|e| Cell::Broken(e.to_string()));
+    let mut model = reg_str(BIOS, "SystemProductName");
+    // 组装机常缺型号 ⇒ 回落主板键（hanxi :56-60 同一条回落）。本机实测 BaseBoard 子键**不存在**，
+    // 所以回落也可能落空 —— 那一格就如实留在 absent 档，不许拿 BIOS 的型号冒充主板型号。
+    if model.text().unwrap_or("").is_empty() {
+        let base = reg_str(BASEBOARD, "Product");
+        if base.text().map(|s| !s.is_empty()).unwrap_or(false) {
+            model = base;
+        }
+    }
+    Ok(vec![Row(vec![
+        ("hostname", hostname.fact()),
+        ("manufacturer", reg_str(BIOS, "SystemManufacturer").fact()),
+        ("model", model.fact()),
+        // 值名照 hanxi `collect_windows.go:52-53` 的字面（`BIOSVendor`/`BIOSVersion`，
+        // 不是 Windows 常见的 `SystemBiosVendor`）—— 逐字跟一手证据，不"顺手改对"。
+        ("biosVendor", reg_str(BIOS, "BIOSVendor").fact()),
+        ("biosVersion", reg_str(BIOS, "BIOSVersion").fact()),
+        // hanxi 全包零赋值点（`report.go:21` 声明了但没人填）⇒ 百工侧也不凭空造一个来源
+        ("productId", Cell::NotCollected.fact()),
+        ("systemSku", reg_str(BIOS, "SystemSku").fact()),
+    ])])
+}
+
+fn os() -> Result<Vec<Row>, String> {
+    let name = reg_str(CURRENT_VERSION, "ProductName");
+    let lab = reg_str(CURRENT_VERSION, "BuildLabEx");
+    let build_num = reg_str(CURRENT_VERSION, "CurrentBuildNumber");
+    let build: Cell = match lab.text() {
+        Some(l) if !l.is_empty() => {
+            Cell::Has(first_two_segments(l.strip_suffix(".amd64fre").unwrap_or(l)))
+        }
+        _ => build_num.clone(),
+    };
+    let product = match name.text() {
+        Some(n) if !n.is_empty() => {
+            Cell::Has(normalize_product_name(n, build.text().unwrap_or("")))
+        }
+        _ => name.clone(),
+    };
+    let version = match reg_str(CURRENT_VERSION, "DisplayVersion").text() {
+        Some(v) if !v.is_empty() => Cell::Has(v.to_string()),
+        _ => reg_str(CURRENT_VERSION, "ReleaseId"),
+    };
+    let install = match reg_dword(CURRENT_VERSION, "InstallDate") {
+        Cell::Has(s) => s
+            .parse::<u64>()
+            .map(|secs| Cell::Has(epoch_day(secs)))
+            .unwrap_or(Cell::TypeMismatch),
+        other => other,
+    };
+    let arch = bg_win32::sysinfo::native_arch()
+        .map(|n| Cell::Has(arch_word(n.system).to_string()))
+        .unwrap_or_else(|e| Cell::Broken(e.to_string()));
+    let ticks_ms = bg_win32::sysinfo::uptime_ms();
+    Ok(vec![Row(vec![
+        ("productName", product.fact()),
+        ("edition", reg_str(CURRENT_VERSION, "EditionID").fact()),
+        ("version", version.fact()),
+        ("build", build.fact()),
+        ("installDate", install.fact()),
+        ("is64Bit", arch.fact()),
+        (
+            "uptime",
+            Cell::Has(crate::host_view::human_uptime(ticks_ms / 1000).to_string()).fact(),
+        ),
+        (
+            "uptimeSeconds",
+            Cell::Has((ticks_ms / 1000).to_string()).fact(),
+        ),
+    ])])
+}
+
+fn cpu() -> Result<Vec<Row>, String> {
+    let subs = bg_win32::registry::subkeys(bg_win32::registry::Hive::Hklm, CPU_ROOT)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("{CPU_ROOT} 键在本机不存在"))?;
+    if subs.is_empty() {
+        // 零子键不是"这台没 CPU"，是读不出：必须走 Err，让整段进 errors（§0）
+        return Err(format!("{CPU_ROOT} 枚举到 0 个子键（这不是\"没有 CPU\"）"));
+    }
+    let first = if subs.iter().any(|s| s == "0") {
+        format!("{CPU_ROOT}\\0")
+    } else {
+        format!("{CPU_ROOT}\\{}", subs[0])
+    };
+    let topo = bg_win32::sysinfo::cpu_topology().map_err(|e| e.to_string())?;
+    Ok(vec![Row(vec![
+        ("name", reg_str(&first, "ProcessorNameString").fact()),
+        ("vendor", reg_str(&first, "VendorIdentifier").fact()),
+        ("speedMHz", reg_dword(&first, "~MHz").fact()),
+        ("cores", Cell::Has(topo.cores.to_string()).fact()),
+        // 逻辑核取拓扑真值。`std::thread::available_parallelism` 是**进程可见**档，
+        // 亲和性一改就变小 —— 那是"这个进程能用几核"，不是"这台机器几核"。
+        ("logical", Cell::Has(topo.logical.to_string()).fact()),
+        // 这一格在 hanxi 叫"处理器子键数"：CentralProcessor 的子键数是**逻辑处理器数**
+        // （本机 16），不是插槽数 —— 字段名照实说，不冒充插槽（sysinfo 交付时已记档）。
+        ("sockets", Cell::Has(subs.len().to_string()).fact()),
+    ])])
+}
+
+fn memory() -> Result<Vec<Row>, String> {
+    let m = bg_win32::sysinfo::memory_status().map_err(|e| e.to_string())?;
+    Ok(vec![Row(vec![
+        ("totalBytes", Cell::Has(m.total_phys.to_string()).fact()),
+        ("availableBytes", Cell::Has(m.avail_phys.to_string()).fact()),
+        // 快照值不是静态档（hanxi `report.go:48-50` 原注）：每次查询都重新读
+        ("loadPercent", Cell::Has(m.load_percent.to_string()).fact()),
+        (
+            "commitTotal",
+            Cell::Has(
+                m.total_page_file
+                    .saturating_sub(m.avail_page_file)
+                    .to_string(),
+            )
+            .fact(),
+        ),
+        (
+            "commitLimit",
+            Cell::Has(m.total_page_file.to_string()).fact(),
+        ),
+    ])])
+}
+
+fn gpu() -> Result<Vec<Row>, String> {
+    let subs = bg_win32::registry::subkeys(bg_win32::registry::Hive::Hklm, GPU_CLASS)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "显示设备类键在本机不存在".to_string())?;
+    // 实例键恒四位、以 0 开头（`0000`/`0001`…）；`Properties` 之类必须跳过（hanxi :308-310 同判）
+    let mut out: Vec<Row> = Vec::new();
+    for sub in subs
+        .iter()
+        .filter(|s| s.len() == 4 && s.starts_with('0') && s.chars().all(|c| c.is_ascii_digit()))
+    {
+        let key = format!("{GPU_CLASS}\\{sub}");
+        let desc = reg_str(&key, "DriverDesc");
+        if desc.text().map(|s| s.is_empty()).unwrap_or(true) {
+            continue;
+        }
+        // 本机实测：`DriverDate` 是 REG_SZ「8-21-2025」⇒ 整型档读不到（hanxi 那一格恒空的原因）。
+        // 百工侧：字符串档在场就用它；类型不合时退回 `DriverDateData`（FILETIME）换算。
+        let date = match reg_str(&key, "DriverDate") {
+            Cell::Has(s) if !s.is_empty() => Cell::Has(s),
+            Cell::TypeMismatch | Cell::ValueAbsent => match reg_filetime(&key, "DriverDateData") {
+                Cell::Has(ft) => ft
+                    .parse::<i64>()
+                    .map(|v| Cell::Has(filetime_day(v)))
+                    .unwrap_or(Cell::TypeMismatch),
+                other => other,
+            },
+            other => other,
+        };
+        out.push(Row(vec![
+            ("desc", desc.fact()),
+            ("provider", reg_str(&key, "ProviderName").fact()),
+            ("driverVersion", reg_str(&key, "DriverVersion").fact()),
+            ("driverDate", date.fact()),
+        ]));
+    }
+    if out.is_empty() {
+        return Err("枚举到实例键但没有一格带驱动描述（这不是\"这台机器没显卡\"）".to_string());
+    }
+    Ok(out)
+}
+
+fn displays() -> Result<Vec<Row>, String> {
+    let list = bg_win32::display::enumerate(true).map_err(|e| e.to_string())?;
+    if list.is_empty() {
+        return Err("活动显示器枚举到 0 台（这不是\"没有屏\"，是采集没读到）".to_string());
+    }
+    Ok(list
+        .iter()
+        .map(|m| {
+            let cur = match &m.mode {
+                bg_win32::display::Mode::Current(cm) => Some(cm),
+                _ => None,
+            };
+            let num = |v: Option<u32>| match v {
+                Some(x) if x != 0 => Cell::Has(x.to_string()),
+                // Virtual/Unreadable 档：这一格没读到就是没读到，不填 0 假装量过
+                _ => Cell::NotCollected,
+            };
+            Row(vec![
+                ("name", Cell::Has(m.device.device_name.clone()).fact()),
+                ("width", num(cur.map(|c| c.width)).fact()),
+                ("height", num(cur.map(|c| c.height)).fact()),
+                ("refreshHz", num(cur.map(|c| c.refresh_hz)).fact()),
+                ("colorBits", num(cur.map(|c| c.color_bits)).fact()),
+                // `DISPLAY_DEVICE_PRIMARY_DEVICE` = 0x4（**不是** 0x2；hanxi 用错那一枚
+                // 导致它主屏格恒假，本家实测 flags=0x5 时主屏判真）
+                (
+                    "primary",
+                    Cell::Has(
+                        if m.device.state_flags & 0x4 != 0 {
+                            "是"
+                        } else {
+                            "否"
+                        }
+                        .to_string(),
+                    )
+                    .fact(),
+                ),
+            ])
+        })
+        .collect())
+}
+
+fn volumes() -> Result<Vec<Row>, String> {
+    let list = bg_win32::volume::enumerate().map_err(|e| e.to_string())?;
+    if list.is_empty() {
+        return Err("GetLogicalDrives 掩码为空（这台机器不可能一个盘都没有）".to_string());
+    }
+    Ok(list
+        .iter()
+        .map(|v| {
+            let (label, fs) = match &v.identity {
+                bg_win32::volume::Probe::Ready(i) => {
+                    (Cell::Has(i.label.clone()), Cell::Has(i.file_system.clone()))
+                }
+                bg_win32::volume::Probe::Failed { api, code } => {
+                    let e = Cell::Broken(format!("{api} 失败 code={code:#010X}"));
+                    (e, Cell::Broken(format!("{api} 失败 code={code:#010X}")))
+                }
+            };
+            let (total, free) = match &v.space {
+                bg_win32::volume::Probe::Ready(s) => (
+                    Cell::Has(s.total_bytes.to_string()),
+                    Cell::Has(s.free_bytes.to_string()),
+                ),
+                bg_win32::volume::Probe::Failed { api, code } => (
+                    Cell::Broken(format!("{api} 失败 code={code:#010X}")),
+                    Cell::Broken(format!("{api} 失败 code={code:#010X}")),
+                ),
+            };
+            Row(vec![
+                ("letter", Cell::Has(format!("{}:", v.letter)).fact()),
+                // 卷标为空是合法事实（没起名的盘），但 `Probe::Ready` 里空串仍走 ValueAbsent 档：
+                // 那与"读这个盘失败"仍然不同一档（后者带 api 与错误码）
+                ("label", label.fact()),
+                ("fileSystem", fs.fact()),
+                (
+                    "type",
+                    Cell::Has(drive_type_word(v.drive_type).to_string()).fact(),
+                ),
+                ("totalBytes", total.fact()),
+                ("freeBytes", free.fact()),
+            ])
+        })
+        .collect())
+}
+
+fn network() -> Result<Vec<Row>, String> {
+    let list = bg_win32::netif::adapters().map_err(|e| e.to_string())?;
+    if list.is_empty() {
+        return Err(
+            "GetAdaptersAddresses 成功但返回 0 个适配器（这台机器不可能一个网卡都没有）"
+                .to_string(),
+        );
+    }
+    Ok(list
+        .iter()
+        .map(|a| {
+            let mac = if a.mac.is_empty() {
+                Cell::ValueAbsent
+            } else {
+                Cell::Has(
+                    a.mac
+                        .iter()
+                        .map(|b| format!("{b:02X}"))
+                        .collect::<Vec<_>>()
+                        .join("-"),
+                )
+            };
+            Row(vec![
+                ("name", Cell::Has(a.name.clone()).fact()),
+                // hanxi 的 `description` 格全包零赋值（`report.go:91` 声明了没人填）⇒ 本家有真来源，
+                // 这一格不再是 NotCollected。**这是百工侧比一手多出来的一格**，在此点名。
+                ("description", Cell::Has(a.description.clone()).fact()),
+                ("mac", mac.fact()),
+                ("mtu", Cell::Has(a.mtu.to_string()).fact()),
+                // `IfOperStatusUp` = 2
+                (
+                    "up",
+                    Cell::Has(if a.oper_status == 2 { "是" } else { "否" }.to_string()).fact(),
+                ),
+                // `IF_TYPE_SOFTWARE_LOOPBACK` = 24；`IF_TYPE_ETHERNET_CSMACD` = 6 之类不算环回
+                (
+                    "loopback",
+                    Cell::Has(if a.if_type == 24 { "是" } else { "否" }.to_string()).fact(),
+                ),
+                (
+                    "addresses",
+                    Cell::Has(
+                        a.addresses
+                            .iter()
+                            .filter_map(|u| u.address.text.clone())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    )
+                    .fact(),
+                ),
+            ])
+        })
+        .collect())
+}
+
 /// `bg_win32::terminate` → `portkill::kill::KillExec` 的适配件(第④档的杀伤半边)。
 ///
 /// 三指纹复核、能力总闸、令牌消费、拒杀名单再判**全在方言层做完**才走到这里
@@ -3444,6 +3951,9 @@ pub fn wire_native(state_root: &std::path::Path) -> usize {
     }
     // 杀伤总闸与能力开关都从 state/<...>.json 读(`capswitch`),路径只有装配根拿得到
     if bg_modules::portkill::set_gate_state_root(state_root.to_path_buf()) {
+        wired += 1;
+    }
+    if bg_modules::sysinfo::set_source(Arc::new(Win32Source)) {
         wired += 1;
     }
     wired

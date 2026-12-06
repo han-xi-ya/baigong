@@ -599,6 +599,44 @@ pub fn get_dword(hive: Hive, subkey: &str, value: &str) -> Result<Found<u32>> {
     }
 }
 
+/// 读字符串档并**把四档事实交出来**(`REG_SZ`/`REG_EXPAND_SZ`/`REG_MULTI_SZ` 之外的类型不合
+/// 也照 `WrongType` 报)。
+///
+/// 为什么要新加一口而不是改 [`get_string`]:后者只带 `RRF_RT_REG_SZ` 过滤、把"键没/值没/类型不合"
+/// 三种全折成 `Ok(None)` —— 那是既有消费点(主题/自启探测)依赖的形状,动它就是把一处改动
+/// 摊给所有人。装配根要能说"本机 `DriverDate` 是 `REG_SZ`"这种话,所以开新口(2026-12-07 裁决)。
+#[cfg(windows)]
+pub fn get_string_found(hive: Hive, subkey: &str, value: &str) -> Result<Found<String>> {
+    match query_raw(hive, subkey, value)? {
+        Raw::Value(kind, bytes) => match kind {
+            Kind::Sz | Kind::ExpandSz => Ok(Found::Value(decode_sz(&bytes))),
+            other => Ok(Found::WrongType(other)),
+        },
+        Raw::KeyMissing => Ok(Found::KeyMissing),
+        Raw::ValueMissing => Ok(Found::ValueMissing),
+    }
+}
+
+/// 非 Windows 桩:与 [`get_string`] 同档(没有注册表可读,一律"键不存在",不是错误)。
+#[cfg(not(windows))]
+pub fn get_string_found(_hive: Hive, _subkey: &str, _value: &str) -> Result<Found<String>> {
+    Ok(Found::KeyMissing)
+}
+
+/// UTF-16LE 字节 → 字符串,去掉尾部 NUL(与 [`get_string`] 的解码口径逐字同一件事,
+/// 但那里是就地写的,这里给新口复用;不重排、不 trim 空白 —— 注册表里存什么就交什么)。
+#[cfg(windows)]
+#[allow(clippy::chunks_exact_to_as_chunks)] // 奇数尾字节必须丢:半个 UTF-16 码元不是字符
+fn decode_sz(bytes: &[u8]) -> String {
+    let words: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    String::from_utf16_lossy(&words)
+        .trim_end_matches('\0')
+        .to_string()
+}
+
 /// 读 FILETIME(`DriverDateData` 的 `REG_BINARY`、`REG_QWORD` 两形制)。
 /// 4 字节/8 字节以外的长度一律 [`Found::WrongType`],不返回"半个时间"。
 #[cfg(windows)]

@@ -67,8 +67,8 @@ fn assembly_root_injection_takes_effect_exactly_once() {
     let b = bootstrap::wire_native(&root);
     assert_eq!(
         (a, b),
-        (3, 0),
-        "三枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录),拿到 {a}/{b} —— \
+        (4, 0),
+        "四枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集),拿到 {a}/{b} —— \
          第二次还回非零就是静默换引擎,第一次回不满就是有接缝没接上"
     );
     assert!(
@@ -79,4 +79,74 @@ fn assembly_root_injection_takes_effect_exactly_once() {
         portkill::has_killer(),
         "杀伤接缝同理:set_killer 与 has_killer 必须读同一位(否则屏上'未接线'是假的)"
     );
+    assert!(
+        bg_modules::sysinfo::has_source(),
+        "sysinfo 的采集接缝也一样:set_source 与 has_source 必须读同一位"
+    );
+}
+
+/// sysinfo 装配根取数件的真机判据（**只读**：读注册表与 WinAPI，零写、零出网、零起进程）。
+///
+/// 钉的是「降级必须出声」这一族（档案 #17）：一格拿不到要带原因、原因要能上屏，
+/// 结果表里**不许**出现空串或 null 冒充「读到了」。
+#[test]
+fn sysinfo_source_reports_with_no_silent_cells() {
+    use bg_modules::sysinfo::collect::{self, Engine};
+    let eng = Engine::with(Arc::new(bootstrap::Win32Source) as Arc<dyn collect::Source>);
+    let v = collect::reply(
+        &eng,
+        "report.collect",
+        &serde_json::json!({ "level": "full" }),
+    )
+    .expect("full 档的回执不该是错误");
+    assert!(v.get("ok").is_none(), "成功回执不该带 ok:false 这一位：{v}");
+    let sections = v["sections"].as_object().expect("结果表必须是对象");
+    assert_eq!(
+        sections.len(),
+        8,
+        "八段一段不许少（整段失败也要留一位 absent，不是从表里消失）"
+    );
+    let mut leaves = 0usize;
+    let mut silent: Vec<String> = Vec::new();
+    for (key, sec) in sections {
+        let mut stack: Vec<(String, serde_json::Value)> = vec![(key.clone(), sec.clone())];
+        while let Some((path, node)) = stack.pop() {
+            match node {
+                serde_json::Value::Object(map) => {
+                    if let Some(a) = map.get("absent") {
+                        leaves += 1;
+                        // absent 必须带话：空串/缺键都算「没原因的拿不到」
+                        if a.as_str().map(|s| s.trim().is_empty()).unwrap_or(true) {
+                            silent.push(path);
+                        }
+                        continue;
+                    }
+                    for (k, val) in &map {
+                        stack.push((format!("{path}.{k}"), val.clone()));
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    if items.is_empty() && path.ends_with("addresses") {
+                        // 空数组只在这一族是合法事实（这个适配器没地址），
+                        // 其余段的空数组由方言层判成失败并写进 errors，不会以空表出现
+                        leaves += 1;
+                        continue;
+                    }
+                    for (i, item) in items.iter().enumerate() {
+                        stack.push((format!("{path}[{i}]"), item.clone()));
+                    }
+                }
+                serde_json::Value::Null => silent.push(path),
+                serde_json::Value::String(ref t) if t.is_empty() => silent.push(path),
+                _ => leaves += 1,
+            }
+        }
+    }
+    assert!(
+        silent.is_empty(),
+        "这些格子既不是值也没有原因（空串或 null 冒充「读到了」）：{silent:?}"
+    );
+    assert!(leaves >= 20, "八段 full 档不可能只交出 {leaves} 格");
+    // 采集时刻由后端给；0 意味着时钟坏到 1970 之前，那要单独说，不许当正常值
+    assert!(v["collectedAtMs"].as_u64().unwrap_or(0) > 1_700_000_000_000);
 }

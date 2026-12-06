@@ -351,29 +351,35 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 | 自建轨道首家 sysinfo | **已入库** `2b8cff0` | `sysinfo_spec` 23 条绿；本机只读实测原文在提交信息里（BaseBoard 子键本机不存在、`DriverDate` 是 REG_SZ、CentralProcessor 子键数 ≠ 插槽数） |
 | 自建轨道第二家 portkill 查询档 | **已入库** `2b8cff0` | `nettab` 20 条绿 + `portkill_spec` 绿；真机自靶实测（在听 → occupied + 本进程 pid；空闲 → vacant 四路全成功） |
 | portkill 第④档（执行档：双闸 + 一次性令牌 + 三指纹） | **已入库**（本轮） | `cargo test -q -p bg-modules --test portkill_spec` **24 条全绿**（含 `real_clock_token_expires` 真等 1.15s 的真实时间轴）；`clippy -p bg-win32 --all-targets` 0 条 |
-| 自建轨道装配根接线 | **查询 / 杀伤 / 总闸三枚已接；sysinfo 的 `Source` 未接**（十项原语已入库，缺的是装配根那层适配器，见下方"下一批第一件"） | `native_wiring.rs` **3 条绿**（自绑端口 → `occupied` + 本进程 pid 命中；detached 引擎仍回缺件回执；`wire_native` 三枚接缝恰好各生效一次 `a=3,b=0`）；`bootstrap::project_view` 离线 3 条绿 |
+| 自建轨道装配根接线 | **四枚接缝全接**：查询 `set_probe` / 杀伤 `set_killer` / 闸目录 `set_gate_state_root` / 系统档案 `set_source`；`wire_native(state_root)` 回生效数进启动日志 `native_wired` | `native_wiring.rs` **3 条绿**（自绑端口 → `occupied` + 本进程 pid 命中；detached 引擎仍回缺件回执；`wire_native` 三枚接缝恰好各生效一次 `a=3,b=0`）；`bootstrap::project_view` 离线 3 条绿 |
 | 自建轨道结果表页（NativeReport + NativeState + 泵投影） | **已入库**（本轮） | `cargo test -q -p ui-lib` 全绿；`cargo test -q -p bg-app --lib` **118 绿**（含 6 条投影判据）；`ui_navigation` OK |
 | 设置页「能力授权」区（⓪-b） | **已入库**（本轮） | `settings_caps` **5 条绿**（十一行键序、只读档无钮、总闸缺文件=tone1 与不可采信=tone2 分档、坏档仍给钮给出路、无键切换拒手不建文件）；`cargo test -q -p bg-kernel` 全绿；`clippy -p bg-app -p bg-kernel` 0 条 |
 | piclite（批 G-1a，MSI 管理提取首家） | **已入库**（本轮，在册第 18 家；`tag_glob`/`require_official_digest` 两枚都取**默认档**，实测三闸淘汰 0 条 = 零差异账） | `piclite_spec` **23 条绿**；`registry` 17→18 两处 + `dispatch_offline` 18 + `ui_navigation` 16 + `host_view` media 组首家断言 |
 | crossdesk（批 G-4，**在册第 19 家**） | **已入库** | `crossdesk_spec` **20 条全绿**；`spec_gates_default` 11 绿（`TIGHTENED` 从空表变一行 = crossdesk）；`registry` 19 处计数；`bg-app --lib` 119 绿、`dispatch_offline` 19、`ui_navigation` 17；`clippy -p bg-modules -p bg-app` 0 条。**两枚列表闸的第一家非默认消费者**：`tag_glob="v*.*.*"` 实测 57 条 → Listed 55 / TagShape 2（`latest` 挂 528 枚资产 + `android-` 前缀），四类合法变体零误伤 |
 | sysinfo 十项 Win32 原语（bg-win32） | **已入库** | `cargo test -q -p bg-win32` → **23 个测试二进制全 ok**；`clippy --all-targets` 0 条；`fmt --check` 0 处 Diff；`gate` ALL OK。**零语义变化复核**：`registry.rs`/`volume.rs` 只有追加，`lib.rs` 只加三行 `pub mod` ⇒ 在册调用路径一行没动 |
-| sysinfo 装配根 `Source` 适配器 | **未做**（下一批第一件） | 原语已齐（`MISSING_PRIMITIVES` 十件全落地，含加件 `get_filetime`），但 `bg-app` 侧还没有把 `bg_win32::{sysinfo,display,netif,volume,registry}` 包成 `sysinfo::collect::Source` 注进去 ⇒ **sysinfo 那一页今天屏上仍是诚实的缺件回执**（带施工单），不是空页也不是假数据。派工要点见下方"下一批第一件" |
+| sysinfo 装配根 `Source` 适配器 | **已入库**（本轮，07:30→08:20） | `bg-app::bootstrap::Win32Source` 八段全实现；真机判据 `sysinfo_source_reports_with_no_silent_cells` **绿**（本机只读跑一趟 full 档：八段齐、叶子数 ≥20、**零空串零 null**、每个 absent 都带原因）；`native_wiring` 从 3 条变 **4 条绿**（`wire_native` 断言改成 `(4, 0)`）；`cargo test -q -p bg-app --lib` 119 绿、`clippy -p bg-app -p bg-win32 --all-targets` 0 条、`gate` ALL OK |
 
 **"已实施"三问自查（本轮每一条都答了）**：实装了吗 / 谁在调用 / 有没有判据钉着。
 两条本轮新立的禁令已进 DECISIONS（D62 判据不许靠"算出来的坐标去点"、D63 能力授权区的形状）。
 
-**下一批第一件（sysinfo `Source` 适配器，主会话活，不在本轮已办里）**
-- 落点：`bg-app/src/bootstrap.rs` 新增 `Win32Source: bg_modules::sysinfo::collect::Source`，
-  `collect(section)` 按段把原语投影成 `Row`；`wire_native` 里加第四枚 `sysinfo::set_source`（返回值继续进 `native_wired`）。
-- 三条硬口径：① 段失败回 `Err(原因)`（整段进 errors），**不许**回 `Ok(空)`；
-  ② 格子拿不到用 `Fact::Absent(Reason::…)`，不许折成空串或 0；
-  ③ `Found<T>{Value,KeyMissing,ValueMissing,WrongType}` 四档要映射成**四种不同说法**上屏
-  （`bg-win32` 这次把四档分开就是为了这一条）。
-- 判据照 `native_wiring.rs` 的形状：一条离线（假 Source 构造样本）+ 一条真机（本机只读采集，断言零 `""`/`null` 叶子）。
+**本轮办结：sysinfo `Source` 适配器（主会话活）** —— 三条硬口径都落到代码里并有判据：
+① 八段任何一段"枚举到 0 个对象"一律回 `Err(原因)` 而不是 `Ok(空表)`（`CentralProcessor` 零子键 /
+   GPU 实例键无驱动描述 / 零活动显示器 / 零逻辑盘 / 零适配器 —— 五处都是这么写的，
+   因为"这台机器不可能一个都没有"，空表就是把读失败演成没有）；
+② 缺格一律 `Fact::Absent(原因档)`，屏上不许出现空串或 0 冒充值；
+③ `Found` 四档（值 / 键没 / 值没 / 类型不合）逐档映射，字符串格也拿到了这四档 ——
+   为此在 `bg-win32/src/registry.rs` **新开一口** `get_string_found`：
+   既有 `get_string` 把三种"没拿到"全折成 `Ok(None)`，而它的既有消费点（主题探测/自启回读）依赖那个形状，
+   **改它 = 把一处改动摊给所有人**，所以开新口而不是改旧口（注释里写明了这条取舍）。
+
+**顺带纠出的两处一手错**（都有实测支撑，写在装配根注释里）：
+- `DISPLAY_DEVICE_PRIMARY_DEVICE` 真值 **0x4**（hanxi 用 0x2 ⇒ 它主屏格恒假；本机活动屏 flags=0x5）。
+- `is64Bit` 那一格：hanxi 用 `GOARCH ∨ IsWow64Process(自身)` 说的是**进程**；本家取
+  `GetNativeSystemInfo`/`IsWow64Process2` 的**机器**档，并写明两套码族（本机 `0x8664` vs `9`）不混用。
 
 **未证实项（本轮，单列不装完成）**
 1. portkill ④ 的 **bg-win32 真机三条**（自靶全环杀 / pid4 名单拒 / 指纹不符即拒且子靶存活）——子任务被配额打断，没跑完。
-2. sysinfo 屏上那一页今天仍是**诚实的缺件回执**：十项原语已入库，但装配根的 `Source` 适配器还没接（口径见上方"下一批第一件"）。
+2. sysinfo 的 `Source` 已接并真机跑过一趟 full 档；但**逐格与 hanxi 屏面对账没做**（本家纠出的两处一手错已点名，其余格子的取值口径只跟一手代码对、没跟旧屏面对）。
 3. `host_view` 假目录与真 ENTRY 的 name_cn/description **没有任何断言在比对**（今晚两次靠人肉发现漂字）。
 4. `NativeReport` 的十条呈现纪律由**一个测试函数**覆盖 —— 这不是偷懒，是判据环境的硬约束：
    winit 事件循环每进程只能起一次（`tab_strip.rs:14` 与 `nav_c13.rs` 同坑，那两个也是各一个 `#[test]`）。
