@@ -464,3 +464,20 @@
 |---|---|---|---|
 | **D73** | 结果表页的行内动作钮（D69）里，**不可逆那几颗要不要先确认** | **要，且由方言层自己声明**：下发契约加 `"confirm": true` + `"confirmBody": "…"` 两位；泵见到 confirm 就**不发**，只开确认框（`confirm_kind = 3`，正文逐字用 `confirmBody`）；点「好」走的仍是同一个投递函数，命令形状与非确认路逐字相同；点「取消」两位一起清、零命令发出 | 依据是既有裁决 D33「不可逆动作一律确认」与 D63 那条"屏上每一颗钮都要说得出自己在干什么"。**为什么不让泵自己判断哪些方法不可逆**：那要把"什么算不可逆"写成装配根里的一份动词名单 —— 就是 §6.7"同一规则写两遍"的现行形状（wsl 的 stop 不可逆、lan 的 scan 可重复、markeron 的 toggle 由上游翻态，各家口径只有方言层自己说得出）。**代价**：`confirmBody` 缺失时**拒到底**（不开空框、不投递、告警条 tone=2 说清缺件），所以方言层新增一颗不可逆钮必须同时写正文，少写就是屏上那颗钮点不动（这是有意的失败方式：宁可点不动，不要"没确认就干了不可逆的事"） |
 | **D73-b** | 哪些动作今天带 confirm | 只有 **wsl 的「停止」**（`wsl --terminate`：未存盘工作会丢、连着它的终端/服务断开；数据无损可再启动，但这一次中断无法撤回 ⇒ 正文逐条对这三件事，并**指名道姓**到具体发行版）。「启动」不带（可逆）；`lan`/`portscan` 的扫描不带（可重复的只读探测）；`markeron` 的信使钮不带（拉起二次实例可逆，且标注态由上游自己翻） | 加多了会把机主训练成无脑点确认（那比不确认更危险）；加少了就是误点一次丢别人未存盘的工作。判据 `wsl_spec::rows_carry_two_action_buttons_with_the_dialect_own_keys` 钉死"哪颗该拦哪颗不该拦"，反例突变（给启动也加 confirm）当场变红 |
+
+## 48. D65 的代价实测（2026-12-07 06:0x 主会话；**裁决仍归机主，这里只把"加了会怎样"变成数字**）
+
+D65 原文问的是"要不要给引擎新增 rar 依赖"。之前这条挂着是因为**没人知道代价**，只有"应该没涨多少"的猜测。
+下面全部是**本机实测**，仓库一个字节没改（探针建在 `$HOME/rarcost-probe`，测完即删）。
+
+| 问题 | 实测答案 | 证据 |
+|---|---|---|
+| 能不能编？ | **能**。`unrar 0.5.8` → `unrar_sys 0.5.8` 把 **83 个 .cpp** 的 UnRAR 源码 vendor 进来现编，本机 PATH 里 `cl/clang/gcc/cc` **全都没有**，`cc` 仍自己找到了 VS BuildTools 18 的 MSVC 14.52 | `find vendor/unrar -name *.cpp \| wc -l` = 83；`command -v cl gcc cc clang` 全空；产物 `target/release/build/unrar_sys/…/out/unrar.lib` |
+| 开箱能不能链？**不能** | 直接 `cargo build` **LNK2019 一片**：`__imp_RegOpenKeyExW`、`__imp_OpenProcessToken`、`__imp_AdjustTokenPrivileges`、`__imp_CryptAcquireContextW`、`__imp_AllocateAndInitializeSid` 等未解析 —— `unrar_sys/build.rs` **没发这些系统库的 link 指令** | 原始 build 输出（error LNK2019/LNK2001 十余条） |
+| 怎么修？代价多大？ | **我们这侧 4 行**：自建 `build.rs` 里 `cargo:rustc-link-lib=` 补 `advapi32/crypt32/user32/ole32` ⇒ 链接通过。⇒ 真实成本不是"多一个 crate"，是**百工从此维护一枚第三方 C++ 的构建**（升级 vendor 源码、跨 target 的 link 指令、构建机必须有 MSVC） | 加 4 行后 `Finished` + 产物存在 |
+| 体积涨多少？ | 最小可执行 **0.13 → 0.39 MiB，净增 0.26 MiB**（release，引用了 `open_for_processing`+`read_header`+`extract` 整条路）。vendor 出的 `unrar.lib` 本身 3.78 MiB，链接器 `/OPT:REF` 把没引用的段剪掉了 ⇒ **落到百工的增量按这条净增估**（当前 13.43 MiB，加完约 13.7 MiB，预算 15 MiB 内） | `python` 现算两个 exe 的字节数 |
+| 能不能真解 RAR5？ | **未验证**。手上没有可测的 RAR5 档，而唯一现成的靶子就是 HEU 的 rar——**没批准前不下载它**。⇒ 这条只证明"链得起来、涨多少"，不证明"解得开" | — |
+| **许可**（这条最要紧） | UnRAR 授权第 2 条原文：源码是 **freeware**，"**may be used in any software to handle RAR archives without limitations free of charge, but cannot be used to develop RAR (WinRAR) compatible archiver and to re-create RAR compression algorithm, which is proprietary. Distribution of modified UnRAR source code … provided that full text of this paragraph … is included in license … and in source code comments of resulting package**"。⇒ **只解压 = 允许**；百工不做压缩器 = 不触禁令；**但必须把这段原文随发行包带在许可/文档与源码注释里**（这是义务，不是可选项） | `vendor/unrar/license.txt` 原文逐字 |
+| 与 hanxi 的对照 | hanxi 走的是 **`github.com/nwaples/rardecode v1.1.3`（BSD-2-Clause、纯 Go、零传递依赖）**，无上述义务；**Rust 生态没有对应的纯 Rust RAR5 解码器**（`rar` crate 同样绑 UnRAR，license 字段还是 MIT 单值）⇒ 这不是"照抄 hanxi 就行"，是**换语言后换了性质** | hanxi `go.mod:10`；hanxi `heukms/version/models.go:16-17`（"纯 Go、实测解 64.0.0 的 rar 得主程序 SHA256"） |
+
+**给机主的一句话**：批了 ⇒ 体积 +0.26 MiB（预算内）、多一枚要我们自己在 build.rs 里补链接指令的 C++ 依赖、发行包必须带 UnRAR 那段许可原文；不批 ⇒ heukms 的远程安装永远走不通，只剩"本机导入"一条路（而导入也要认固定名，见 §7.6 与 heukms 的缺口账）。**两条都不丢人，但别当"没代价"。**
