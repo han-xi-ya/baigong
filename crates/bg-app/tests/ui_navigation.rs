@@ -1695,7 +1695,7 @@ fn terminate_button_reaches_all_declaring_modules() {
     //  piclite/crossdesk 15→17、recordly 17→18、guoheview 18→19、markeron 19→20、bili23 20→21)
     assert_eq!(
         declaring + silent,
-        21,
+        22,
         "在册托管模块数变了(现判出 {declaring} 个有钮 + {silent} 个无钮):按边表核对新模块的分档"
     );
     assert!(

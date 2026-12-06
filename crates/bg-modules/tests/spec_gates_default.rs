@@ -42,6 +42,16 @@ const TIGHTENED: &[(&str, &str)] = &[
          tag_glob **必须留 None**——填了会杀光 beta 通道,目录册「双通道版本管理」当场作废",
     ),
     (
+        "heukms",
+        "require_official_digest:hanxi 入列闸 ④「无官方摘要不入列表」的逐字对应\
+         （heukms/spec.rs:21 引 manager/remote 口径），实测 55 条 release 里只有 **10 条**带官方\
+         摘要（facts::MEASURED_DIGESTED_RELEASES，资产 20 枚 / facts::MEASURED_DIGESTED_ASSETS）\
+         ⇒ 开闸就是把另外 45 条挡在列表外，与 hanxi 的集合同结果，不是百工自创的门槛。\
+         tag_glob **必须留 None**：上游有 `24.4.1RP`/`24.4.1Beta` 这类坏形状 tag，\
+         本家让它们靠**摘要闸**出局（那两条本来就没摘要）；填 glob 等于把拒因从「无摘要」\
+         改写成「形状不符」，机主看到的拒绝理由就与事实不符了。"
+    ),
+    (
     "crossdesk",
     "tag_glob + require_official_digest:上游有一条挂 528 枚资产的滚动 `latest`(必须出局、拒因点名),\
      且实测 891/891 资产带官方摘要 ⇒ 开摘要闸今天零代价(D59 / MODULES §6.7 第 8、9 条)",

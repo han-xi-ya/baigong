@@ -33,6 +33,12 @@ pub mod frpc;
 // 便携 zip 解包 + 多实例无参拉起;远程链三条引擎阻塞(`Source::Channels` 未接线 / 无 JSON feed 解析器 /
 // `verify_file_digest` 不认 md5)与逐字段取证见 `guoheview/spec.rs` 头注与 `facts::ENGINE_GAPS`。
 pub mod guoheview;
+// heukms = HEU KMS 激活工具的托管方言(D52 批 G-3b,2026-12-07):在册三家之一(`hidden` 默认隐藏、
+// 搜索可达,D6);远程表按 hanxi 四闸实测只 10 行可自动安装,资产形制 `AssetRule::PortableRar5`
+// 已在引擎在册,但**解包器缺**(D65 待裁 ⇒ 远程安装今天走不通,只剩本机导入)、
+// 激活动作**永不代跑**(红线判据三层扫)、上游**无 LICENSE**(分发边界待裁)。
+// 逐字段取证与缺口账见 `heukms/spec.rs` 头注与 `facts::ENGINE_GAPS`。
+pub mod heukms;
 // lan = 自建轨道第六家(D57a ⑥):局域网在线设备发现;有界并发 64 + 可取消 + 范围红线(只许私网)。
 pub mod lan;
 // mangodisk = 裸 EXE 逐版改名 + 三枚三哈希首家(D52 批 C,2026-12-06):扫描/清理一律不代做,

@@ -391,7 +391,7 @@ mod tests {
         let reg = Registry::from_inventory();
         let json = serde_json::to_value(reg.catalog()).unwrap();
         let arr = json.as_array().unwrap();
-        assert_eq!(arr.len(), 29);
+        assert_eq!(arr.len(), 30);
         for e in arr {
             let id = e["id"].as_str().unwrap();
             assert_eq!(
@@ -512,6 +512,12 @@ mod tests {
         // 其后是子功能列举 ⇒ 整段丢弃。**这条裁剪在这里还有一层作用**:原句后半带
         // "标注开关/快捷键"一类动作面,而本家那颗钮今天 Unwired ⇒ 照抄就等于宣称屏上能切
         assert_eq!(desc("markeron"), "收纳屏幕标注工具 MarkerOn");
+        // heukms 按「：」裁到前段(catalog.go:213 原句「托管 HEU KMS 激活工具：从 GitHub Releases 下载
+        // RAR5（官方摘要校验 + 纯 Go 解包）、…」):其后是机制列举 ⇒ 整段丢弃。
+        // **这条裁剪在本家又多挡一件事**:被裁掉那半句含"纯 Go 解包",那是 hanxi 的实现事实——
+        // 百工引擎今天没有 RAR5 解包器(D65 待裁),照抄整句就等于替一条不通的远程链背书。
+        // 与 module.go:56 的 Info().Description 逐字相同(两处同源,不分叉)。
+        assert_eq!(desc("heukms"), "托管 HEU KMS 激活工具");
         // guoheview 按「：」裁到前段(catalog.go:201 长句里只有**一个**分隔符 = 首个「：」,
         // 其后「官方发布接口版本管理、JobObject 托管启停与窗口唤起」是子功能列举 ⇒ 整段丢弃;
         // 与 module.go:56 的 Info().Description 逐字相同 ⇒ 两处同源不分叉。被裁掉那半句恰好含
@@ -595,9 +601,10 @@ mod tests {
             "guoheview",
             "markeron",
             "bili23",
+            "heukms",
         ] {
             assert!(reg.get(id).is_some(), "module {id} 未注册");
         }
-        assert_eq!(reg.len(), 29);
+        assert_eq!(reg.len(), 30);
     }
 }

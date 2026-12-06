@@ -3406,10 +3406,22 @@ mod nav_presentation_tests {
     };
     const HEUKMS: CatalogEntry = CatalogEntry {
         id: "heukms",
-        name_cn: "HEU KMS",
+        // 与真 ENTRY 逐字同值(`bg-modules/src/heukms/spec.rs::ENTRY`,字段取自 facts:
+        // NAME_CN=catalog.go:212、CATEGORY=catalog.go:214+module.go:65 两证、
+        // CATALOG_DESCRIPTION_CUT=catalog.go:213 按「：」裁到前段)
+        name_cn: "HEU KMS Activator",
         kind: KindTag::Hosted,
         wave: 1,
-        aliases: &[],
+        aliases: &[
+            "heukms",
+            "HEU KMS Activator",
+            "heu",
+            "kms",
+            "zbezj",
+            "激活工具",
+            "jihuo",
+        ],
+        // 默认隐藏(D6),消费点 = build_nav_groups 的 hidden 档 ⇒ 落"其它"桶
         hidden: true,
         category: "system",
         description: "托管 HEU KMS 激活工具",
@@ -3809,7 +3821,7 @@ mod nav_presentation_tests {
 
     /// 假目录里**允许**存在、但真注册表还没有的条目(提前测分组/导航面的计划项)。
     /// 加一家真模块进来时,它必须从这个名单消失(否则下面那条闸会报"两边共同覆盖太少")。
-    const FAKE_ONLY: &[&str] = &["heukms", "toymod"];
+    const FAKE_ONLY: &[&str] = &["toymod"];
 
     #[test]
     fn fake_catalog_mirrors_the_real_registry_word_for_word() {
