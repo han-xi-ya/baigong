@@ -874,3 +874,25 @@ fmt 三包干净；`cargo run -q -p xtask -- gate` → `gate: ALL OK`。
 补足消息窗注册缓冲）—— 没接是因为它要挂在 `hosted_action` 的启动档判断上，而那条判断需要实例状态机
 在场，本轮没做就**不做半截**；③ 真机验证：本机没装 MarkerOn，整条链只在判据面绿，
 屏上按一次会真起一个二次实例这件事**没实测过**。
+
+**再抓一处我自己造的错（04:5x）：portscan 的页面形状自相矛盾**
+`native_page("portscan")` 我写的是"有输入区 + `query_method: portscan.scan`"，而 `arg_key` 留空
+（因为本家 scan 要 `target` + `ports` 两枚参数，一格塞不下，不该假装能塞）。后果是具体的：
+`native_query` 走的是 `json!({ desc.arg_key: text })` ⇒ 空键名发出 `{"": 整串输入}`，
+方言层只看到"缺 target"，**屏上表现就是"按了永远报参数错"**。
+
+修法：portscan 那页改成**只走无参的三颗声明档**（`portscan.plan`，零出网不过闸，
+`auto_query: true`，刷新话术"重新载入计划屏"），扫描/代理体检今天仍只有 RPC 路（D69 续条不变）。
+
+同批新加一条**不变判据** `host_view::tests::native_page_shapes_are_coherent`，四条一起钉：
+① `input_label` 非空 ⇔ `arg_key` 非空（这条就是抓住上面那处的）；
+② `auto_query: true` 的页，其 `query_method` 的**动词段**不许是动作档（scan/start/stop/install/
+uninstall/terminate/kill）—— 打开页面就主动出网或改本机不可接受；
+③ 在册 8 家自建模块都必须有形状（漏一家就是空白页）；④ `plan_method`/`query_method`/`refresh_label`
+不许空串。
+判据自己也被反例修过一次：第一版拿整个方法名做子串匹配，`portscan.plan` 因为模块名前缀里带
+"scan" 被误判 —— 动词段取 `rsplit('.')` 之后才对。**判据也要经得起反例，这条记下来。**
+
+实测：`cargo test -q -p bg-app --lib` **126 绿**（+1 不变判据）、`--test ui_navigation` exit=0、
+`--test dispatch_offline` 5 绿、`--test native_wiring` 6 绿；`clippy -p bg-app --lib --tests` 0 条；
+`gate` → `gate: ALL OK`。

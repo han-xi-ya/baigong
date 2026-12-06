@@ -987,6 +987,59 @@ pub fn terminate_policy(
 
 #[cfg(test)]
 mod tests {
+
+    /// **形状自洽闸**(2026-12-07 主会话,抓的是我自己刚写的一处错):
+    /// ① `input_label` 非空 ⇔ `arg_key` 非空 —— 有输入区就必须知道回填哪个参数键,
+    ///    否则查询钮发的是 `{"": text}`,方言层只看到"缺参数"(portscan 那一格就是这么错的);
+    /// ② `auto_query: true` 的页,其 `query_method` **不许是动作档**(名字里带 scan/start/stop/
+    ///    install 一律不许自动跑) —— 打开页面就主动出网/改本机是不可接受的;
+    /// ③ 在册每一家自建模块都必须在这张表里有形状(漏一家的屏就是空白页);
+    /// ④ `plan_method`/`query_method`/`refresh_label` 一个都不许是空串。
+    #[test]
+    fn native_page_shapes_are_coherent() {
+        let ids = [
+            "sysinfo", "portkill", "wifi", "envcheck", "publicip", "lan", "portscan", "wsl",
+        ];
+        for id in ids {
+            let d = native_page(id).unwrap_or_else(|| panic!("{id} 在自建轨却没有页面形状"));
+            assert!(!d.plan_method.is_empty(), "{id} 没有计划屏方法");
+            assert!(!d.query_method.is_empty(), "{id} 没有查询方法");
+            assert!(!d.refresh_label.is_empty(), "{id} 刷新钮没有话术");
+            assert_eq!(
+                !d.input_label.is_empty(),
+                !d.arg_key.is_empty(),
+                "{id}: 有输入区就必须给参数键(否则查询钮发 `{{\"\": text}}`),\\
+                 没有输入区就不许留键名 —— input_label={:?} arg_key={:?}",
+                d.input_label,
+                d.arg_key
+            );
+            if d.auto_query {
+                // 只看**动词那一段**(`portscan.plan` 的动词是 plan,模块名前缀里带
+                // "scan" 不算 —— 第一版在这里误判过一次,判据本身也要经得起反例)
+                let verb = d
+                    .query_method
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or("")
+                    .to_lowercase();
+                for bad in [
+                    "scan",
+                    "start",
+                    "stop",
+                    "install",
+                    "uninstall",
+                    "terminate",
+                    "kill",
+                ] {
+                    assert!(
+                        verb != bad && !verb.contains(bad),
+                        "{id} 打开页面就自动跑 `{}` —— 动作档不许自动",
+                        d.query_method
+                    );
+                }
+            }
+        }
+    }
     use super::*;
     use bg_artifact::fetch::Asset;
     use bg_artifact::spec::Source;
@@ -2711,17 +2764,20 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
         }),
         "portscan" => Some(NativePageDesc {
             plan_method: "portscan.plan",
-            // 扫描是**动作档**(主动出网,必过 Capability::PortScan 闸)⇒ 查询钮走 scan;
-            // 目标与端口表达式走输入区(形制同 portkill:有参数就不做假空框)
-            query_method: "portscan.scan",
-            input_label: "目标 IP（仅本机/私有网段）+ 端口表达式（如 80,443,8000-8005）",
-            // Network 档默认关:打开页面就自动查只会把"没授权"当首屏(publicip 同口径)
-            auto_query: false,
-            refresh_label: "重新扫描",
-            // **屏上今天也没有扫描出口**:本家的 `portscan.scan` 要两枚参数
-            // (`target` + `ports`,mod.rs:184-185),而结果表页的输入区只有一格 ⇒
+            // 屏上今天**只走无参的那三颗**:`portscan.plan` / `.sensitivity` / `.presets`
+            // (全部零出网、不过闸,见 `portscan/spec.rs::DECLARATION_VERBS`)。
+            query_method: "portscan.plan",
+            input_label: "",
+            auto_query: true,
+            refresh_label: "重新载入计划屏",
+            // **扫描与代理体检在屏上没有出口**:`portscan.scan` 要两枚参数
+            // (`target` + `ports`,mod.rs:184-185),而结果表页只有一格输入区 ⇒
             // 不做"一个框塞两个参数"的假形状(那是拿分隔符打包,见 `arg_key` 字段注)。
-            // 今天能用的路 = RPC(`portscan.scan` 带 target/ports)。账并到 D69 续条。
+            // 今天能用的路 = RPC。账并到 D69 续条。
+            // (2026-12-07 04:5x 修:这里原来写的是"输入区 + query_method=scan"——那一格会把机主
+            //  输入的整串当 `{"": text}` 发出去,方言层只看到"缺 target",屏上表现就是
+            //  "按了永远报参数错"。这条错是新加的不变判据 `native_page_shapes_are_coherent`
+            //  当场抓住的:有输入区就必须知道回填哪个参数键。)
             arg_key: "",
         }),
         "portkill" => Some(NativePageDesc {
