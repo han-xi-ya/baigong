@@ -1,6 +1,7 @@
 //! bg-kernel —— 产品身份 / 数据根 / jsonstore / 日志。
 //! 依赖方向:只允许 bg-win32(ARCHITECTURE §1)。
 
+pub mod capswitch;
 pub mod dataroot;
 pub mod dirstats;
 pub mod error;
