@@ -617,11 +617,11 @@ D64 原文问的是"果核看图的文件关联要不要接管"，一直挂着�
 
 | 行 | 编号 | 建议 | 代码里的现状（实测行号） | 对上了吗 |
 |---|---|---|---|---|
-| 6 | **D70-①** | Recordly 的 AGPL + 品牌附加条款 ⇒ 分发物不携带其资产/像素 **现状已对代码核过（§55 表一）**：recordly 在 `host_view.rs:3642` 的红线名单里，解析值永不进 `app:` 轨 ⇒ 不裁就是维持"不携带"。 | `bg-app/src/host_view.rs:3642` 那条闸原文就把 **recordly 写进红线名单**（openidea/rammap/recordly/heukms "解析值**永不是 `app:` 轨**"）；`ui/ui_lib/assets` 下无 recordly 像素文件 | ✅ 不携带，且有闸 |
-| 7 | **D70-②** | 不换官方便携 zip 形制，维持 NSIS **现状已核过（§55）**：`recordly/spec.rs:2` 就是 `InstallChannel::Nsis` 首家实证、`:73` 走 `AssetRule::NsisBareName` ⇒ 不换形制 = 什么都不动。 | `bg-modules/src/recordly/spec.rs:2` 头注就是"`InstallChannel::Nsis` 的首家实证用户"；`:73` 走 `AssetRule::NsisBareName`（两遍档，2026-12-07 办结） | ✅ 今天就是 NSIS |
-| 8 | **D72-b** | bili23 的 Cookie 边界：百工永不提供输入/导出面 **现状已核过（§55）**：`bili23/spec.rs:104` 上游 Env 无凭据位、`mod.rs:18-22` 凭据由上游 DPAPI 收编 + `credentials.boundary` 投影 ⇒ 维持零输入面 = 零改动。 | `bili23/spec.rs:104` 明写上游 `Env` 目录唯一命中是结构体字段本身、**没有凭据/cookie 相关位**；`bili23/mod.rs:18-22` 记着"登录凭据由**上游**收编（SESSDATA 等四枚 SecretConfigItem，Windows 侧 DPAPI 加密）"，并有 `credentials.boundary` 投影（`mod.rs:75-78`） | ✅ 百工侧零输入面；"允许明文存"那条裁的是**百工自己的账本**，不等于回显凭据 |
-| 9 | **D72-c** | 下载目录不代管 **现状已核过（§55）**：`spec.rs:130 data_relocate: None`、`:175` 明写不改道、`:344` config_dir 就是上游自己的位置 ⇒ 确认不代管 = 零改动。 | `bili23/spec.rs:130 data_relocate: None`、`:175` "**DATA_RELOCATE 不置**：本家不改道，也没有改道手段可声明"、`:344 config_dir: "%APPDATA%\\Bili23 Downloader"`（上游自己的位置，只读揭示那颗钮是 `open_config_dir`，`:302`） | ✅ 不改道 |
-| 10 | **D72-d** | 通用「退出」的强杀兜底：接受现状 + 告示 **现状已核过（§55）**：差距已在 `bili23/spec.rs:32-39` 头注明写，兜底在 `guard.rs:537/629/762/778` ⇒ 接受现状 = 零改动，停机编排是另一波。 | `bili23/spec.rs:32-39` 头注**已经把差距写在明处**（hanxi Quit 三态如实上报、任何阶段不强杀；百工 `QuitSignal` 没有"不兜底"档 ⇒ 点通用「退出」拿到的可能是宽限耗尽被强杀）；兜底实现在 `bg-process/src/guard.rs:537`（grace 耗尽即 killSequence）、`:629`（再 kill_tree）、`:762/:778`（`TerminateJobObject` 优先、失败落自有句柄杀） | ✅ 现状与决策一致，且差距已申报，不是暗账 |
+| 6 | **D70-①** | Recordly 的 AGPL + 品牌附加条款 ⇒ 分发物不携带其资产/像素 | `bg-app/src/host_view.rs:3642` 那条闸原文就把 **recordly 写进红线名单**（openidea/rammap/recordly/heukms "解析值**永不是 `app:` 轨**"）；`ui/ui_lib/assets` 下无 recordly 像素文件 | ✅ 不携带，且有闸 |
+| 7 | **D70-②** | 不换官方便携 zip 形制，维持 NSIS | `bg-modules/src/recordly/spec.rs:2` 头注就是"`InstallChannel::Nsis` 的首家实证用户"；`:73` 走 `AssetRule::NsisBareName`（两遍档，2026-12-07 办结） | ✅ 今天就是 NSIS |
+| 8 | **D72-b** | bili23 的 Cookie 边界：百工永不提供输入/导出面 | `bili23/spec.rs:104` 明写上游 `Env` 目录唯一命中是结构体字段本身、**没有凭据/cookie 相关位**；`bili23/mod.rs:18-22` 记着"登录凭据由**上游**收编（SESSDATA 等四枚 SecretConfigItem，Windows 侧 DPAPI 加密）"，并有 `credentials.boundary` 投影（`mod.rs:75-78`） | ✅ 百工侧零输入面；"允许明文存"那条裁的是**百工自己的账本**，不等于回显凭据 |
+| 9 | **D72-c** | 下载目录不代管 | `bili23/spec.rs:130 data_relocate: None`、`:175` "**DATA_RELOCATE 不置**：本家不改道，也没有改道手段可声明"、`:344 config_dir: "%APPDATA%\\Bili23 Downloader"`（上游自己的位置，只读揭示那颗钮是 `open_config_dir`，`:302`） | ✅ 不改道 |
+| 10 | **D72-d** | 通用「退出」的强杀兜底：接受现状 + 告示 | `bili23/spec.rs:32-39` 头注**已经把差距写在明处**（hanxi Quit 三态如实上报、任何阶段不强杀；百工 `QuitSignal` 没有"不兜底"档 ⇒ 点通用「退出」拿到的可能是宽限耗尽被强杀）；兜底实现在 `bg-process/src/guard.rs:537`（grace 耗尽即 killSequence）、`:629`（再 kill_tree）、`:762/:778`（`TerminateJobObject` 优先、失败落自有句柄杀） | ✅ 现状与决策一致，且差距已申报，不是暗账 |
 
 **顺带一条方法账**：这一族核下来花的是一行 grep，不是半天——**"维持现状"这种建议必须配一次代码核对**，
 否则它和档案 #28（把 hanxi 的"模块描述"当"实现事实"）是同一个错的镜像：把"我们当时看到的代码"当"代码现在还是那样"。
