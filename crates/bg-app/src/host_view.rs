@@ -2674,6 +2674,17 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
             auto_query: true,
             refresh_label: "重新枚举",
         }),
+        "wsl" => Some(NativePageDesc {
+            plan_method: "wsl.plan",
+            // 一次全量列表(`wsl.list` 内部三路取数归一),没有"目标参数"可填 ⇒ 无输入区;
+            // 启停是**行内动作**(每个发行版一行),不是页面级输入
+            query_method: "wsl.list",
+            input_label: "",
+            // 只读取数、零出网、不经授权闸(sysinfo/wifi/envcheck 同判)⇒ 打开页面就列
+            auto_query: true,
+            // 百工新增文案(hanxi 那页的按钮在 Vue 模板里,不是后端事实)⇒ 单源在这一行
+            refresh_label: "重新列出",
+        }),
         "portkill" => Some(NativePageDesc {
             plan_method: "port.plan",
             query_method: "port.query",
@@ -3130,6 +3141,29 @@ mod nav_presentation_tests {
         category: "network",
         description: "查看本机已保存的 Wi-Fi 网络明文密码",
     };
+    const WSL: CatalogEntry = CatalogEntry {
+        id: "wsl",
+        // 与真 ENTRY 逐字同值(`bg-modules/src/wsl/spec.rs` 的 ENTRY;名字取 hanxi catalog.go:644)
+        name_cn: "WSL2",
+        kind: KindTag::Native,
+        wave: 1,
+        aliases: &[
+            "wsl",
+            "wsl2",
+            "子系统",
+            "linux",
+            "发行版",
+            "WSL 发行版",
+            "虚拟机平台",
+            "debian",
+            "ubuntu",
+        ],
+        hidden: false,
+        // 分组证据:hanxi catalog.go:646 Category = "developer"
+        category: "developer",
+        // 登记在案的裁剪偏离(整句是旧仓全功能面,首片只批列表+启停;理由见 registry.rs 同处)
+        description: "Windows Subsystem for Linux —— 本家仅列表与启停(首片)",
+    };
     const CROSSDESK: CatalogEntry = CatalogEntry {
         id: "crossdesk",
         // 与真 ENTRY 逐字同值(`bg-modules/src/crossdesk/spec.rs` 的 ENTRY)——由镜像闸钉着
@@ -3202,6 +3236,7 @@ mod nav_presentation_tests {
             &LAN,
             &PUBLICIP,
             &ENVCHECK,
+            &WSL,
             &HEUKMS,
             &TOYS,
         ]
@@ -3357,7 +3392,7 @@ mod nav_presentation_tests {
         );
         assert_eq!(
             by("developer"),
-            ["ccswitch", "openidea", "termora", "windterm"]
+            ["ccswitch", "openidea", "termora", "windterm", "wsl"]
         );
         assert_eq!(
             by("efficiency"),

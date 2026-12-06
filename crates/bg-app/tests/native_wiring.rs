@@ -60,15 +60,16 @@ fn unwired_receipt_is_still_reachable_after_wiring_exists() {
 #[test]
 fn assembly_root_injection_takes_effect_exactly_once() {
     // 启动路径上 `wire_native()` 的返回值是**可观测事实**(进启动日志 `native_wired`),
-    // 所以它只能真说话:三枚接缝第一次全部生效,第二次全部回 0(OnceLock 不静默换引擎)。
+    // 所以它只能真说话:全部接缝第一次各生效一次,第二次全部回 0(OnceLock 不静默换引擎)。
     // 本文件是唯一调用者 ⇒ 无并发互踩。
     let root = std::env::temp_dir().join("baigong-native-wiring-test");
     let a = bootstrap::wire_native(&root);
     let b = bootstrap::wire_native(&root);
     assert_eq!(
         (a, b),
-        (8, 0),
-        "八枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举 / 环境探测 / 出口诊断 / 出口闸目录),\
+        (11, 0),
+        "十一枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举 / 环境探测 / \
+         出口诊断 / 出口闸目录 / WSL 列表 / WSL 启停 / WSL 闸目录),\
          拿到 {a}/{b} —— 第二次还回非零就是静默换引擎,第一次回不满就是有接缝没接上"
     );
     assert!(

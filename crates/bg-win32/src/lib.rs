@@ -63,6 +63,9 @@ pub mod volume;
 // wifi = 已保存 WiFi 配置的只读取数件(D57a ③):netsh wlan 输出的纯函数解析层 + 子进程层。
 pub mod wifi;
 pub mod window;
+// wsl = WSL 发行版列表与启停的取数件(D57a ⑪ 首片):五式固定 argv、UTF-16LE 无 BOM 判别、
+// 三路取数归一与 issued/confirmed 两位分立回执;判据在 bg-win32/tests/wsl.rs。
+pub mod wsl;
 
 pub use error::{Error, Result};
 pub use handle::OwnedHandle;

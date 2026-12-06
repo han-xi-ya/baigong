@@ -3854,6 +3854,72 @@ impl bg_modules::wifi::WifiProbe for WifiProbeView {
     }
 }
 
+// ── wsl 取数/执行件适配（D57a ⑪ 首片的装配根半边）────────────────
+//
+// **只做搬运**：四档 verdict、六档 stage 与全部话术都取 `bg_win32::wsl` 单源
+// （`ListOutcome::verdict/says`、`ActionReceipt::says`），适配层一个字都不重写 ——
+// 重写就是第二套话术（档案 #17 的谎报形状）。`running_from_list` 是启发降级的**自曝位**，
+// 必须原样带下去，不许悄悄演成名单实证（红线 4 的接缝侧）；`issued`/`confirmed` 两位分立
+// 同理（红线 3）。`Err` 侧只允许"子进程起不来/非 Windows"这一种执行故障原文，绝不把
+// "没装""读不出"折成错误（那是 ListOutcome 的档位，不是错误）。
+
+/// `bg_win32::wsl::list_distros` → `wsl::ListView`。
+pub struct WslListView;
+
+impl bg_modules::wsl::WslSource for WslListView {
+    fn list(&self) -> Result<bg_modules::wsl::ListView, String> {
+        use bg_win32::wsl::ListOutcome;
+        let outcome = bg_win32::wsl::list_distros().map_err(|e| e.to_string())?;
+        let rows = outcome
+            .distros()
+            .iter()
+            .map(|d| bg_modules::wsl::DistroView {
+                name: d.name.clone(),
+                state_text: d.state_text.clone(),
+                version: d.version.clone(),
+                running: d.running,
+                is_default: d.is_default,
+            })
+            .collect();
+        // 自曝位只有 Installed 档有意义；其余档位一律 false（没有"名单实证"可宣称）
+        let running_from_list = matches!(outcome, ListOutcome::Installed(_, true));
+        Ok(bg_modules::wsl::ListView {
+            verdict: outcome.verdict(),
+            rows,
+            running_from_list,
+            says: outcome.says(),
+        })
+    }
+}
+
+/// `bg_win32::wsl::{start_distro, stop_distro}` → `wsl::ReceiptView`。
+pub struct WslActionView;
+
+impl bg_modules::wsl::WslActions for WslActionView {
+    fn start(&self, name: &str) -> Result<bg_modules::wsl::ReceiptView, String> {
+        Ok(receipt_view(
+            bg_win32::wsl::start_distro(name).map_err(|e| e.to_string())?,
+        ))
+    }
+    fn stop(&self, name: &str) -> Result<bg_modules::wsl::ReceiptView, String> {
+        Ok(receipt_view(
+            bg_win32::wsl::stop_distro(name).map_err(|e| e.to_string())?,
+        ))
+    }
+}
+
+fn receipt_view(r: bg_win32::wsl::ActionReceipt) -> bg_modules::wsl::ReceiptView {
+    // 话术先取（`says()` 借 `&self`，`detail` 随后被搬走，顺序反了就是一处部分移动错误）
+    let says = r.says();
+    bg_modules::wsl::ReceiptView {
+        stage: r.stage,
+        issued: r.issued,
+        confirmed: r.confirmed,
+        detail: r.detail,
+        says,
+    }
+}
+
 // ── envcheck 取数件适配（D57a ⑨ 的装配根半边）──────────────────────────
 //
 // 方言层（`bg_modules::envcheck`）声明三枚只读接缝，取数件全在这一层（D60 的依赖边裁决）。
@@ -4160,6 +4226,16 @@ pub fn wire_native(state_root: &std::path::Path) -> usize {
         wired += 1;
     }
     if bg_modules::wifi::set_probe(Arc::new(WifiProbeView)) {
+        wired += 1;
+    }
+    // wsl 首片三枚：列表件 + 启停件 + 授权档目录（闸在方言层，两动词各现调一次）
+    if bg_modules::wsl::set_source(Arc::new(WslListView)) {
+        wired += 1;
+    }
+    if bg_modules::wsl::set_actions(Arc::new(WslActionView)) {
+        wired += 1;
+    }
+    if bg_modules::wsl::set_gate_state_root(state_root.to_path_buf()) {
         wired += 1;
     }
     if bg_modules::publicip::set_probe(Arc::new(PublicIpProbe)) {

@@ -377,7 +377,7 @@ mod tests {
         let reg = Registry::from_inventory();
         let json = serde_json::to_value(reg.catalog()).unwrap();
         let arr = json.as_array().unwrap();
-        assert_eq!(arr.len(), 23);
+        assert_eq!(arr.len(), 24);
         for e in arr {
             let id = e["id"].as_str().unwrap();
             assert_eq!(
@@ -482,6 +482,14 @@ mod tests {
             desc("publicip"),
             "查看公网 IPv4/IPv6 —— 多源出口诊断，逐源报告不合并"
         );
+        // wsl 是**登记在案的裁剪偏离**(同 envcheck/portkill 先例):hanxi 原句(`catalog.go:645`)把
+        // 就绪体检、GitHub 通道诊断、官方版本管理、发行版控制台（六操作+克隆/导入/取证/wsl.conf/
+        // 瘦身）、端口转发与 USB 写进同一句,而机主只批了**首片 = 列表 + 启停** ⇒ 照抄就等于宣称
+        // 这些都在;成品串取「：」前段 + 一条**范围注**,注本身必须留在句子里(判据在此)。
+        assert_eq!(
+            desc("wsl"),
+            "Windows Subsystem for Linux —— 本家仅列表与启停(首片)"
+        );
         for e in reg.catalog() {
             // 形态闸(挡"拿名称/组题冒充一行"):mangodisk 那类裁完只剩六字,`!= name_cn` 挡不住,
             // 所以钉形态。**2026-12-07 取或放宽一次**:纯中文成品串按 D32 口径裁完没有 ASCII 空格
@@ -544,9 +552,10 @@ mod tests {
             "envcheck",
             "lan",
             "publicip",
+            "wsl",
         ] {
             assert!(reg.get(id).is_some(), "module {id} 未注册");
         }
-        assert_eq!(reg.len(), 23);
+        assert_eq!(reg.len(), 24);
     }
 }

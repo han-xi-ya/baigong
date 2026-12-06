@@ -66,6 +66,9 @@ pub mod termora;
 pub mod translucenttb;
 pub mod wifi;
 pub mod windterm;
+// wsl = 自建轨道第六家(D57a ⑪ 首片):发行版列表 + 启停,启停两动词各自现调
+// 能力闸;取舍、四红线与未证实项见 `wsl/spec.rs` 头注与 `wsl/facts.rs`。
+pub mod wsl;
 
 // **上面八条 `pub mod <方言>;`(2026-12-06 批 B:rufus/bcu/ccswitch 进册,计数注释别再留化石) 就是"已注册骨架模块"的唯一真相**:
 // - `cargo xtask gate` 的 dialect 闸按它区分"注册中超预算 = 硬失败"与"未注册超预算 = 黄线";
