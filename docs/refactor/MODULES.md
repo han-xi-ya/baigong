@@ -773,7 +773,9 @@ guoheview（G-2b）、markeron（G-1c）、bili23（G-3a）；另办结/新落�
 `registry.rs` 两处 `arr.len()/reg.len()` = **29**；`dispatch_offline.rs` = **29**；
 `ui_navigation` 的 `declaring + silent` = **21**（托管形态 19 家 + 包渠道 2 家）；
 `capswitch` 受闸键 **9** 枚（其中 1 枚是墓碑 `wsl`）、设置面板 **13** 行；
-`bootstrap::wire_native` 注入 **18** 枚接缝（`native_wiring` 钉数）。
+`bootstrap::wire_native` 注入 **20** 枚接缝（`native_wiring` 钉数；本轮一路是
+16 → 18（npm 执行件 + 执行闸目录）→ 19（DiskProbe）→ 20（markeron 信使件）,
+每加一枚都同批改那条计数断言,不留"注了没人点"的账）。
 
 **体积（新鲜产物，两条读数分开）**
 - 原位复测**失败**且原因可查：`cargo build --release --workspace` →
