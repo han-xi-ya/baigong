@@ -409,3 +409,28 @@
    每天收尾至少跑一次 `cargo build --release --workspace`，别只在量体积那天跑。
 3. 与 #25（工具的显示文本 ≠ 系统事实）、#28（写了 ≠ 能用）、#41（旧读数 ≠ 现状）同族，
    这一条是**量具维度**的：闸报"OK"不等于量的是你以为的那个东西。
+
+
+## #43 负载敏感的真 socket 判据（2026-12-07 06:3x 实测，主会话）
+
+**症状**：`cargo xtask check` 全量报
+`portscan_spec::fingerprint_reserved_field_stays_empty_like_upstream` 红 ——
+panic 在 `crates/bg-modules/tests/portscan_spec.rs:1022:38`，`v["ports"].as_array().unwrap()`
+拿到 `None`（结果里**连 `ports` 字段都没有**）。
+
+**当场复算**：单独跑 `cargo test -p bg-modules --test portscan_spec` → **58 passed / 0 failed**；
+全量跑（同一时刻并行着 `cargo build --release` 的体积复测）→ 红。
+
+**根因**：这条判据不是零网络判据 —— 它拿 `target = "127.0.0.1"`（`:239 fn loopback()`）
++ `deepDetect: true` 走真投递，扫描吃**时限预算**；机器被并行构建打满时预算耗尽，
+`reply` 回的是超时/未完成档，`ports` 整段缺席 ⇒ `unwrap()` 炸。
+
+**教训（三条，都别只记"重跑一次绿了"）**：
+1. **"离线判据"这个宣称要能自证**：本仓反复写"零网络、零进程、零写盘"，而这一条真连 socket。
+   ⇒ 凡是带 `loopback()` / `TcpStream` / 真端口的判据，命名或注释里必须写明它**不是**离线档，
+   并且**不许**在断言里 `unwrap()` 一个可能整段缺席的字段（该按"超时档也是事实"判）。
+2. **量具之间会互踩**：全量 check 与 release 体积构建**不要并行**——两者都吃满 CPU/IO，
+   结果就是 check 报一个"看起来是新代码坏了"的红点。本轮先确认了 portscan 单独 58 绿，
+   才没去改无辜的代码。
+3. 与 #41（旧读数 ≠ 现状）、#42（量具失效）同族，这一条是**并发维度**的：
+   **一次红点先问"当时机器上还有什么在跑"，再问"哪行代码错了"**。
