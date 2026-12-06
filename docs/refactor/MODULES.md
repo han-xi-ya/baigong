@@ -755,3 +755,24 @@ ui 资产，按 ccswitch/piclite 先例今天落 `i:box`）。
 相反，`grace` 一位也装不下第二相 25s —— 已如实写进 `quit_advisory` 与 rpc 投影，停机编排归后续波；
 ③ `open_window` 今天 `Unwired`（托盘态寻窗落空 + `SecondInstance` 零消费点两条叠加）；
 ④ 图标 `app:` 轨待 ui 资产波；⑤ 上游可选 MCP 服务器（默认关、需 mcp_token）本期不接，只在凭据面记账。
+
+### 7.5 2026-12-07 夜批收口（04:2x–08:00 线，主会话；**在册 29 家**）
+
+**今晚这一段（03:00 起）净入册 6 家**：wsl 首片（⑪）、portscan（⑦）、recordly（G-2a）、
+guoheview（G-2b）、markeron（G-1c）、bili23（G-3a）；另办结/新落地：§6.7 第 10 条半办结
+（piik 裸名两遍档 + NSIS 同族档）、第 11 条办结（探测超时不再谎报成功）、D69 办结（结果表页
+行内动作钮）、wsl 能力键拆两枚 + 墓碑降位、lan 取数件接线（⑥ 从缺件变真扫描）。
+
+**全量闸（此刻没有子任务在飞，第一次能跑干净）**
+`cargo xtask check` → **exit=0**，`test result: ok` **106 组**，零 FAILED、零 `error[`、零 fmt `Diff in`、零 gate 违规。
+（对照：03:1x 那一次全量 check 是红的，红点在他人在飞的 `bg-win32/tests/lanprobe.rs` 未注册与
+`portscan` 目录的 fmt/clippy 上 —— 当时只能用 scoped 命令自证，现在全量绿了才算真绿。）
+
+**在册计数判据（全部当场重跑，不引上文读数）**
+`grep -c '^pub mod ' crates/bg-modules/src/lib.rs` = **31**（= 29 家 + registry + trait_）；
+`registry.rs` 两处 `arr.len()/reg.len()` = **29**；`dispatch_offline.rs` = **29**；
+`ui_navigation` 的 `declaring + silent` = **21**（托管形态 19 家 + 包渠道 2 家）；
+`capswitch` 受闸键 **9** 枚（其中 1 枚是墓碑 `wsl`）、设置面板 **13** 行；
+`bootstrap::wire_native` 注入 **18** 枚接缝（`native_wiring` 钉数）。
+
+**体积 / 内存**：见本节末追记（release 构建与 `cargo xtask perf` 实测原文）。
