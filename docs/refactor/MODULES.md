@@ -153,9 +153,9 @@
 | 地基收口 | 既有 AirSnip 示范链及公共能力 | 按 PLAN 近期清单 1—4 | 新模块、迁移执行、MCP、打包扩张 | D11/D18/D21 等涉及项逐项锁定 | 待分派 | 待实施/验收 |
 | 批 B（zip/便携形态，**2026-12-06 开工，已交 7 家**） | openidea、ccswitch、windterm、termora、flclash、markeron、bcu、rufus、eartrumpet(便携侧)、translucenttb(便携侧)、mangodisk | 各家 spec 声明面 + 方言 + 注册 + 离线判据 | 真机装卸验收（须机主在场）、迁移执行、MCP | D52；rufus/bcu 依赖提权通路（`bg_win32::elevate` 原语已实装、**装配根零消费点** ⇒ 相关能力位必须留 `Unwired`） | **已交并入库**：rufus `81ff923`、bcu `71d41ba`、ccswitch `272cde2`、mangodisk `15c9489`、termora+windterm `c2326fc`（flclash 的 `import_local` 同批翻 Wired）；**未做**：openidea（前置 A5 未接）、markeron（前置 A4 未接，不许开工）、eartrumpet/translucenttb 便携侧（随 MSIX 批次） | 逐家"今天能不能真装上"见 **§6.6**；`lib.rs`/`registry.rs`/`host_view.rs`/`pump.rs` 归主会话串行代改 |
 | 批 C/D（信使/服务 + 长尾，**批 C 三家已全部交完**） | quicklook、piik、papertodo、frpc、openidea(A5 依赖)、heukms、guoheview、recordly、piclite、douzy、paseo、dbx、gonavi、ddnsgo、rustdesk、subnetdesk、keyviz、litemonitor、rammap、portscan、portkill、envcheck、lan、jsonfmt、memo、msgboard、modpath、omp、fileshare、publicip、wechat、terminal | headless 服务状态、信使/管道原语消费点、argv 词表 | 未批的迁移执行与 MCP；**papertodo 的 argv 词表已取证办结**（七个词逐条上游一手，冷启动仍零参数） | D52；批 D 里 openidea 的前置是 A5 `Source::Channels`（仍未接）；**markeron 的前置是 A4 `msghost::encode_copydata`（仍未接，不许开工）** | **已交并入库**：quicklook `2649ef2`（19 条）、piik `6247453`（17 条）、papertodo `aeda3a9`（14 条）、translucenttb `0eec70b`（29 条，包渠道第二家）；**未开工**：frpc 多项目（hanxi 侧 1659 行，一夜做不完，硬做只留半截桩）、长尾批 | 逐家实况见 **§6.6/§6.7**；在册 **15 家**（`grep -c '^pub mod ' lib.rs` 去 registry/trait_） |
-| 批 G（托管标的再批七项，**已批准挂账未开工**，D56） | recordly、guoheview、bili23、heukms、piclite、markeron、crossdesk(新) | 各家 spec 声明面 + 方言 + 注册 + 离线判据 | markeron 必须先接 A4 `msghost::encode_copydata`（前置算进本家工作包）；heukms 的 RAR5 只有 spike 样本、许可证需单独裁；crossdesk 在 hanxi 无参照 ⇒ 取证先行，主仓许可证 NOASSERTION 未定前不许谈再分发 | **D56**；未裁：crossdesk 伴生 server/web 是否一并托管、guoheview 要不要接管文件关联 | 未派工 | **记账**；顺序 G-1(piclite **在飞** → A4 接线 → markeron) → G-2(recordly,guoheview) → G-3(bili23,heukms) → **G-4 crossdesk：取证已完成**（`spec-draft-crossdesk.md`，许可证阻塞解除见 D59），现在卡在引擎缺 tag 形状闸（挡不住那条挂 528 个资产的滚动 `latest`）⇒ 等 `ListShapeGates` 交付后建批 |
-| 批 E（自建·网络类六项，**已批准未开工；顺序由 D57a 定为 ②③④⑤⑥⑦⑧**） | portkill、portscan、lan、publicip、wifi、fileshare | 端口占用查询与释放、TCP/HTTP/代理探测、局域网可达性与 ARP/MAC、公网出口诊断、已保存 WiFi 只读查询、局域网快传 | 系统信息类不在本行（见批 F）；mDNS/主机名上游没实现就不写进完成清单；不承诺 Nmap；无"顺手杀全部" | **D53**（范围批准）；未裁：顺序、能力开关层形状、portkill 是否照旧仓"刻意不进面板" | 在飞：SysinfoNative(①)、PortkillQuery(②)、PicliteWire(G-1a 托管)、CrossdeskEvidence(G-4 取证)；**⓪ 能力开关层已办结**（`7706475`，形状见 D58） | **⓪ 已落地**：`bg_kernel::capswitch`（默认全关只关执行面 / 授权档与偏好档物理分离 / 杀伤双闸 / 坏档现形 / 无缓存第二真值 / 七键进面板但面板永不写总闸）。**今天只有开机日志一个消费者**，执行闸随 ②④⑤⑥⑦⑧⑨⑩⑪ 各自落地接上；接不上闸就不许翻 Wired。其余档：①②在飞，③–⑧未派工；工期粗估见 D53 |
-| 批 F（自建·系统类三项，**已批准未开工；sysinfo=①、envcheck=⑨⑩(装升批、卸未批)、wsl=⑪**） | sysinfo、envcheck、wsl | 硬件/系统/磁盘/网卡/显示器只读报告；开发工具链版本检测；WSL 发行版与集成特性（按子能力切片逐片批准） | envcheck 写半边（npm 白名单装升卸、OMP 首装/自更/PATH）未裁要不要；wsl 不许一次吞 7487 行；外部配置不清空、不可取消段不许伪报取消 | **D54**（范围批准）；未裁：envcheck 写半边、wsl 切片切法 | 未派工 | **记账**：与批 E 共用同一笔轨道/开关层开销；envcheck 写半边按 D57b 只批"装/升"，**"卸"未批即不做也不出入口** |
+| 批 G（托管标的再批七项，**piclite 已入库、crossdesk 在飞，余五项未开工**，D56；进度逐条见 §7.3） | recordly、guoheview、bili23、heukms、piclite、markeron、crossdesk(新) | 各家 spec 声明面 + 方言 + 注册 + 离线判据 | markeron 必须先接 A4 `msghost::encode_copydata`（前置算进本家工作包）；heukms 的 RAR5 只有 spike 样本、许可证需单独裁；crossdesk 在 hanxi 无参照 ⇒ 取证先行，主仓许可证 NOASSERTION 未定前不许谈再分发 | **D56**；未裁：crossdesk 伴生 server/web 是否一并托管、guoheview 要不要接管文件关联 | 未派工 | **记账**；顺序 G-1(piclite **在飞** → A4 接线 → markeron) → G-2(recordly,guoheview) → G-3(bili23,heukms) → **G-4 crossdesk：取证已完成**（`spec-draft-crossdesk.md`，许可证阻塞解除见 D59），现在卡在引擎缺 tag 形状闸（挡不住那条挂 528 个资产的滚动 `latest`）⇒ 等 `ListShapeGates` 交付后建批 |
+| 批 E（自建·网络类六项，**portkill ②查询档 + ④执行档已入库，余四项未开工；顺序由 D57a 定为 ②③④⑤⑥⑦⑧**） | portkill、portscan、lan、publicip、wifi、fileshare | 端口占用查询与释放、TCP/HTTP/代理探测、局域网可达性与 ARP/MAC、公网出口诊断、已保存 WiFi 只读查询、局域网快传 | 系统信息类不在本行（见批 F）；mDNS/主机名上游没实现就不写进完成清单；不承诺 Nmap；无"顺手杀全部" | **D53**（范围批准）；未裁：顺序、能力开关层形状、portkill 是否照旧仓"刻意不进面板" | 在飞：SysinfoNative(①)、PortkillQuery(②)、PicliteWire(G-1a 托管)、CrossdeskEvidence(G-4 取证)；**⓪ 能力开关层已办结**（`7706475`，形状见 D58） | **⓪ 已落地**：`bg_kernel::capswitch`（默认全关只关执行面 / 授权档与偏好档物理分离 / 杀伤双闸 / 坏档现形 / 无缓存第二真值 / 七键进面板但面板永不写总闸）。**今天只有开机日志一个消费者**，执行闸随 ②④⑤⑥⑦⑧⑨⑩⑪ 各自落地接上；接不上闸就不许翻 Wired。其余档：①②在飞，③–⑧未派工；工期粗估见 D53 |
+| 批 F（自建·系统类三项，**sysinfo=① 已入库（屏上仍是缺件回执，等 bg-win32 十项原语）；envcheck=⑨⑩、wsl=⑪ 未开工**） | sysinfo、envcheck、wsl | 硬件/系统/磁盘/网卡/显示器只读报告；开发工具链版本检测；WSL 发行版与集成特性（按子能力切片逐片批准） | envcheck 写半边（npm 白名单装升卸、OMP 首装/自更/PATH）未裁要不要；wsl 不许一次吞 7487 行；外部配置不清空、不可取消段不许伪报取消 | **D54**（范围批准）；未裁：envcheck 写半边、wsl 切片切法 | 未派工 | **记账**：与批 E 共用同一笔轨道/开关层开销；envcheck 写半边按 D57b 只批"装/升"，**"卸"未批即不做也不出入口** |
 | MSIX 批次（**2026-12-06 已开工**，D52 批准） | nanazip（D35）、eartrumpet、translucenttb（D36） | 包渠道安装/激活/卸载/缓存分离、三态文案、雷达改从包注册查询；TTB 另含框架包依赖检测与孤儿数据四条判据 | 迁移执行、MCP、商店版管理（只检测不接管）、把上游 bundle 打进发布物 | D5、D35、D36；TTB 还欠「先选便携还是 MSIX」这一道取舍 | MsixWiring（装配根接线，**已交并入库 `c8aeb1c`/`71d41ba`**）+ RealPackageGate（真部署用例，**已交 `00217c9`**）+ UpstreamEvidence（上游取证，**已交 `00bf01e`**） | **装卸半步已落地**：真装链实机跑通（EarTrumpet 装→回查全等→卸，零残留）；渠道判据立住（`SignatureKind` Store/Developer，TASKS-NANAZIP §10.5）并进了数据面（`apppackage::Package.signature_kind` + 三谓词）；装配根四动词分叉（`hosted_action_package`）+ 27 条离线编排闸；删缓存三处齐（类型化命令 / 泵两处 `pump.rs:1137-1141`+`:1441-1443` / balloon 两处 `:1950-1955`+`:2022-2027`）；能力位 `packages.remove_cache` 已翻 Wired ⇒「删除安装包缓存」那颗钮**自动出场**（`row-actions` 按 slot 分流，UI 零名单）；`install_chain_wired` 的"包渠道=没接"硬编码已改口。**仍欠（未证实）**：真机装/卸/删缓存全链（须机主在场）、`DeferRegistrationWhenPackagesAreInUse`、取消通道、AUMID 激活真机验证、降级 UI（`allow_downgrade` 恒 false）、EarTrumpet 的 appinstaller→`.appxbundle` 形制吃不进现缓存名闸（`msix::expected_asset_name` 写死 `.msixbundle`）。**已销**：通用删缓存操作原先住在 nanazip 方言里（`nanazip::cache`/`remove_cached` 纯转发），`6247453` 已改成装配根按 `spec.id` 派生缓存根并删掉三个零调用转发；`d1010ac` 又把 `terminate_action` 的排除项从写死 `"nanazip"` 改成按 `InstalledProof::PackageRegistration` 派生 —— 第二家包渠道进册不再撞这两处 |
 
 后续模型应先读对应模块行、任务卡和验收组，再核对旧源码。spec-draft 中“照抄即可”、全部同构、业务名称及协议摘要都可能过时；必须以准确来源与批准语义实现。
@@ -267,8 +267,8 @@ TTB 本轮只交声明面 + 离线判据，两个动作一律 `Unwired` 并点�
 | 5 | `bg_win32::pipes`（命名管道 send/quit/reload） | 已实装且自环验通过（A-NIGHT/14） | **装配根零消费点**；`QuitSignal` 谱里连管道档都没有 | quicklook 的 `reload` 钮、优雅退出 |
 | 6 | `Guard::with_detached` | 已实装 | **零调用**，且退出无条件 `graceful_stop_all` | "默认独立常驻"这条红线只有声明位没有实现面（quicklook/piik 受害最重） |
 | 7 | `expand_config_dir` 只认 `%APPDATA%`/`%DATA_ROOT%` | 已实装 | 有，但**记号词汇表缺 `%USERPROFILE%`** | ccswitch/termora 的"打开数据目录"钮缺席 |
-| 8 | 列表层"无官方摘要即出局"档 | 无 | — | windterm（26 条全无摘要）/piik/quicklook 会被**不校验地列出并可安装** |
-| 9 | tag 形状闸（hanxi 用 `^\d+\.\d+\.\d+$` 滤列表） | 无 | — | 列表混进旧形制与预发布行（诚实降级为"无匹配资产"，不是谎报，但噪音大） |
+| 8 | ~~列表层"无官方摘要即出局"档~~ **已办结（`48aa076`，2026-12-07 02:05）**：实装 = `Spec::require_official_digest`（默认 `false` = 现状逐字）；消费点 = `fetch::gate_releases_detailed`/`list_verdict` → `bootstrap`/`radar`/`selfupdate` 三条路**零改动自动吃到**（`gate_releases` 签名未变）；实测 = windterm 32→32、piik 53→51、nanazip 57→57 逐字一致，`bg-artifact/tests/list_gates.rs` 全绿。**在册 18 家今天没有一家开 `true`**（`spec_gates_default.rs` 全表扫 + `TIGHTENED` 名单为空 ⇒ 开了必须登记理由） | 已实装 | 有（三道消费点共用一份判据） | 原受害面已消；**注意**：这一位现在是"装了没人用"，第一家要它的是 windterm/piik，等真机验收后再收紧 |
+| 9 | ~~tag 形状闸~~ **已办结（`48aa076`）**：实装 = `Spec::tag_glob: Option<String>`，语法**逐字复用 `Channel::tag_glob` 那枚 `glob_match`**（没有第二套匹配语义）；固定序 预发布 → 形状；出局必须带拒因 `TagShape`，不是静默少一条；消费点同上。**第一个消费者 = piclite（`None`，实测三闸淘汰 0 条 ⇒ 零差异账）**；crossdesk 才是预定要开 `Some` 的那一家（上游有一条挂 528 枚资产的滚动 `latest`，D59） | 已实装 | 有 | 原受害面已消；**在册无一家开 `Some`**（同上全表扫） |
 | 10 | `AssetRule::pick` 单遍"版本必须在名里" | 已实装 | 有，但**hanxi 是两遍**（精确名不可作硬门） | windterm 三个版本装不了、piik 远程链全哑 |
 
 **规矩**：以上任何一条写进台账或提交信息时，必须同时回答"实装了吗、谁在调用"。今晚已经三次
@@ -340,3 +340,30 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 **另记一条既有偶发**（非今晚引入、也非今晚修）：`bg-win32 --lib` 的 `iconfile::imp::calibration::*` 在全量并发跑时出现过
 `FindResourceExW code 1813`，单跑与随后连续多次全量均绿 —— 判为真机资源探测的争用抖动，不当回归，但**别把它当不存在**：
 下次全量若红，先单跑复现再决定，不许直接放宽那道闸。
+
+
+### 7.3 夜间批次 2026-12-07 05:40 收口（在册 **18 家**，逐项带实测）
+
+| 事项 | 状态 | 实测证据（当场跑的，不是引用） |
+|---|---|---|
+| 引擎两道列表闸（§6.7 第 8/9 条） | **已入库** `48aa076` | `cargo xtask check` exit=0；`list_gates.rs` 绿；windterm 32→32 / piik 53→51 / nanazip 57→57 逐字一致 |
+| 依赖边裁决 `bg-modules ↛ bg-win32` | **已入库** `48aa076` | `cargo run -q -p xtask -- gate` → `gate(layers): OK (边表内)`；三处口径矛盾（边表允许 / Cargo.toml 从不声明 / `bootstrap.rs` 注释禁止）统一为"禁止且机器可验" |
+| 自建轨道首家 sysinfo | **已入库** `2b8cff0` | `sysinfo_spec` 23 条绿；本机只读实测原文在提交信息里（BaseBoard 子键本机不存在、`DriverDate` 是 REG_SZ、CentralProcessor 子键数 ≠ 插槽数） |
+| 自建轨道第二家 portkill 查询档 | **已入库** `2b8cff0` | `nettab` 20 条绿 + `portkill_spec` 绿；真机自靶实测（在听 → occupied + 本进程 pid；空闲 → vacant 四路全成功） |
+| portkill 第④档（执行档：双闸 + 一次性令牌 + 三指纹） | **已入库**（本轮） | `cargo test -q -p bg-modules --test portkill_spec` **24 条全绿**（含 `real_clock_token_expires` 真等 1.15s 的真实时间轴）；`clippy -p bg-win32 --all-targets` 0 条 |
+| 自建轨道装配根接线 | **查询/杀伤/总闸三枚已接；sysinfo 的 `Source` 未接** | `native_wiring.rs` **3 条绿**（自绑端口 → `occupied` + 本进程 pid 命中；detached 引擎仍回缺件回执；`wire_native` 三枚接缝恰好各生效一次 `a=3,b=0`）；`bootstrap::project_view` 离线 3 条绿 |
+| 自建轨道结果表页（NativeReport + NativeState + 泵投影） | **已入库**（本轮） | `cargo test -q -p ui-lib` 全绿；`cargo test -q -p bg-app --lib` **118 绿**（含 6 条投影判据）；`ui_navigation` OK |
+| 设置页「能力授权」区（⓪-b） | **已入库**（本轮） | `settings_caps` **5 条绿**（十一行键序、只读档无钮、总闸缺文件=tone1 与不可采信=tone2 分档、坏档仍给钮给出路、无键切换拒手不建文件）；`cargo test -q -p bg-kernel` 全绿；`clippy -p bg-app -p bg-kernel` 0 条 |
+| piclite（批 G-1a，MSI 管理提取首家） | **已入库**（本轮，在册第 18 家） | `piclite_spec` **23 条绿**；`registry` 17→18 两处 + `dispatch_offline` 18 + `ui_navigation` 16 + `host_view` media 组首家断言 |
+| crossdesk（批 G-4） | **在飞**（子任务 CrossdeskWire） | 未收口 ⇒ 不写进已办 |
+| sysinfo 十项 Win32 原语（bg-win32） | **在飞**（子任务 SysinfoPrims） | 同上；`netif.rs` 的 `FreeMappedMemory` LNK2019 已打断它去修（SDK `iphlpapi.lib` 里没这枚符号，实测对照 `GetAdaptersAddresses` 命中 5 次） |
+
+**"已实施"三问自查（本轮每一条都答了）**：实装了吗 / 谁在调用 / 有没有判据钉着。
+两条本轮新立的禁令已进 DECISIONS（D62 判据不许靠"算出来的坐标去点"、D63 能力授权区的形状）。
+
+**未证实项（本轮，单列不装完成）**
+1. portkill ④ 的 **bg-win32 真机三条**（自靶全环杀 / pid4 名单拒 / 指纹不符即拒且子靶存活）——子任务被配额打断，没跑完。
+2. sysinfo 屏上那一页今天给的是**诚实的缺件回执**（`Source` 未注入），要等十项原语落地才出真数据。
+3. `host_view` 假目录与真 ENTRY 的 name_cn/description **没有任何断言在比对**（今晚两次靠人肉发现漂字）。
+4. `NativeReport` 的十条呈现纪律目前由**一个长测试函数**覆盖，没拆成十个函数名。
+5. piclite 真机 MSI 提取未跑；上游自更新在托管目录是否点亮未实测。

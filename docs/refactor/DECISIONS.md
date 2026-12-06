@@ -338,3 +338,12 @@
 
 **本条带来的排期变化**：`MODULES.md` 批 G-4 从"取证"改为"**取证完成，等 `ListShapeGates` 后建批**"；
 `ListShapeGates` 同时解决 §6.7 第 8（无摘要即出局，windterm/piik 卡这条）与第 9（tag 形状闸，crossdesk 卡这条）两条待办。
+
+## 37. 本轮补充决策 D60–D63（2026-12-07 05:45 主会话记；**四条都是今晚实施中定下的**，不是待裁项）
+
+| 编号 | 议题 | 决定 | 理由与代价 |
+|---|---|---|---|
+| **D60** | 自建模块的取数件住在哪一层（起因：SysinfoNative 报出三处口径互相矛盾——`gate.rs` 边表**允许** `bg-modules → bg-win32`、`bg-modules/Cargo.toml` **从不声明**、`bootstrap.rs:266` 注释**写死不许**） | **统一为"不许"，并把它做成机器可验**：从 `xtask/src/gate.rs` 的边表删掉这条允许边 ⇒ 声明了就 `VIOLATION`。形制固定为：**方言层只交判据与形状，取数/执行件住装配根，经注入的接缝进来**（`sysinfo::set_source` / `portkill::set_probe` / `set_killer` / `set_gate_state_root`） | 好处：判据永远可离线测、不需要真机、不需要 `unsafe` 出现在方言层。代价（如实）：**每加一家自建模块，装配根要接一条取数通道** —— 这是该付的代价，不是绕行理由。实测：`gate(layers): OK`；portkill 的 `PortProbe` 与 `KillExec` 已按此形制接完（`native_wiring` 3 条绿），sysinfo 的 `Source` 因十项原语未完仍是缺件态 |
+| **D61** | `LiveProbe` 里"打不开进程"该怎么表达（portkill ④ 适配器现场争议） | **三分永不互混**：`NotFound` = 真 gone（`present:false` + `probe_error:None`）；其余 `Err` = 故障（`probe_error:Some(原话)`）；`deny` **只由拒杀名单产生**。子任务起初建议借 `deny` 带上错误原文，主会话拒绝并要它补了 `probe_error` 一位 | 借 `deny` 说故障 = 屏上出现"这个进程被永久拒杀"的假话（档案 #25/#28 那一族：工具的显示文本 ≠ 系统的事实）。判据：`probe_failure_tier_never_masquerades_as_deny_list_or_gone`。附带一条：`probe` 里**不再重跑 `KillGate::check`** —— `probe_target` 内部已查并把结果落在 `info.denied`，查第二遍就是两套判据 |
+| **D62** | UI 判据能不能"算一个坐标去点"（起因：`NativeReport` 那份测试第一次跑就红，点击位恒 0） | **立禁令**：判据不许依赖算出来的像素坐标，除非该坐标有**当场实测**证明拿得到。Slint 的 `changed` 对**初值不通知** —— `changed absolute-position`、`changed is-probe`、`changed width` 三种写法实测都拿不到值 ⇒ 点击落在空白上，那条闸**看着在测、其实什么都没测**。正解：把组件里那颗钮真正调的函数转 `public`，Probe 加 `probe-submit` / `probe-copy` **直接调同一个出口**；坐标机制整件删除，不留死键 | 代价：不再验"像素命中"这一层（那颗钮的命中由 `enabled-state` + 键盘路径两条判据覆盖）。好处：测的是真路，且不会因为布局抖动而假绿。**这条同时解释了为什么今晚两次"UI 全绿"其实是空转** |
+| **D63** | 能力授权区（⓪-b）长什么样 | ① 十一行 = `Capability::ALL` **声明序**（只读 → 出网 → 改本机 → 杀伤），不按字母不按 id 名单；② 词表单源 `capswitch::Capability::label_cn`，泵与组件只搬运；③ **档位不折叠**：状态列直接是 `Decision` 的 Display 原文（未授权 / 授权档不可采信 / 总闸未开 / 总闸档不可采信 = 四句话）；④ **只读档没有钮**（`key()` 为 `None` ⇒ 整件不实例化，状态列说"只读查询档，不经授权闸"）；⑤ **总闸只显示不切换**（机主先前裁定"面板刻意藏 portkill 键"的延伸：杀伤的门不能做成屏上一按就开）；⑥ 切换送**键名**、方向由装配根按回读算、回执是回读后的档位；⑦ 坏档（不可采信）**仍给钮**，否则机主没有出路 | 实测：`settings_caps` 5 条绿（含"缺文件 tone=1 与不可采信 tone=2 分得开"、"无键切换拒手不建文件"）。代价：杀伤档在屏上开不动总闸 ⇒ 想真用 portkill 执行档仍要手动写 `destructive.json`，这是**有意的摩擦**，不是缺口 |
