@@ -161,7 +161,7 @@ pub const MASKED_VALUE: &str = "[已脱敏]";
 /// 2. 值命中「URL 内嵌凭据 / GitHub·GitLab token 形态 / Authorization 头」,
 ///    或键名命中「含 proxy / 以 token|passwd|password|secret|api[_-]?key|pat 收尾」→ 值替换为 MASKED_VALUE;
 /// 3. 键名自身内嵌凭据 URL(如 `url.https://user:pass@host/.insteadof` 家族)→ 键也替换为 MASKED_VALUE。
-///   `credential.helper` 的值(manager/osxkeychain 等)不命中任何规则,天然原样保留。
+///    `credential.helper` 的值(manager/osxkeychain 等)不命中任何规则,天然原样保留。
 pub fn redact(key: &str, value: &str) -> (String, String) {
     let lower_key = key.to_lowercase();
     let key_has_credential = has_credential_url(key);

@@ -278,7 +278,11 @@ export global NativeState {
     in-out property <string> input-text;
     in property <bool> busy: false;
     in property <bool> can-query: false;
+    // 无输入区那一族的显式出口钮文案;空串 ⇒ 那颗钮整件不实例化
+    // (打开页面就自动出网是不该发生的:能力闸默认关,自动查只会把"没授权"当成页面首屏)
+    in property <string> refresh-label: "";
     callback section-selected(index: int);
     callback query(text: string);
     callback copy-value(key: string, value: string);
+    callback refresh();
 }

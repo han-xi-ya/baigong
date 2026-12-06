@@ -287,6 +287,7 @@ export component AppWindow inherits Window {
             native-section(i) => { root.command("native-section", root.current_module, i + "", ""); }
             native-query(t) => { root.command("native-query", root.current_module, t, ""); }
             native-copy(k, v) => { root.command("copy", "", v, ""); }
+            native-refresh() => { root.command("native-refresh", root.current_module, "", ""); }
         }
         settings := SettingsView {
             visible: root.page == Page.settings;

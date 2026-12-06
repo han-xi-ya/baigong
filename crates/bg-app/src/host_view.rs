@@ -2647,6 +2647,24 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
             auto_query: true,
             refresh_label: "重新检测",
         }),
+        "publicip" => Some(NativePageDesc {
+            plan_method: "ip.plan",
+            query_method: "ip.query",
+            // **无输入区**:这一家一次问全部源,目标不是用户可填的参数
+            input_label: "",
+            // 打开页面**不自动出网** —— 能力闸默认关,自动查只会把"没授权"当首屏;
+            // 显式出口是页头那颗「重新查询」(native-refresh)
+            auto_query: false,
+            refresh_label: "重新查询",
+        }),
+        "lan" => Some(NativePageDesc {
+            plan_method: "lan.plan",
+            query_method: "lan.scan",
+            // 百工新增文案(hanxi 那页的目标输入框在 Vue 模板里,不是后端事实)⇒ 单源在这一行
+            input_label: "目标网段（仅私有网段，如 192.168.1.0/24）",
+            auto_query: false,
+            refresh_label: "重新扫描",
+        }),
         "wifi" => Some(NativePageDesc {
             plan_method: "wifi.plan",
             query_method: "wifi.query",
@@ -3055,6 +3073,42 @@ mod nav_presentation_tests {
         // 登记在案的裁剪偏离(理由见 bg-modules/src/registry.rs 同处注释)
         description: "检测本机开发工具链（含 git 全局配置脱敏查看），查询官网版本",
     };
+    const LAN: CatalogEntry = CatalogEntry {
+        id: "lan",
+        name_cn: "局域网扫描",
+        kind: KindTag::Native,
+        wave: 1,
+        aliases: &[
+            "lan",
+            "局域网",
+            "扫描",
+            "网段",
+            "subnet",
+            "设备发现",
+            "在线设备",
+            "arp",
+            "ping",
+            "lan-scan",
+        ],
+        hidden: false,
+        // 分组:hanxi catalog.go:249 Category + navigation.ts 同词
+        category: "network",
+        // 整句照录(无「。/；/：」可裁),理由见 bg-modules/src/registry.rs 同处注释
+        description: "扫描局域网在线设备、备注设备信息并快速复制 IP",
+    };
+    const PUBLICIP: CatalogEntry = CatalogEntry {
+        id: "publicip",
+        name_cn: "IP 查看",
+        kind: KindTag::Native,
+        wave: 1,
+        aliases: &[
+            "publicip", "公网", "公网IP", "出口IP", "外网IP", "IP查看", "ip", "egress",
+        ],
+        hidden: false,
+        category: "network",
+        // 登记在案的裁剪偏离(原句在 `publicip/spec.rs` 的 DECL.description_full)
+        description: "查看公网 IPv4/IPv6 —— 多源出口诊断，逐源报告不合并",
+    };
     const WIFI: CatalogEntry = CatalogEntry {
         id: "wifi",
         // 与真 ENTRY 逐字同值(`bg-modules/src/wifi/spec.rs` 的 ENTRY;名字与说明都取 hanxi 原句)
@@ -3145,6 +3199,8 @@ mod nav_presentation_tests {
             &PICLITE,
             &CROSSDESK,
             &WIFI,
+            &LAN,
+            &PUBLICIP,
             &ENVCHECK,
             &HEUKMS,
             &TOYS,
@@ -3272,7 +3328,15 @@ mod nav_presentation_tests {
         };
         assert_eq!(
             by("network"),
-            ["crossdesk", "flclash", "frpc", "piik", "wifi"],
+            [
+                "crossdesk",
+                "flclash",
+                "frpc",
+                "lan",
+                "piik",
+                "publicip",
+                "wifi"
+            ],
             "同组按 id 字典序;piik 是 headless 服务但归网络组(catalog.go:382 单证)"
         );
         assert_eq!(

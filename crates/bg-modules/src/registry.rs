@@ -57,7 +57,7 @@ pub struct CatalogEntry {
 // Serialize 手写而非 derive:C13/N9 要在下发 JSON 里多带一枚计算键
 // `icon = icon_track(id)`(三轨口径,见下),而 **不许**把字段补进各模块
 // spec.rs 的 ENTRY 字面量(装配根文件由主会话收口,在册每家 +1 行会撞车:
-// 现为二十一处 —— airsnip/bcu/ccswitch/flclash/frpc/mangodisk/nanazip/openidea/quicklook/rufus/termora/windterm/piik/translucenttb/papertodo/sysinfo/portkill。
+// 现为二十三处 —— airsnip/bcu/ccswitch/flclash/frpc/mangodisk/nanazip/openidea/quicklook/rufus/termora/windterm/piik/translucenttb/papertodo/sysinfo/portkill。
 // 表住在 registry = 单源仍在目录侧;新增结构字段时 Wire 必须同步补键
 // (漏键 = 目录消费方拿到没有 icon 的旧形制,回归闸 catalog-serializes-icon 钉住)。
 impl serde::Serialize for CatalogEntry {
@@ -377,7 +377,7 @@ mod tests {
         let reg = Registry::from_inventory();
         let json = serde_json::to_value(reg.catalog()).unwrap();
         let arr = json.as_array().unwrap();
-        assert_eq!(arr.len(), 21);
+        assert_eq!(arr.len(), 23);
         for e in arr {
             let id = e["id"].as_str().unwrap();
             assert_eq!(
@@ -474,6 +474,14 @@ mod tests {
             desc("envcheck"),
             "检测本机开发工具链（含 git 全局配置脱敏查看），查询官网版本"
         );
+        // lan 无「。/；/：」可裁 ⇒ **整句照录**(catalog.go:249),不是偏离,登记在此以免被误读成漏裁
+        assert_eq!(desc("lan"), "扫描局域网在线设备、备注设备信息并快速复制 IP");
+        // publicip 是登记在案的裁剪偏离:原句在 `publicip/spec.rs` 的 DECL.description_full,
+        // 成品串取到首个分隔为止并保留"逐源报告不合并"这一句 —— 那一句是本家的红线,不许被裁掉
+        assert_eq!(
+            desc("publicip"),
+            "查看公网 IPv4/IPv6 —— 多源出口诊断，逐源报告不合并"
+        );
         for e in reg.catalog() {
             // 形态闸(挡"拿名称/组题冒充一行"):mangodisk 那类裁完只剩六字,`!= name_cn` 挡不住,
             // 所以钉形态。**2026-12-07 取或放宽一次**:纯中文成品串按 D32 口径裁完没有 ASCII 空格
@@ -534,9 +542,11 @@ mod tests {
             "crossdesk",
             "wifi",
             "envcheck",
+            "lan",
+            "publicip",
         ] {
             assert!(reg.get(id).is_some(), "module {id} 未注册");
         }
-        assert_eq!(reg.len(), 21);
+        assert_eq!(reg.len(), 23);
     }
 }

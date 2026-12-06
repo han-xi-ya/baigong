@@ -372,6 +372,8 @@ struct NativePage {
     input_text: slint::SharedString,
     busy: bool,
     can_query: bool,
+    /// 无输入区那一族的显式出口钮文案;空串 = 不渲染(单源 `host_view::NativePageDesc::refresh_label`)
+    refresh_label: slint::SharedString,
     plan: Option<serde_json::Value>,
     report: Option<serde_json::Value>,
 }
@@ -893,6 +895,7 @@ fn bind_native(win: &AppWindow, page: &HostedPage) {
     n.set_input_text(p.input_text.clone());
     n.set_busy(p.busy);
     n.set_can_query(p.can_query);
+    n.set_refresh_label(p.refresh_label.clone());
 }
 
 /// 装配根有没有给这一家页面形状(`host_view::native_page` 那张表的可测出口)。
@@ -964,6 +967,7 @@ fn open_native(registry: &Arc<bg_modules::Registry>, models: &UiModels, module: 
     {
         let mut p = page.borrow_mut();
         p.native.input_label = desc.input_label.into();
+        p.native.refresh_label = desc.refresh_label.into();
         p.native.can_query = true;
         p.native.busy = true;
     }
@@ -1360,9 +1364,39 @@ pub fn wire_commands(win: &AppWindow, core: &Core, models: &UiModels) {
                 native_query(&win, &models, module.as_str(), arg.as_str());
                 return;
             }
+            // 无输入区那一族的显式重查:送的是**方法本身**,不带任何参数形状
             "native-refresh" => {
-                native_query(&win, &models, module.as_str(), "");
-                return;
+                let Some(desc) = host_view::native_page(module.as_str()) else {
+                    return;
+                };
+                let args = if desc.input_label.is_empty() {
+                    serde_json::json!({})
+                } else {
+                    // 有输入区时刷新沿用页面上已有的那份输入(不悄悄换目标)
+                    let text = models
+                        .page(module.as_str())
+                        .borrow()
+                        .native
+                        .input_text
+                        .to_string();
+                    serde_json::json!({ "port": text.trim() })
+                };
+                let page = models.page(module.as_str());
+                page.borrow_mut().native.busy = true;
+                let cmd = Command::Module {
+                    module: module.as_str().to_string(),
+                    method: desc.query_method.to_string(),
+                    args,
+                };
+                if let Err(e) = models.tx.try_send(cmd) {
+                    {
+                        let mut p = page.borrow_mut();
+                        p.native.busy = false;
+                        p.native.banner = format!("重查投递失败：{e}").into();
+                        p.native.banner_tone = 2;
+                    }
+                    bind_native(&win, &page.borrow());
+                }
             }
             "copy" => {
                 let text = arg.to_string();

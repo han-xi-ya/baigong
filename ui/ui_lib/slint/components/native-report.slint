@@ -121,6 +121,8 @@ export component NativeReport inherits Rectangle {
     callback section_selected(index: int);   // 下标恒等于当帧 section_index(§6)
     callback query(text: string);            // 送出 input_text 原文(不 trim 语义由消费方定)
     callback copy_value(key: string, value: string);  // (key, 值原文);tone==3 也送原文(§4)
+    in property <string> refresh-label: "";
+    callback refresh();
 
     // ── 呈现账(渲染只读这些;Probe 读回这些;不留第二份) ──
     property <int> shown: section_index >= 0 && section_index < sections.length ? section_index : -1;
@@ -242,7 +244,7 @@ export component NativeReport inherits Rectangle {
                 height: hl.preferred-height;
                 hl := VerticalLayout {
                     x: 0px; y: 0px;
-                    width: parent.width;
+                    width: parent.width - (root.refresh-label != "" ? NrMetrics.copy-w + Theme.gap_sm : 0px);
                     spacing: Theme.gap_xs;
                     title := Text {
                         vertical-stretch: 0;
@@ -259,6 +261,17 @@ export component NativeReport inherits Rectangle {
                         overflow: elide;
                         accessible-label: root.subtitle;
                     }
+                }
+                // 无输入区那一族(publicip / envcheck 这类"打开不该自动出网"的页面)
+                // 唯一的显式出口就是这颗钮:label 为空 ⇒ 整件不实例化,不是灰一颗假钮。
+                if root.refresh-label != "": BaigongButton {
+                    x: parent.width - self.width;
+                    y: 0px;
+                    vertical-stretch: 0;
+                    text: root.refresh-label;
+                    tone: BtnTone.secondary;
+                    enabled-state: root.query-live;
+                    clicked => { root.refresh(); }
                 }
             }
 

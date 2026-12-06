@@ -26,6 +26,7 @@ export component HostedView inherits Rectangle {
     callback native-section(index: int);
     callback native-query(text: string);
     callback native-copy(key: string, value: string);
+    callback native-refresh();
 
     callback install(version: string);
     callback uninstall(version: string);
@@ -157,9 +158,11 @@ export component HostedView inherits Rectangle {
         input_text: NativeState.input-text;
         busy: NativeState.busy;
         can_query: NativeState.can-query;
+        refresh_label: NativeState.refresh-label;
         section_selected(i) => { root.native-section(i); }
         query(t) => { root.native-query(t); }
         copy_value(k, v) => { root.native-copy(k, v); }
+        refresh() => { root.native-refresh(); }
     }
 
     // ── 整页三态遮罩(只在「没有任何可用操作」时出现)──

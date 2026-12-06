@@ -26,9 +26,13 @@ pub mod envcheck;
 pub mod crossdesk;
 pub mod flclash;
 pub mod frpc;
+// lan = 自建轨道第六家(D57a ⑥):局域网在线设备发现;有界并发 64 + 可取消 + 范围红线(只许私网)。
+pub mod lan;
 // mangodisk = 裸 EXE 逐版改名 + 三枚三哈希首家(D52 批 C,2026-12-06):扫描/清理一律不代做,
 // 逐字段取证与引擎缺口清单见 `mangodisk/spec.rs` 头注。
 pub mod mangodisk;
+// publicip = 自建轨道第七家(D57a ⑤):多源出口 IP 诊断,逐源报告不合并;出网走注入接缝。
+pub mod publicip;
 // nanazip = 包渠道形态(MSIX)首家:2026-12-04 D39「只读半步」进编译(注册查询/三态/激活/雷达),
 // 装卸与删缓存链 2026-12-06 批 A 已落装配根(pkgchan + hosted_action_package),进度与逐条判据单源在 `nanazip/spec.rs` 头注的接线点清单。
 pub mod nanazip;
