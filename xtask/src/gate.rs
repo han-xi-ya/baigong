@@ -16,7 +16,16 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("bg-process", &["bg-kernel", "bg-win32", "bg-artifact"]),
     (
         "bg-modules",
-        &["bg-kernel", "bg-artifact", "bg-process", "bg-win32"],
+        // **刻意不含 bg-win32**(2026-12-07 裁决,起因是 SysinfoNative 报出的口径自相矛盾:
+        // 这张表原先允许 bg-modules → bg-win32,而 `bg-modules/Cargo.toml` 从未声明它,
+        // `bootstrap.rs` 的注释又写着「bg-modules 不依赖 bg-win32(依赖方向纪律)」——
+        // 三处说法不一,而"允许但没人用"的边等于**没裁决**:下一家自建模块想直接调 WinAPI
+        // 就会撞上"闸允许、注释禁止"的两头堵。
+        // 定案:**方言层只交判据与形状,取数件住在装配根(bg-app),经注入的 `Source` 接缝进来**
+        // (sysinfo 已按此形制交付:缺件清单在 `sysinfo/collect.rs`,注入面在 `mod.rs::set_source`)。
+        // 好处是判据永远可离线测(不需要真机、不需要 unsafe 出现在方言层);
+        // 代价是每加一家自建模块,装配根要接一条取数通道 —— 这是**该付的**代价,不是绕行理由。)
+        &["bg-kernel", "bg-artifact", "bg-process"],
     ),
     ("bg-rpc", &["bg-kernel", "bg-modules"]),
     ("ui-lib", &[]),

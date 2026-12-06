@@ -51,6 +51,10 @@ use crate::registry::CatalogEntry;
 
 pub static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| {
     Spec {
+    // 2026-12-06 列表层两道闸(§6.7 第 8/9 条)的**默认档**:形状不收紧、摘要降级展示不剔
+    // —— 与这两枚字段进引擎之前的行为逐字相同(在册各家今天都不需要收紧,谁要收紧谁自己改)。
+    tag_glob: None,
+    require_official_digest: false,
     id: "ccswitch",
     // 展示名照 hanxi 两处同值:catalog.go:56 `Name: "CC Switch"`、module.go:36 `Info().Name`。
     // 注意**三层命名漂移**(本模块最大陷阱,草案 :291 同判据,实测复核成立):

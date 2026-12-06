@@ -1272,6 +1272,8 @@ impl InstallChannel {
 /// `has_stdout_log`/`config_dir`/`repo_url`/`shortcut_name`/`install_channel`/
 /// `idle_policy`/`idle_requires_window_closed`/`min_version`/`radar_opt_out`/
 /// `data_dir_shared_with_upstream`/`uninstall_advisory`/`quit_advisory`)、
+/// 2026-12-07 列表闸(`ListShapeGates`,DECISIONS §6.7 第 8/9 条)再补 **2 枚顶层位**
+/// (`tag_glob`/`require_official_digest`),顶层 14→16、总数 27→29。
 /// **[`Layout`] 2**(`required`/`anchor_at_root`)、**[`ProcessRule`] 7**
 /// (`env`/`grace_ms`/`ready_probe`/`quit_signal`/`settle_timeout_ms`/`detached_ok`/
 /// `spawn_flags`)、**[`ToolAction`] 3**(`proof_class`/`title_for`/`served`)、**[`Channel`] 1**(`asset`)。
@@ -1368,6 +1370,71 @@ pub struct Spec {
     /// 全链硬闸,破坏上面第②条的如实性。
     #[serde(default)]
     pub min_version: Option<String>,
+    /// **tag 形状闸(含预发布剔重)**:填了它,列表层只留"非预发布 ∧ tag 过本 glob"的行。
+    ///
+    /// 语法**逐字沿用 [`Channel::tag_glob`]**:同一枚 [`glob_match`](大小写不敏感、
+    /// `*` 通配、其余字面),对 **tag 原文**匹配(不剥 `v`;tag 空 = 站点来源,
+    /// 回落归一化值,与 `nanazip::stable_candidate` 的回落同形)。**不许发明第二套
+    /// glob 语义**(档案 #2:同一判据两处各写一遍必然分家)。
+    ///
+    /// 实证动机(DECISIONS §6.7 第 9 条;hanxi 早有这一位,百工引擎今天只剔 draft):
+    /// - windterm 实测 32 条 release 里 13 条旧形制(`2.2`/`v0.8`/`0.93` 这类)
+    ///   与 9 条 `prerelease=true` 行混进版本表(hanxi `version/remote.go:58-60`
+    ///   的 `^\d+\.\d+\.\d+$` 本就挡掉,`crates/bg-modules/src/windterm/facts.rs`
+    ///   `is_stable_tag_shape` 注释点名"百工引擎侧今天没有这一位");
+    /// - crossdesk 更极端:滚动 `latest` 一条挂 **528 个资产**(历年全部二进制,
+    ///   spec-draft-crossdesk.md §2,2026-12-07 实测复核),不排除就把一堆历年二进制
+    ///   当"版本"列出来;同一行 GitHub 预发布旗为 **false** ⇒ 光靠 flag 挡不住,必须有形状闸。
+    ///
+    /// **为什么不复用 [`Spec::min_version`]**:min_version 是**功能下限**(数值分段比较,
+    /// "低于这条线装了也起不来");本位是**字符串形状**(旧形制/滚动条目/平台前缀
+    /// 不是"太旧",是"根本不是版本")。拿下限挡形状会**误伤整条版本线** ——
+    /// piik 的 spec 注释已把这条写死("两条独立轴今天恰好圈住同一批版本,但不许合并
+    /// 成一条",`crates/bg-modules/src/piik/spec.rs` 的 min_version 注),
+    /// ccswitch 的实测账同族(拿下限挡 `v3.9.0-N` 会连 3.9.0 整线一起误伤,
+    /// `crates/bg-modules/src/ccswitch/facts.rs` MEASURED_MALFORMED_TAG_ROWS 注)。
+    ///
+    /// `Some` 时两子档**固定序**:① `pre_release`(只看 GitHub flag)→ 拒因
+    /// [`crate::fetch::GateVerdict::Prerelease`];② tag 不过 glob → 拒因 TagShape。
+    /// 预发布在前与 hanxi 三重闸同序(`Draft ∥ Prerelease ∥ 非四段 tag`,
+    /// `bg-modules/src/nanazip/mod.rs::stable_candidate`)。**flag-only 刻意不扩成
+    /// "tag 含 - 即预发布"**:crossdesk 的稳定线全带 `-YYYYMMDD` 日期段,tag 含 `-`
+    /// 不等于预发布(recordly 的双依据在 hanxi 是**通道层**判据,通道层今天未接线)。
+    ///
+    /// **默认 `None` = 现状**:预发布行照常入列(termora 的账本明写"beta 恒全量在册",
+    /// `crates/bg-modules/src/termora/spec.rs`)。在册 15 家今天全为此档,零行为变化;
+    /// 谁要收紧谁显式填,并改自己的判据。
+    /// 消费点 = [`crate::fetch::gate_releases`](列表层,四消费点同口径);
+    /// 下载/启动链不闸 —— 与 [`Spec::min_version`] 的第②条如实边界同形。
+    /// glob 表达不了的账如实登记:`*` 说不出"段数/数字段",crossdesk 的
+    /// `v1.1.0-beta-*`(flag=false)与四段旧形一类挡不干净;方言层可在本位之上
+    /// 更紧(如 `windterm::is_stable_tag_shape`),**不许更松**。
+    #[serde(default)]
+    pub tag_glob: Option<String>,
+    /// **摘要必需档**:true = 没有任何资产带官方 SHA-256 摘要的 release,
+    /// **在列表层整体出局**,拒因点名"无官方摘要"。
+    ///
+    /// 现状(默认 false = 今天的行为):`releaseinfo::digest_grade` 只做**展示分级** —
+    /// 无摘要行挂"无摘要"徽章但仍入列、仍可被**不校验地安装**(§6.7 第 8 条受害名单:
+    /// windterm 32 条实测全无任何官方摘要,稳定线照列;piik/quicklook 同卡)。
+    /// hanxi 对同一批标的的口径相反:「无摘要不入列表」硬闸
+    /// (`ccswitch/version/remote.go:243-248`、windterm 同形,见
+    /// `crates/bg-modules/src/ccswitch/facts.rs` 的 MEASURED 账注)。
+    /// 本位把"诚实降级"从口头变成机制:填 true 的模块走 hanxi 档。
+    ///
+    /// 判据核**复用** [`crate::releaseinfo::release_digest_grade`] == Official
+    /// ("任一资产带官方强摘要即算有",与其取最高档的判据同向;hex 判定全仓只此一份,
+    /// 不再起第二份)。弱摘要(SHA-1/MD5)在填了本位时同样出局 —— 只能判传输无损,
+    /// 不是防篡改信任根,"宁缺毋假"档不容它。**零资产行也走本档出拒因**:
+    /// 拒因只许说"无官方摘要",不许洗成"没有资产/没有匹配资产" ——
+    /// 摘要洞报成资产洞 = 另一种"静默少几条"。
+    ///
+    /// 次序:在 [`Spec::tag_glob`] **之后**判(hanxi 三重闸同序:形状在前、摘要在后;
+    /// 一条 release 只拿第一个拒因,见 [`crate::fetch::list_verdict`])。
+    /// 默认 false 的理由与 tag_glob 同文:在册 15 家今天全不收紧,零行为变化;
+    /// windterm 填它会清空稳定线列表,那是上游没摘要的事实,不是引擎 bug。
+    #[serde(default)]
+    pub require_official_digest: bool,
     /// **雷达退订位**:有版本列表,但**不进「可用更新」**。
     /// 与 [`Source::None`] 正交,必须分开:`Source::None` 说的是"没有版本面可查"
     /// (服务型仅钉版本安装,如 douzy/piik 的旧口径),本字段说的是"有列表、可手动追更、
@@ -1432,7 +1499,9 @@ pub struct Spec {
 }
 
 /// 能力字段的默认值:无动作、无主窗、无日志、路径串全空、便携解包通道、
-/// **空闲不退**(`IdlePolicy::Never`)、**无下限闸**、**不退订雷达**、
+/// **空闲不退**(`IdlePolicy::Never`)、**无下限闸**、**无形状闸**(`tag_glob` = None,
+/// 预发布行照常入列)、**摘要降级展示不剔**(`require_official_digest` = false)、
+/// **不退订雷达**、
 /// **不共享数据目录**、**两条告示为空**、进程面新增位全空
 /// (`env`/`grace_ms`/`ready_probe`/`settle_timeout_ms` 皆空、`quit_signal` = WindowClose、
 /// `detached_ok` = false、`spawn_flags` = 空集)。
@@ -1468,6 +1537,8 @@ impl Default for Spec {
             idle_policy: IdlePolicy::default(),
             idle_requires_window_closed: false,
             min_version: None,
+            tag_glob: None,
+            require_official_digest: false,
             radar_opt_out: false,
             data_dir_shared_with_upstream: false,
             uninstall_advisory: String::new(),
@@ -1516,6 +1587,14 @@ impl Spec {
                 false
             }
         }
+    }
+
+    /// 列表层今天是否声明了**任何一道闸**(下限/形状/摘要)。
+    /// 唯一用途是 [`crate::fetch::gate_releases_detailed`] 的快路径:三道全空 = 原样直通,
+    /// 不逐行调判据(在册 15 家里只有 piik 填了下限,其余全走这条快路径)。
+    /// **闸的语义不看这里** —— 逐行判据一律走 [`crate::fetch::list_verdict`]。
+    pub fn has_list_gate(&self) -> bool {
+        self.min_version.is_some() || self.tag_glob.is_some() || self.require_official_digest
     }
 
     /// 本模块**有没有版本列表可列**(`Source::None` = 没有)。
@@ -1874,8 +1953,39 @@ mod tests {
         assert!(!s.data_dir_shared_with_upstream);
         assert!(s.uninstall_advisory.is_empty());
         assert!(s.quit_advisory.is_empty());
+        // 2026-12-07 列表闸两枚(§6.7 第 8/9 条)同样可缺省,且默认 = 现状:
+        // 无形状闸、摘要降级展示不剔
+        assert_eq!(s.tag_glob, None);
+        assert!(!s.require_official_digest);
         // 动作面缺 proof_class 时必须是"无判据",不能是"已送达"
         assert_eq!(ProofClass::default(), ProofClass::Unprovable);
+    }
+
+    /// 两道新闸的**默认值必须逐字等于今天的行为**:默认 Spec 不声明任何列表闸
+    /// (`has_list_gate` 只随下限位翻向),在册 15 家的候选集因此零变化。
+    #[test]
+    fn list_gate_declarations_default_off() {
+        let s = Spec::default();
+        assert!(!s.has_list_gate());
+        assert_eq!(s.tag_glob, None);
+        assert!(!s.require_official_digest);
+        assert!(s.min_version.is_none());
+        // 逐位填上才亮:三道闸任意一枚非默认即"有闸"
+        let mut g = Spec {
+            tag_glob: Some("*.*.*".into()),
+            ..Default::default()
+        };
+        assert!(g.has_list_gate());
+        g = Spec {
+            require_official_digest: true,
+            ..Default::default()
+        };
+        assert!(g.has_list_gate());
+        g = Spec {
+            min_version: Some("1.1.0".into()),
+            ..Default::default()
+        };
+        assert!(g.has_list_gate());
     }
 
     /// 同仓双通道的分流判据必须只用现成 `glob_match` 就能表达(recordly 实证形态:

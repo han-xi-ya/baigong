@@ -13,7 +13,7 @@ use serde::Deserialize;
 use sha1::Sha1;
 use sha2::Sha256;
 
-use crate::spec::{Source, Spec};
+use crate::spec::{glob_match, Source, Spec};
 use crate::{Cancel, Error, Result};
 
 /// 上游发布条目(归一化后;GitHub/Site 两核都折到这里)。
@@ -130,42 +130,152 @@ pub async fn releases(source: &Source) -> Result<Vec<Release>> {
         })?
 }
 
-/// **下限闸的列表层出局**:低于 `spec.min_version` 的 release 从结果列表整体剔除。
+/// **列表层三道闸的逐条判据档位(逐闸可分辨)**。
 ///
-/// 落点选在**列表层**(取完列表、进任何消费面之前)而不是逐消费点,是照抄 hanxi 的
+/// 形状沿用 `bg_modules::nanazip::Rejection` 的纪律(`bg-modules/src/nanazip/mod.rs:57-66`):
+/// 每一重闸一个档位,**拒因点名闸名** —— 出局必须可解释,不许做成"静默少几条"
+/// (Draft 一重早在 [`parse_releases_body`] 就被剔掉,不在本表立档,与方言注释同形)。
+/// 方言层(nanazip/translucenttb)的精确名、声明尺寸等**本家特有**档位不进引擎表:
+/// 引擎只说自己闸名的账,方言继续说方言的账。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GateVerdict {
+    /// 三道闸全过(或一道没填),入版本表
+    Listed,
+    /// 低于 [`Spec::min_version`](功能下限;既有闸,档位序第一,行为与接入前逐字一致)
+    BelowMin,
+    /// 填了 [`Spec::tag_glob`] 且上游 `prerelease=true`(预发布剔重,先于形状判)
+    Prerelease,
+    /// 填了 [`Spec::tag_glob`] 且 tag 原文不过 glob(旧形制/滚动条目/平台前缀行)
+    TagShape,
+    /// 填了 [`Spec::require_official_digest`] 且本 release 无官方 SHA-256 摘要
+    Digest,
+}
+
+impl GateVerdict {
+    /// 入列?(Listed 之外全是出局档)
+    pub fn is_listed(self) -> bool {
+        self == GateVerdict::Listed
+    }
+
+    /// 拒因短话术(上屏 note / 日志字段用,与 [`crate::releaseinfo::digest_label`] 同纪律:
+    /// 只说事实,不带判断色彩)。
+    ///
+    /// **摘要档话术刻意只提"摘要"不提"资产"**:零资产的行同样出 Digest 档,
+    /// 若话术洗成"没有资产",就是把摘要洞报成资产洞(判据见
+    /// [`Spec::require_official_digest`] 注释)。逐 tag 的完整句子由消费方拼
+    /// (`host_view` 的 note 形如 "tag {tag}:{phrase}")。
+    pub fn phrase(self) -> &'static str {
+        match self {
+            GateVerdict::Listed => "",
+            GateVerdict::BelowMin => "低于功能下限,不入列表",
+            GateVerdict::Prerelease => "上游标记为预发布,不入列表",
+            GateVerdict::TagShape => "tag 形状不符合声明,不入列表",
+            GateVerdict::Digest => "无官方摘要,不入列表",
+        }
+    }
+}
+
+/// **单条 release 的列表层判定(固定档位序)**:
+/// 下限 → 预发布 → 形状 → 摘要,一条 release 只拿**第一个**拒因。
+///
+/// 序是**判据的一部分**,不是实现巧合:① 下限在列表闸最前,与它接入时的位置一致
+/// (既有判据不动序 = 在册模块零行为变化的机械保证之一);② 预发布先于形状,照
+/// hanxi nanazip 三重闸的次序(`Draft ∥ Prerelease ∥ 非四段 tag`,
+/// `bg-modules/src/nanazip/mod.rs::stable_candidate`);③ 摘要殿后,照
+/// hanxi 列表闸"tag 形状 → 便携资产 → 官方摘要"的账
+/// (`ccswitch/facts.rs` 三闸注)。判定是**逐条纯函数**,与列表迭代顺序无关:
+/// 同一行在任何输入序下拿到同一档位(判据见 tests/list_gates.rs)。
+/// 预发布档只看 GitHub flag,不做"tag 含 `-`"启发式(crossdesk 稳定线 tag 恒带
+/// `-YYYYMMDD`,含 `-` ≠ 预发布;论证见 [`Spec::tag_glob`])。
+pub fn list_verdict(spec: &Spec, r: &Release) -> GateVerdict {
+    if spec.below_min_version(&r.version) {
+        return GateVerdict::BelowMin;
+    }
+    if let Some(glob) = spec.tag_glob.as_deref() {
+        if r.pre_release {
+            return GateVerdict::Prerelease;
+        }
+        // tag 原文优先,空 tag(站点来源)回落归一化值 —— 与 nanazip::stable_candidate 同形
+        let tag = if r.tag.is_empty() {
+            r.version.as_str()
+        } else {
+            r.tag.as_str()
+        };
+        if !glob_match(glob, tag) {
+            return GateVerdict::TagShape;
+        }
+    }
+    if spec.require_official_digest
+        && crate::releaseinfo::release_digest_grade(&r.assets)
+            != crate::releaseinfo::DigestGrade::Official
+    {
+        return GateVerdict::Digest;
+    }
+    GateVerdict::Listed
+}
+
+/// 带**逐条拒因**的列表闸:返回 `(入列集, [(出局行, 档位)])`,两侧各自保持输入序
+/// (只过滤不改序;降序由 [`sort_releases`] 负责)。
+///
+/// 展示/装配面要回答"为什么没这条版本"时必须走本函数拿到 `rejected`,
+/// 再由 [`GateVerdict::phrase`] 出话术;`gate_releases` 是它的入列侧投影。
+/// 快路径:[`Spec::has_list_gate`] 为 false(三道闸一道没填)时**原样直通**,
+/// 零淘汰零分配 —— 在册 15 家的现状由这条快路径机械保证。
+pub fn gate_releases_detailed(
+    spec: &Spec,
+    list: Vec<Release>,
+) -> (Vec<Release>, Vec<(Release, GateVerdict)>) {
+    if !spec.has_list_gate() {
+        return (list, Vec::new());
+    }
+    let mut kept = Vec::with_capacity(list.len());
+    let mut rejected: Vec<(Release, GateVerdict)> = Vec::new();
+    for r in list {
+        let verdict = list_verdict(spec, &r);
+        if verdict.is_listed() {
+            kept.push(r);
+        } else {
+            // tag 原文优先,空 tag(站点来源)日志里退回归一化值,不留空字段
+            let shown = if r.tag.is_empty() {
+                r.version.as_str()
+            } else {
+                r.tag.as_str()
+            };
+            tracing::debug!(
+                module = spec.id,
+                tag = shown,
+                gate = verdict.phrase(),
+                "列表闸出局(列表层,ListRemote/Overview/Install/radar 四消费点同口径)"
+            );
+            rejected.push((r, verdict));
+        }
+    }
+    (kept, rejected)
+}
+
+/// **列表层闸(下限 + 形状 + 摘要)的入列侧投影**:出局行整体剔除,只回保留集。
+///
+/// 落点选在**列表层**(取完列表、进任何消费点之前)而不是逐消费点,是照抄 hanxi 的
 /// 出局位置:piik 在 `parseReleasesBody` 循环里就 `continue` 掉下限以下的 tag
 /// (`version/remote.go:261-263` 的 `versioncmp.Compare(tag, minHostedVersion) < 0`,
 /// 常量与「宁拒不猜」理由 `:44-47`),而不是把全量列表发给 UI 再各处分叉隐藏 ——
 /// 一个判据写一处,四处消费点(ListRemote/Overview/Install/radar)天然同口径。
-/// 比较核复用 [`Spec::below_min_version`](数值分段 + 解析不了即出局,`spec.rs:1326`);
-/// `min_version = None` 直通零开销。
+/// 形状闸与摘要闸的落点论证同文(DECISIONS §6.7 第 8/9 条),声明位与档位序见
+/// [`Spec::tag_glob`] / [`Spec::require_official_digest`] / [`list_verdict`]。
+/// 比较核复用 [`Spec::below_min_version`](数值分段 + 解析不了即出局);
+/// 三道闸全未填的模块走直通快路径,零开销。
 ///
-/// **接线的如实边界**(出处 `spec.rs::min_version` 注释第②条):
-/// - **导入链与 Start 链不经过本闸**——hanxi 那两条链本就不查下限
+/// **接线的如实边界**(出处 `spec.rs::min_version` 注释第②条,三道闸同界):
+/// - **导入链与 Start 链不经过本闸**——hanxi 那两条链本就不查
 ///   (`piik/version/importlocal.go:26-35` 只过布局自检、`piik/service.go:726-746`
 ///   startOwned 只 resolveActiveVersion)。这是它的缺口,不是百工偷懒,别"顺手"补成全链硬闸;
 /// - 下载原语(`download_to`/`download_blocking`)同样不查:闸管"进不进列表",
 ///   链上拿到什么版本就下什么版本;
-/// - 出局不静默:计数打 `tracing::debug` 留痕,对用户的话术走 §2.1 的 `note` 字段
-///   (远端行已整体出局无从标注;本地账本兜底行由 `bg_app::host_view::min_floor_note` 补注)。
+/// - 出局不静默:每条出局行打一行 `tracing::debug`(含 tag 与闸名),
+///   对用户的话术走 §2.1 的 `note` 字段(逐条拒因由 [`gate_releases_detailed`] 给出;
+///   本地账本兜底行由 `bg_app::host_view::min_floor_note` 一类展示层补注)。
 pub fn gate_releases(spec: &Spec, list: Vec<Release>) -> Vec<Release> {
-    if spec.min_version.is_none() {
-        return list;
-    }
-    let total = list.len();
-    let kept: Vec<Release> = list
-        .into_iter()
-        .filter(|r| !spec.below_min_version(&r.version))
-        .collect();
-    if kept.len() < total {
-        tracing::debug!(
-            module = spec.id,
-            floor = spec.min_version.as_deref().unwrap_or_default(),
-            dropped = total - kept.len(),
-            "下限闸出局(列表层,hanxi piik remote.go:261-263 同位)"
-        );
-    }
-    kept
+    gate_releases_detailed(spec, list).0
 }
 
 /// 源拉取闭包(每源型一个具体实现;统一签名)。

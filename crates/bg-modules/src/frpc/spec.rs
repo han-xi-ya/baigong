@@ -10,6 +10,10 @@ use crate::registry::CatalogEntry;
 
 pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| {
     Spec {
+    // 2026-12-06 列表层两道闸(§6.7 第 8/9 条)的**默认档**:形状不收紧、摘要降级展示不剔
+    // —— 与这两枚字段进引擎之前的行为逐字相同(在册各家今天都不需要收紧,谁要收紧谁自己改)。
+    tag_glob: None,
+    require_official_digest: false,
     id: "frpc",
     name_cn: "frp 联调",
     source: Source::Github {
