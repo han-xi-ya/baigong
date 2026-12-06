@@ -136,6 +136,9 @@ pub const RELEASE_GENERATIONS: &str =
     "zip 24.1.0~40.0.0 → rar 26.2.0~61.0.0 → iso+rar 61.1.0~65.0.1(实测至今)";
 
 /// 实测台账总数(2026-12-07 API,`?per_page=60` 全量)。
+/// **同日二次复核无漂移**（只读取证子任务重跑同一端点：total 55、带摘要 release 10、
+/// 带摘要资产 20、10 个 tag 逐名与 [`INSTALLABLE_TAGS`] 全等、65.0.1 两枚 sha256 与
+/// 本文件下方常量逐字等）。⇒ 这四组数字今天不是"某一次的旧读数"，是两次独立 GET 同值。
 pub const MEASURED_RELEASE_TOTAL: usize = 55;
 /// 实测挂官方摘要的资产枚数(= 10 条 iso+rar 双发 × 2 枚;更早发布物 0 枚)。
 pub const MEASURED_DIGESTED_ASSETS: usize = 20;
