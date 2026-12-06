@@ -498,3 +498,33 @@ D65 原文问的是"要不要给引擎新增 rar 依赖"。之前这条挂着是
 3. 两条都**没跑过真机验收**：探针只证明"链得起来、涨多少、依赖几枚"，不证明"传得动、断线怎么办、半截文件怎么清"。
 
 **给机主的一句话**：批 A ⇒ +0.36 MiB、5 枚依赖、自己定义上传协议；批 B ⇒ +0.65 MiB、61 枚依赖锁定、浏览器表单直接能用；**不批 ⇒ fileshare 整家不做**（今天它连方言层都没开工，不批不会留半截桩）。三条都是干净选项，唯独"批了但屏上不写可见范围"不是。
+
+## 50. D64 的证据补齐（2026-12-07 05:3x 主会话；**默认结论 = 不接管**，机主要接管只需推翻这一条并付下面三件代价）
+
+D64 原文问的是"果核看图的文件关联要不要接管"，一直挂着是因为**没人去查上游到底怎么做的**。刚查完：
+
+- **一手证据（hanxi 自己的立场，逐字）**：`frontend/src/views/NanaZipView.vue:208`
+  「**默认文件关联** —— Windows 控制默认应用选择，**Hanxi 不静默接管** ZIP、7z、RAR 等关联。」
+  同页 207 行还有一条同族立场（右键菜单由 MSIX manifest 注册，"Hanxi 不会自动中断桌面会话"）。
+  ⇒ 这不是"hanxi 没来得及做"，是**它写在自己屏面上的裁决**。
+- **hanxi 的看图模块里根本没有关联代码**：`grep -rniE "assoc|HKCR|OpenWithProgids|DefaultIcon"
+  internal/modules/guoheview internal/app` → **零命中**（全仓命中的只有 wechat 的一句错误文本、
+  wsl 的"设为默认发行版"、以及上面那句 NanaZip 说明）。
+- **百工侧今天已经是"不接管"，而且有闸**：
+  ① 实现面：`grep -rniE "file.?assoc|UserChoice|OpenWithProgids" crates/bg-app crates/bg-win32
+  crates/bg-modules crates/bg-artifact` 只命中 `bg-win32/src/elevate.rs:27-52` 的
+  `SE_ERR_NOASSOC`(30) **错误分类**（ShellExecute 找不到关联时才用），**与"接管"无关**；
+  ② 判据面：`crates/bg-modules/tests/guoheview_spec.rs:595 no_file_association_takeover_anywhere`
+  三层扫（动作 id 里的 `set_default` 一类 / 话术告示 / 源码非注释行的注册表痕迹），
+  配 `facts.rs:384 FORBIDDEN_ASSOCIATION_CLAIMS` 与 `facts.rs:412 ASSOC_SWITCH_IN_FEED: false`。
+
+**所以 D64 的结论**：**不接管**，且这条**不是待办、已经落地并被判据钉住**（屏上不许出现"已设为默认/接管关联"
+这类话术，也不许有关联写入的代码痕迹）。机主若要推翻（真去接管），要付的代价是三件，都不是今天能顺手做的：
+1. 写 `HKCU\Software\Classes\...\OpenWithProgids` + `UserChoice`（**Windows 10/11 对 `UserChoice` 有哈希校验**，
+   第三方直接写会被系统拒绝或重置 ⇒ 现实中只能引导用户去"默认应用"设置页，或走 Windows 的 `IApplicationAssociationRegistration`）；
+2. 卸载/移除时的**清理与还原**（接管了就得能还原，否则残留比不接管更糟）；
+3. 与"百工不静默改系统设置"这条既有红线冲突 ⇒ 需要**能力闸 + 明示 + 可撤销**三件套齐，不是加一个按钮。
+
+**没做的半边（如实）**：屏上今天**没有**一行正面写"文件关联由 Windows 控制，百工不接管"。
+判据只保证"不许谎称接管"，不保证"主动说明不接管"。要补这行，得先有**渲染落点**
+（托管页现有字段里没有"说明段"，`config_dir`/`advisory` 都不合适）⇒ 归 §7.6 的呈现层那一族，别当已做。
