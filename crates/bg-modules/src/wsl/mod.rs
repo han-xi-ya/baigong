@@ -11,9 +11,9 @@
 //!
 //! # 四条红线的本文件落点(判据名逐条在 `spec.rs` 头注)
 //! 1. **只认自己的账本**:方法面恒四颗,表外机械拒;命令表五式钉在 `bg_win32::wsl::WSL_COMMANDS`;
-//! 2. **子能力独立批准**:`wsl.start`/`wsl.stop` **各现调** [`gate_decision`] 一次,无共享无缓存
-//!    (`Capability::Wsl` 现一枚 Mutate 键,拆两枚走 bg-kernel R 条目;方言层**不私造键表**,
-//!    调用点就位,届时只换变体名);
+//! 2. **子能力独立批准**:`wsl.start`/`wsl.stop` **各现调** [`gate_decision`] 一次,各用自己那枚键
+//!    (`Capability::WslStart` / `Capability::WslStop`;2026-12-07 bg-kernel 已拆,伞键 `Wsl`
+//!    降为墓碑 = 盘名保留防存量档连坐、**零消费点**),无共享无缓存,方言层**不私造键表**;
 //! 3. **不可取消段不伪报**:`issued/confirmed` 两位分立**原样透传**,says 单源引擎,方言不重写;
 //! 4. **四态不互折**:`verdict` 键单源 `bg_win32::wsl::ListOutcome::verdict`。
 
@@ -133,7 +133,7 @@ fn engine() -> Engine {
 
 /// 双闸第一行(portkill `gate_decision` 同形):state_root 缺 = fail-closed 拒并说缺件;
 /// 在位则**每次现读盘**(无缓存,撤权即时生效)。
-fn gate_decision(eng: &Engine) -> Result<Decision, Value> {
+fn gate_decision(eng: &Engine, cap: Capability) -> Result<Decision, Value> {
     let Some(root) = eng.state_root.as_deref() else {
         return Err(json!({
             "ok": false, "stage": "unwired",
@@ -141,7 +141,10 @@ fn gate_decision(eng: &Engine) -> Result<Decision, Value> {
             "missing": facts::WIRING_ITEMS,
         }));
     };
-    Ok(check(root, Capability::Wsl))
+    // 2026-12-07 键表拆分落地(bg-kernel):启动吃 `WslStart`、停止吃 `WslStop`,
+    // 两动词各批各闸(DATA_MIGRATION.md:104「子能力独立批准」);`Capability::Wsl`
+    // 降为墓碑(盘名保留防存量档连坐,零消费点)。
+    Ok(check(root, cap))
 }
 
 /// 闸不过:Decision Display **一字不动**进 decision 与话术(红线 2,不折叠成"失败")。
@@ -251,8 +254,15 @@ fn gate_and_act(eng: &Engine, args: &Value, verb: &str, start: bool) -> Result<V
         Ok(n) => n,
         Err(e) => return Err(format!("WSL {verb} 参数被拒:{e}")),
     };
-    // 2) 能力闸:每动词各自现调一次,结果不跨动词复用(红线 2)。
-    let decision = match gate_decision(eng) {
+    // 2) 能力闸:每动词各自现调一次、各用自己的键,结果不跨动词复用(红线 2)。
+    let decision = match gate_decision(
+        eng,
+        if start {
+            Capability::WslStart
+        } else {
+            Capability::WslStop
+        },
+    ) {
         Ok(d) => d,
         Err(unwired) => return Ok(unwired),
     };

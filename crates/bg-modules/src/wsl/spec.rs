@@ -251,7 +251,8 @@ pub static DECL: std::sync::LazyLock<NativeDecl> = std::sync::LazyLock::new(|| N
     irreversible: "回执两位分立:issued(请求已发出)/confirmed(状态变化已被 --running 名单确认);\
                    issued_unconfirmed 档永不含\u{201c}已启动/已关闭/已停止/已终止/已到位\u{201d}\
                    完成断言(红线 3;词表闸在 bg-win32/tests/wsl.rs,方言转递闸在 tests/wsl_spec.rs)",
-    gate: "wsl.start 与 wsl.stop **各现调** capswitch::check(Capability::Wsl) 一次:\
+    gate: "wsl.start 与 wsl.stop **各现调** capswitch::check 一次(启动吃 WslStart、停止吃 WslStop,\
+           两枚独立批准;伞键 Wsl 已降墓碑 = 零消费点):\
            不共享结果、不缓存(撤权即时生效);缺 state_root ⇒ stage=unwired fail-closed;\
            闸不过 ⇒ Decision Display 原文进 decision/says 两键,不折叠。键拆 wsl_start/\
            wsl_stop 两枚属 bg-kernel(交付汇报 R 条目),方言层不私造键表",

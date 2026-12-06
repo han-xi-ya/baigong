@@ -150,10 +150,11 @@ pub const ENGINE_READY: &[&str] = &[
 ];
 
 /// 能力开关档位(红线 2 成文处;判据 `gate_is_per_action_and_uncached`):
-/// `capswitch::Capability::Wsl` 现为**一枚 Mutate 键**(capswitch.rs:126/:140/:170 实测)——
-/// 本家**不私造第二套键表**,启动与关闭各自独立调用 `check`(不共享结果、不缓存、
-/// 每动词现读盘);键表拆分(wsl_start/wsl_stop)已写进交付汇报 R 条目,由主会话改
-/// bg-kernel 后本文件只换 `CAP_START`/`CAP_STOP` 两枚常量(接缝就位,方言零重写)。
+/// 2026-12-07 起是**两枚 Mutate 键**:`Capability::WslStart` / `Capability::WslStop`
+/// (bg-kernel 已拆;伞键 `Wsl` 降为**墓碑** —— 盘名 `"wsl"` 保留只为让存量授权档不被连坐,
+/// 它不再被任何动词 check,设置页也不为它出钮)。本家**不私造第二套键表**:启动与关闭各自
+/// 独立调用 `check`(不共享结果、不缓存、每动词现读盘)。判据:
+/// `gate_is_per_action_and_uncached` + `legacy_umbrella_grant_authorizes_nothing_but_keeps_the_file_legal`。
 pub const CAP_GATE_SPLIT_NOTE: &str = "启停两动词各自现调 capswitch::check(不共享、不缓存);Wsl 键拆分两枚属 bg-kernel(R 条目),方言层不私造键表";
 
 /// KindTag 位(与 wifi/portkill 同判:自建轨道 Native)。

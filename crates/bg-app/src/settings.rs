@@ -183,7 +183,7 @@ pub struct MasterGateView {
     pub tone: i32,
 }
 
-/// 装配口的全部输出:十一行 + 总闸一位。
+/// 装配口的全部输出:十三行 + 总闸一位。
 ///
 /// 顺序 = `Capability::ALL` 的声明序(只读 → 出网 → 改本机 → 杀伤),
 /// **不按字母、不按 id 名单** ⇒ 新增一档必然出现在这一族里,漏不掉。
@@ -192,7 +192,9 @@ pub fn capability_rows(state_root: &Path) -> (Vec<CapRow>, MasterGateView) {
         .iter()
         .map(|cap| {
             let decision = bg_kernel::capswitch::check(state_root, *cap);
-            let key = cap.key();
+            // **墓碑不出钮**(D63① 的同一族:屏上每一颗钮都必须有人消费):键与词表照旧下发,
+            // 机主看得见"存量档里那行 wsl 还在",但那颗钮按下去改的是一个零消费点的键 ⇒ 不给。
+            let key = if cap.is_tombstone() { None } else { cap.key() };
             // 钮只给"有键且能改"的那些;`GrantUntrusted` 那一档**仍然给钮** ——
             // 机主要能从坏档里走出来(重写一份合法的),但状态列必须先把坏档说清。
             let action = match key {
@@ -237,9 +239,14 @@ pub fn capability_rows(state_root: &Path) -> (Vec<CapRow>, MasterGateView) {
 pub fn toggle_capability(state_root: &Path, key: &str) -> Result<String, String> {
     let Some(cap) = bg_kernel::capswitch::Capability::from_key(key) else {
         return Err(format!(
-            "“{key}” 不是能力键:十一档里没有这个键(只读档天生无键,不可切换)"
+            "“{key}” 不是能力键:十三档里没有这个键(只读档天生无键,不可切换)"
         ));
     };
+    if cap.is_tombstone() {
+        return Err(format!(
+            "“{key}” 是已拆分的墓碑键:键位只为兼容存量授权档保留,今天零消费点 ——              切换它不会放行任何东西。WSL 启停请分别用 wsl_start / wsl_stop"
+        ));
+    }
     let on = !bg_kernel::capswitch::check(state_root, cap).is_allowed();
     bg_kernel::capswitch::set(state_root, cap, on).map_err(|e| e.to_string())?;
     // 回的是**回读后的档位**,不是"我刚点了什么":屏上必须跟着文件的真相

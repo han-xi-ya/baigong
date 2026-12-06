@@ -190,9 +190,13 @@ fn gate_dir(tag: &str, grants: Option<&str>) -> std::path::PathBuf {
     dir
 }
 
-const CAP_ON: &str = r#"{"version":1,"grants":{"wsl":true}}"#;
-const CAP_OFF: &str = r#"{"version":1,"grants":{"wsl":false}}"#;
-const CAP_BROKEN: &str = r#"{"version":2,"grants":{"wsl":true}}"#;
+// 键表拆分后(2026-12-07 bg-kernel):启动吃 `wsl_start`、停止吃 `wsl_stop`,伞键 `wsl`
+// 降为**墓碑**(零消费点)。三份档都按两枚真键写,不再拿伞键当放行证据。
+const CAP_ON: &str = r#"{"version":1,"grants":{"wsl_start":true,"wsl_stop":true}}"#;
+const CAP_OFF: &str = r#"{"version":1,"grants":{"wsl_start":false,"wsl_stop":false}}"#;
+const CAP_BROKEN: &str = r#"{"version":2,"grants":{"wsl_start":true,"wsl_stop":true}}"#;
+/// **只勾存量伞键**的一份档:文件合法(`wsl` 还是合法键 ⇒ 不连坐),但两枚真键都没勾 ⇒ 启停都拒。
+const CAP_LEGACY_ONLY: &str = r#"{"version":1,"grants":{"wsl":true}}"#;
 
 fn cleanup(dir: &std::path::Path) {
     let _ = std::fs::remove_dir_all(dir);
@@ -586,7 +590,8 @@ fn gate_and_bad_file_surfaces_carry_decision_verbatim() {
     let dir = gate_dir("absent", None);
     let v = wsl::reply(&eng_for(&dir), "wsl.start", &json!({"name": "Debian"})).unwrap();
     assert_eq!(v["stage"], "gate");
-    let d = bg_kernel::capswitch::check(&dir, bg_kernel::capswitch::Capability::Wsl).to_string();
+    let d =
+        bg_kernel::capswitch::check(&dir, bg_kernel::capswitch::Capability::WslStart).to_string();
     assert_eq!(v["decision"].as_str().unwrap(), d);
     assert!(
         v["says"].as_str().unwrap().contains(&d),
@@ -597,7 +602,8 @@ fn gate_and_bad_file_surfaces_carry_decision_verbatim() {
     let dir = gate_dir("broken", Some(CAP_BROKEN));
     let v = wsl::reply(&eng_for(&dir), "wsl.stop", &json!({"name": "Ubuntu"})).unwrap();
     assert_eq!(v["stage"], "gate");
-    let d = bg_kernel::capswitch::check(&dir, bg_kernel::capswitch::Capability::Wsl).to_string();
+    let d =
+        bg_kernel::capswitch::check(&dir, bg_kernel::capswitch::Capability::WslStop).to_string();
     assert_eq!(v["decision"].as_str().unwrap(), d);
     assert!(
         !d.contains("已启动") && !d.contains("已停止"),
@@ -843,4 +849,57 @@ fn module_shape_and_registration_are_native() {
     let entry = spec::entry();
     assert!(!entry.hidden);
     assert_eq!(entry.kind, KindTag::Native);
+}
+
+/// **墓碑回归闸**(键拆两枚之后必须有的三条,2026-12-07 主会话):
+/// ① 只勾存量伞键 `wsl` 的一份**合法**档 ⇒ 启停两动词都拒(零消费点不是放行凭据);
+/// ② 这份文件**不许被拒采信** —— 未知键才连坐,`wsl` 仍是合法键,所以同文件里别的真键
+///    照常生效(这条就是"留位"的唯一理由,删键会封死全部受闸能力);
+/// ③ 拆出来的两枚**各管各的**:只勾 `wsl_start` ⇒ 启放行、停仍拒(子能力独立批准的正形)。
+#[test]
+fn legacy_umbrella_grant_authorizes_nothing_but_keeps_the_file_legal() {
+    use bg_kernel::capswitch::{check, Capability, Decision};
+    // 引擎构造照 gate 那一族的同款:取数件/执行件都给"能成"的形状 ⇒ 这一条只测**闸**
+    let eng_for = |dir: &std::path::Path| {
+        wired_with(
+            CountingSource {
+                calls: AtomicUsize::new(0),
+                outcome: Ok(installed_view()),
+            },
+            FixedActions::ok(
+                receipt("confirmed_running", true, true, "x"),
+                receipt("confirmed_stopped", true, true, "x"),
+            ),
+            Some(dir.to_path_buf()),
+        )
+    };
+    let dir = gate_dir("legacy", Some(CAP_LEGACY_ONLY));
+    let eng = eng_for(&dir);
+    for verb in ["wsl.start", "wsl.stop"] {
+        let v = wsl::reply(&eng, verb, &json!({"name": "Debian"})).unwrap();
+        assert_eq!(
+            v["stage"], "gate",
+            "只勾伞键时 {verb} 竟然放行 ⇒ 墓碑被当成了放行凭据:{v}"
+        );
+        assert_eq!(v["issued"], false, "拒手不许留下发起痕迹:{v}");
+    }
+    // 同文件不连坐:另一枚真键在这份档里没写 ⇒ 合法 NotGranted,而不是"整份不可采信"
+    let d = check(&dir, Capability::PortScan);
+    assert!(
+        !matches!(d, Decision::GrantUntrusted(_)),
+        "存量伞键不该让整份档不可采信:{d}"
+    );
+    cleanup(&dir);
+
+    // ③ 各管各的:只勾 wsl_start
+    let dir = gate_dir(
+        "half",
+        Some(r#"{"version":1,"grants":{"wsl_start":true,"wsl_stop":false}}"#),
+    );
+    let eng = eng_for(&dir);
+    let on = wsl::reply(&eng, "wsl.start", &json!({"name": "Debian"})).unwrap();
+    let off = wsl::reply(&eng, "wsl.stop", &json!({"name": "Debian"})).unwrap();
+    assert_ne!(on["stage"], "gate", "启已放行,停那一枚不该把它带回来:{on}");
+    assert_eq!(off["stage"], "gate", "只勾 start 时 stop 必须仍拒:{off}");
+    cleanup(&dir);
 }

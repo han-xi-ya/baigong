@@ -497,6 +497,8 @@ fn tier_table_pins_disk_keys_and_gate_shapes() {
         ("FileShare", Tier::Network, Some("fileshare")),
         ("Envcheck", Tier::Mutate, Some("envcheck")),
         ("Wsl", Tier::Mutate, Some("wsl")),
+        ("WslStart", Tier::Mutate, Some("wsl_start")),
+        ("WslStop", Tier::Mutate, Some("wsl_stop")),
         ("Portkill", Tier::Kill, Some("portkill")),
     ];
     assert_eq!(Capability::ALL.len(), want.len());
@@ -512,6 +514,8 @@ fn tier_table_pins_disk_keys_and_gate_shapes() {
             ("fileshare", "true"),
             ("envcheck", "true"),
             ("wsl", "true"),
+            ("wsl_start", "true"),
+            ("wsl_stop", "true"),
             ("portkill", "true"),
         ]),
     );
@@ -529,6 +533,44 @@ fn tier_table_pins_disk_keys_and_gate_shapes() {
     assert_eq!(
         capswitch::check(&root, Capability::Portkill),
         Decision::Allowed
+    );
+}
+
+/// **墓碑纪律**(2026-12-07 wsl 键拆两枚时立):键位与盘名必须留着(否则存量档里那行
+/// `"wsl"` 变成未知键 ⇒ 整份授权档不采信、**全部**受闸能力连坐封死 —— 那条后果由
+/// `unknown_grant_key_fails_closed_for_entire_file` 钉着),但它**零消费点**:
+/// ① 今天只有 `Wsl` 一枚墓碑(再留第二枚必须连这条一起改并说明为什么);
+/// ② 盘名还认(`from_key("wsl")` 必须命中,这是"不连坐"的另一半);
+/// ③ 词表必须自曝"已拆两枚、不再消费" —— 否则设置页那一行会把它演成还在用的开关。
+#[test]
+fn tombstone_keeps_its_disk_key_but_owns_no_button() {
+    let tombs: Vec<_> = Capability::ALL
+        .iter()
+        .copied()
+        .filter(|c| c.is_tombstone())
+        .collect();
+    assert_eq!(
+        tombs.as_slice(),
+        &[Capability::Wsl],
+        "墓碑位必须点名:今天只允许 Wsl 一枚"
+    );
+    assert_eq!(
+        Capability::from_key("wsl"),
+        Some(Capability::Wsl),
+        "盘名不许消失:存量档那行 \"wsl\" 必须还能解析成合法键"
+    );
+    assert!(
+        !Capability::WslStart.is_tombstone() && !Capability::WslStop.is_tombstone(),
+        "拆出来的两枚是真键,不许被标成墓碑(标了就等于自己把自己闸死)"
+    );
+    for c in [Capability::WslStart, Capability::WslStop] {
+        assert_eq!(c.tier(), Tier::Mutate, "{c:?} 档位漂移");
+        assert!(c.key().is_some(), "{c:?} 必须有盘名");
+    }
+    assert!(
+        Capability::Wsl.label_cn().contains("已拆"),
+        "墓碑的屏上词表必须自曝状态,不然机主以为它还在放行:{}",
+        Capability::Wsl.label_cn()
     );
 }
 

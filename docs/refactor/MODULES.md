@@ -572,3 +572,32 @@ guoheview 的**远程版本/下载链今天接不通**，三条引擎阻塞逐�
 `--test spec_gates_default` 2 绿、`--test terminate_action` 11 绿；`-p bg-app --lib` 121 绿、
 `--test dispatch_offline` 5 绿、`--test native_wiring` 6 绿、`--test ui_navigation` exit=0；
 clippy bg-modules（lib+guoheview_spec）与 bg-app（lib+tests）**0 条**；fmt 干净；`gate` **ALL OK**。
+
+**wsl 能力键拆两枚 + 伞键降墓碑（05:4x 主会话；§7.4 未证实项 4 就此销账）**
+交付汇报 R4 那条（"启停两动词各批各闸，键拆 `wsl_start`/`wsl_stop`，伞键留位防连坐"）落地，
+五处一起动，缺一处就是半截：
+- `bg-kernel/src/capswitch.rs`：`WslStart`/`WslStop` 两枚 Mutate 键 + `Wsl` 降**墓碑**
+  （新增 `Capability::is_tombstone()`；盘名 `"wsl"` **保留** —— 删键会让存量档撞
+  `unknown_grant_key_fails_closed_for_entire_file`，整份授权档不采信、**全部**受闸能力连坐）；
+  `ALL`/`tier`/`key`/`label_cn` 四处同步，词表自曝"已拆两枚,仅存量兼容,不再消费"。
+- `bg-app/src/settings.rs`：墓碑行 **`key` 置 None ⇒ 屏上看得见、点不动**（D63① 同一族：
+  每一颗钮都必须有人消费）；`toggle_capability("wsl")` 明确拒，拒语点名该切哪两枚。
+- `bg-modules/src/wsl/mod.rs`：`gate_decision(eng, cap)` 带变体入参，`gate_and_act` 按
+  `start` 选 `WslStart`、否则 `WslStop` —— 两动词各用自己的键，仍然每次现读盘、不共享不缓存。
+- 判据四处：`capswitch.rs::disk_keys_roundtrip_and_unique` 受闸键 **7 → 9**（并写明"九枚键
+  ≠ 九枚在用的档"）；`bg-kernel/tests/capswitch.rs` 新增
+  `tombstone_keeps_its_disk_key_but_owns_no_button`（墓碑名单**必须点名**、盘名还认、两枚真键不许被标成墓碑、
+  词表必须含"已拆"）+ 档位表两行；`bg-app/tests/settings_caps.rs` 行数 **11 → 13**、键序表里
+  墓碑那一格改 `-`、"有档无钮"只允许墓碑一种情形且必须自曝、新增 `toggle_capability("wsl")` 拒切换
+  与两枚真键可切换；`bg-modules/tests/wsl_spec.rs` 新增
+  `legacy_umbrella_grant_authorizes_nothing_but_keeps_the_file_legal`（① 只勾伞键 ⇒ 启停都拒；
+  ② 该文件仍合法 ⇒ 别的真键不连坐；③ 只勾 `wsl_start` ⇒ 启放行、停仍拒），并把三份授权档
+  fixture 从伞键改成两枚真键、两处 `check(Capability::Wsl)` 改成各自那枚。
+
+实测：`cargo test -q -p bg-kernel` **18 绿**（+3 份测试文件全绿）；`-p bg-modules --lib` 30 绿、
+`--test wsl_spec` **18 绿**、`--test terminate_action` 11 绿、`--test spec_gates_default` 2 绿；
+`-p bg-app --lib` 121 绿、`--test settings_caps` 5 绿、`--test native_wiring` 6 绿、
+`--test dispatch_offline` 5 绿；`clippy -p bg-kernel --all-targets` 与 `-p bg-app --lib --tests` **0 条**；
+`cargo run -q -p xtask -- gate` → `gate: ALL OK`。
+**仍未证实**：真机启停没跑过（本机唯一在册发行版 Debian 不是靶子）；这条与"屏上没有启停钮"（D69）
+是两件不同的事，别混着销账。

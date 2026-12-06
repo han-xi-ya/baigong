@@ -21,8 +21,8 @@ fn write(root: &Path, name: &str, body: &str) {
 fn rows_are_declaration_order_and_readonly_rows_have_no_button() {
     let root = tmp("order");
     let (rows, master) = settings::capability_rows(&root);
-    // 十一档,顺序 = Capability::ALL(只读 → 出网 → 改本机 → 杀伤)
-    assert_eq!(rows.len(), 11, "十一档一档不许少:{rows:?}");
+    // 十三档,顺序 = Capability::ALL(只读 → 出网 → 改本机 → 杀伤)
+    assert_eq!(rows.len(), 13, "十三档一档不许少:{rows:?}");
     assert_eq!(
         rows.iter()
             .map(|r| r.key.unwrap_or("-").to_string())
@@ -37,7 +37,11 @@ fn rows_are_declaration_order_and_readonly_rows_have_no_button() {
             "lan",
             "fileshare",
             "envcheck",
-            "wsl",
+            // wsl 是**墓碑**:盘名保留(存量档不许连坐),但装配口把 key 置 None ⇒
+            // 这一行在屏上"看得见、点不动"。它不许翻回有钮形状(那是一颗没人消费的钮,D63①)
+            "-",
+            "wsl_start",
+            "wsl_stop",
             "portkill"
         ],
         "键序漂了就是屏上顺序漂了;新增一档必须在这里显式表态,不许静默插队"
@@ -55,8 +59,33 @@ fn rows_are_declaration_order_and_readonly_rows_have_no_button() {
         );
     }
     for r in &rows[4..] {
+        if r.key.is_none() {
+            // 唯一允许"有档无钮"的非只读形状 = 墓碑,且词表必须自曝拆给了谁
+            assert!(
+                r.label.contains("已拆"),
+                "非只读档没钮只有一种合法情形(墓碑),词表必须自曝:{}",
+                r.label
+            );
+            assert!(
+                r.action.is_none(),
+                "墓碑行永远不许长出钮(点它改的是一个零消费点的键):{}",
+                r.label
+            );
+            continue;
+        }
         assert!(r.action.is_some(), "有键的那几行必须给钮:{}", r.label);
         assert!(!r.label.is_empty());
+    }
+    // 墓碑也不许被 RPC/其它入口切:切换它 = 改一个不再被任何动词 check 的键
+    let err = settings::toggle_capability(&root, "wsl").expect_err("墓碑键必须拒切换");
+    assert!(
+        err.contains("wsl_start") && err.contains("wsl_stop"),
+        "拒语要点名拆出来的两枚,机主才知道该切哪两枚:{err}"
+    );
+    // 拆出来的两枚是真键:能切、切完回读得到自己的档
+    for k in ["wsl_start", "wsl_stop"] {
+        let back = settings::toggle_capability(&root, k).expect("两枚真键必须可切换");
+        assert!(!back.is_empty(), "{k} 的回执话术为空");
     }
     // 默认态:文件不存在 ⇒ 总闸是"缺文件=默认关"这一档,不是坏档、也不是"开着"
     assert!(

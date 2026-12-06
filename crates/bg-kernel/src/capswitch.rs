@@ -92,8 +92,16 @@ pub enum Capability {
     /// envcheck 装/升半边(D57b 批准"装/升";"卸"未批 → 本层**没有**卸键,也不许后人
     /// 顺手加一个复用此键)。
     Envcheck,
-    /// WSL 发行版启停等(D54/D57a ⑪ 首片;按子能力切片再扩键,不复用本键吞面)。
+    /// WSL 发行版启停(D54/D57a ⑪)——**墓碑**:已拆为 `WslStart`/`WslStop` 两枚独立键
+    /// (DATA_MIGRATION.md:104「子能力独立批准」)。留位不删的唯一理由:存量授权档写过
+    /// `"wsl"` 键,删键 = 「未知键 ⇒ 整份文件不采信」连坐封死**全部**受闸能力
+    /// (判据 `unknown_grant_key_fails_closed_for_entire_file`;hanxi 遗键教训,文件头注
+    /// 「枚举只增不改」)。本键**零消费点**:方言层不再 check 它,设置页不给它出钮。
     Wsl,
+    /// WSL 发行版启动(echo 探针拉起,改本机;与停止各批各闸,D57a ⑪)。
+    WslStart,
+    /// WSL 发行版停止(`wsl --terminate`,数据无损幂等;与启动各批各闸,D57a ⑪)。
+    WslStop,
 
     // ── Tier::Kill ──
     /// portkill 执行档:结束进程(D57a ④"杀伤动作接 ⓪ 的开关";
@@ -114,6 +122,8 @@ impl Capability {
         Capability::FileShare,
         Capability::Envcheck,
         Capability::Wsl,
+        Capability::WslStart,
+        Capability::WslStop,
         Capability::Portkill,
     ];
 
@@ -123,7 +133,7 @@ impl Capability {
                 Tier::ReadOnly
             }
             Self::PublicIp | Self::PortScan | Self::Lan | Self::FileShare => Tier::Network,
-            Self::Envcheck | Self::Wsl => Tier::Mutate,
+            Self::Envcheck | Self::Wsl | Self::WslStart | Self::WslStop => Tier::Mutate,
             Self::Portkill => Tier::Kill,
         }
     }
@@ -137,10 +147,21 @@ impl Capability {
             Self::Lan => Some("lan"),
             Self::FileShare => Some("fileshare"),
             Self::Envcheck => Some("envcheck"),
+            // 墓碑的盘名**保留**:存量档里那行 `"wsl"` 必须还能被解析成合法键,
+            // 否则整份授权档不采信(连坐)。它不再被任何动作 check,也不再出钮。
             Self::Wsl => Some("wsl"),
+            Self::WslStart => Some("wsl_start"),
+            Self::WslStop => Some("wsl_stop"),
             Self::Portkill => Some("portkill"),
             _ => None,
         }
+    }
+
+    /// **墓碑位**:键还在、盘名还认(存量档不许连坐),但**零消费点** —— 没有动词 check 它、
+    /// 设置页不许为它出钮(`bg-app::settings::capability_rows` 据此把 `key` 置 None)、
+    /// `toggle_capability` 据此拒切换。今天只有 `Wsl`(已拆 `wsl_start`/`wsl_stop`)一枚。
+    pub const fn is_tombstone(self) -> bool {
+        matches!(self, Self::Wsl)
     }
 
     /// 盘上键名 → 能力(含只读名一律判 None:只读名不是合法键,见 `key` 注)。
@@ -167,7 +188,9 @@ impl Capability {
             Self::Lan => "局域网扫描(主动出网)",
             Self::FileShare => "局域网快传(监听端口并出网)",
             Self::Envcheck => "开发环境安装与升级(改本机)",
-            Self::Wsl => "WSL 发行版启停(改本机)",
+            Self::Wsl => "WSL 启停伞键(已拆两枚,仅存量兼容,不再消费)",
+            Self::WslStart => "WSL 发行版启动(改本机)",
+            Self::WslStop => "WSL 发行版停止(改本机)",
             Self::Portkill => "结束进程(杀伤动作)",
         }
     }
@@ -475,7 +498,19 @@ mod tests {
                 "键 {key} 必须映射回自身"
             );
         }
-        assert_eq!(seen.len(), 7, "受闸键必须恰为 D53/D54/D57b 批准的七枚");
+        assert_eq!(
+            seen.len(),
+            9,
+            "受闸键必须恰为 D53/D54/D57b/D57a ⑪ 批准的那九枚:\
+             publicip/portscan/lan/fileshare/envcheck/wsl(墓碑)/wsl_start/wsl_stop/portkill"
+        );
+        // 墓碑也占一个盘名(它必须占,否则存量档连坐)⇒ "九枚键"与"九枚在用的档"不是一回事:
+        // 真正被动词 check 的只有八枚,这一位由 `tombstone_keeps_its_disk_key_but_owns_no_button`
+        // 在测试面点名,不许被这里的人数悄悄抹平。
+        assert!(
+            Capability::Wsl.is_tombstone(),
+            "wsl 已拆两枚,伞键必须标成墓碑,否则设置页会给出一个没人消费的钮"
+        );
         assert!(
             Capability::from_key("sysinfo").is_none(),
             "只读名不是合法键"
