@@ -429,6 +429,12 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 3. **每版单飞互斥**（hanxi `tryBeginDistroOp`）首片没做 ⇒ 同一发行版连点两次启停会发两次请求；归下一批。
 4. `capswitch::Capability::Wsl` 仍是**一枚 Mutate 键**（capswitch.rs:96/:126/:140/:170 实测）；子任务提的"拆 `wsl_start`/`wsl_stop` 两枚 + 留 `Wsl` 墓碑防存量档未知键连坐"**没做**，属 bg-kernel 改动，本轮按现键跑（方言层两个动词各自现调 `check`，所以撤权即时生效这条是真的，只是两动词共享一个开关）。
 5. 结果表页在真屏上仍未看过（沿用 §7.3 未证实项 0，本轮没改变这个状态）。
+6. **`wsl.start`/`wsl.stop` 在屏上没有出口**（本轮 03:4x 复核交付汇报 R3 时抓到）：结果表页只有
+   `query`/`refresh`/`copy_value`/`section_selected` 四条回调，**没有行内动作位**；而"有输入区就重查"
+   那条通用路把参数键**硬编成 `port`**（`pump.rs:1373-1383`，portkill 的形状），第二家接上去就发错 args。
+   ⇒ 方言层与取数件齐、RPC 路能发（`wsl.start` 带发行版名），界面上今天只能看列表。
+   账与最小形制三条已记 **DECISIONS D69**（只记账未批准开工）；`host_view::native_page("wsl")`
+   的注释里同处留了指向，不许后人把这条读成"已接线"。
 
 **本轮纠出的一条一手错判（markeron 的前置，别按 §6.7 第 4 条的字面理解）**
 主会话 2026-12-07 03:1x 取证 hanxi `internal/modules/markeron/`：

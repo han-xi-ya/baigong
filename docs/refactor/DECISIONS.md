@@ -389,3 +389,9 @@
 |---|---|---|---|
 | **D67** | 自建结果表页在"没有输入区"的那一族（publicip / envcheck）怎么发起查询 | **页头加一颗显式 `refresh` 钮**（`refresh-label` 为空 ⇒ 整件不实例化），**打开页面一律不自动出网**（`auto_query` 只给只读零副作用的那几档：sysinfo / wifi / envcheck 的本地探测） | 不加这颗钮，publicip 在屏上**没有任何办法**发起查询；自动出网又不可接受——能力闸默认关，自动查只会把"没授权"当成页面首屏，机主第一眼看到的是拒语而不是数据。代价：`native-refresh` 必须**沿用页面上已有的那份输入**（不悄悄换目标），这条已写进泵的分支注释 |
 | **D68** | 自建轨道要出网（出口诊断 / 官网版本 / 后续 OTA 类查询），HTTP 实现在哪一层 | **唯一实现处 = `bg_artifact::fetch::http_get_text(url, cancel, max_bytes, user_agent)`**；`bg-modules` 只声明注入接缝（`RemoteProbe`），装配根只做档位映射 | `ureq` 这条依赖只在 `bg-artifact` 在册（层表允许 `bg-app → bg-artifact`，不让 `bg-modules` 碰网络）。装配根自己再拉一条 ureq = 同一进程两套 HTTP 栈：超时档、代理档、UA、取消位各走各的，迟早出现"下载会取消、诊断不会"这种两张账。**代价如实记一条弱判据**：ureq 2.12 不交出底层 io 的 `ErrorKind`、其 `ErrorKind` 里也没有 `TimedOut` ⇒ 超时只能按 `kind()==Io` + message 含 "timed" 判，**真机超时样本今晚没吃到**（要 12 秒黑洞等待，不该进离线判据），所以"超时到底报不报成 `Timeout`"挂在未证实项里，这条失真时屏上"超时"话术就是假的 |
+
+## 42. 本轮补充决策 D69（2026-12-07 03:4x 主会话记；**只记账，未批准开工**）
+
+| 编号 | 议题 | 决定 | 理由与代价 |
+|---|---|---|---|
+| **D69** | 自建结果表页（NativeReport）能不能对**某一行**发起动作（wsl 的"启动/停止这个发行版"、后续 envcheck 的"升级这个工具"都是这一形制） | **本轮不做，登记为前置账**。要做的最小形制三件：① 组件加一条 `callback row_action(method: string, key: string)`，钮只在行数据带 `actions[]` 时出；② 装配根 `NativePageDesc` 增加"动作方法表 + 参数键名"两位（**参数键不许再硬编 `port`**，见下）；③ 泵侧把 `Command::Module{method,args}` 的 args 键名按位下发，回执对账沿用 `pending_action` 那套 | 现状实测：`native-report.slint` 只有 `query` / `refresh` / `copy_value` / `section_selected` 四条回调（`:121-125`），**没有行内动作位**；`pump.rs:1373-1383` 的"有输入区就重查"分支把参数键**硬编成 `"port"`** —— 那是 portkill 的形状，任何第二家带输入的自建模块接上去都会发错 args（这条是本轮翻 wsl 出口时顺手抓到的现行案例，与 §6.7"同一规则写两遍"同族）。⇒ 代价如实：**`wsl.start`/`wsl.stop` 两颗钮今天在屏上没有出口**，方言层与取数件齐、RPC 路可发（`wsl.start` 带发行版名），但机主在界面上只能看列表不能启停。不硬做半截 UI |

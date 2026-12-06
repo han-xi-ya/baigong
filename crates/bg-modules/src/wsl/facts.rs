@@ -54,11 +54,13 @@ pub const HANXI_CAPABILITIES_NOTE: &str =
     "旧仓 background-listener 属就绪流(StartReadiness),不在首片面,不声明";
 
 /// 图标轨缺口(照 wifi `i:wifi` 先例的成文形制):`i:terminal` 在旧仓图标池在册
-/// (hanxi `constants/icons.ts:47` `terminal` 路径),但**不在百工矢量字形池**——
-/// `ui/ui_lib/slint/components/button.slint:62-84` BtnGlyph 实测无 terminal 档 ⇒
-/// 目录照实记 `i:terminal`,屏上今天走回落,补字形与否主会话裁,**不硬加**。
+/// (hanxi `constants/icons.ts:47` `terminal` 路径),百工侧**原本**不在矢量字形池
+/// (`button.slint:62-84` 实测无 terminal 档)。**2026-12-07 03:3x 主会话已裁"补字形"并落地**:
+/// `BtnGlyph.terminal` + path 表 + `by_name` + `host_view::ICON_ATLAS` 四处同步,
+/// `registry::icon_track("wsl") = "i:terminal"` ⇒ 屏上走真图,不再回落 `i:box`。
+/// 本串保留在 DECL 的 `icon_gap` 位上,记的是**这条账的来龙去脉**,不是当前缺口。
 pub const ICON_TRACK_GAP: &str =
-    "terminal 字形不在百工矢量池（button.slint 实测无该档）：屏上今天回落 —— 补字形或承认回落,二选一待裁";
+    "terminal 字形缺口已闭合（2026-12-07 主会话补进 BtnGlyph/ICON_ATLAS）：屏上走真图，不再回落 i:box";
 
 // ───────────────────────────── 命令面(本家全部 = 五式) ─────────────────────────────
 

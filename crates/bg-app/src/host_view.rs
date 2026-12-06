@@ -2678,14 +2678,17 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
         }),
         "wsl" => Some(NativePageDesc {
             plan_method: "wsl.plan",
-            // 一次全量列表(`wsl.list` 内部三路取数归一),没有"目标参数"可填 ⇒ 无输入区;
-            // 启停是**行内动作**(每个发行版一行),不是页面级输入
+            // 一次全量列表(`wsl.list` 内部三路取数归一),没有"目标参数"可填 ⇒ 无输入区
+            // (话术单源 = 方言层 DECL,`wsl/spec.rs:287` 那段注释写死 `input_label:""`)
             query_method: "wsl.list",
             input_label: "",
             // 只读取数、零出网、不经授权闸(sysinfo/wifi/envcheck 同判)⇒ 打开页面就列
             auto_query: true,
-            // 百工新增文案(hanxi 那页的按钮在 Vue 模板里,不是后端事实)⇒ 单源在这一行
-            refresh_label: "重新列出",
+            refresh_label: "重新枚举",
+            // **屏上今天只有列表这一条出口**:`wsl.start`/`wsl.stop` 两颗钮未做 ——
+            // 结果表页没有行内动作机制(只有 query/refresh/copy 三条回调),输入区那条通用路
+            // 还把参数键硬编成 `port`(pump.rs:1373-1383),给 wsl 用就是发错形状。
+            // 账与前置见 DECISIONS D67;今天能用的路 = RPC(`wsl.start` 带发行版名)。
         }),
         "portkill" => Some(NativePageDesc {
             plan_method: "port.plan",

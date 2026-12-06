@@ -285,9 +285,11 @@ pub fn decl() -> &'static NativeDecl {
 /// (只数托管模块,wsl 是 Native)。`host_view.rs` 三处:假目录加 WSL 一条(照 :3112 WIFI
 /// 形制)、`native_page()` 加一条(照 :2668 wifi 形制:`plan_method:"wsl.plan"`、
 /// `query_method:"wsl.list"`、`input_label:""`、`auto_query:true`、`refresh_label:
-/// "重新枚举"`)、分组断言 developer 组名单加 "wsl"。图标轨:`i:terminal` 不在百工矢量池
-/// (`ui/ui_lib/slint/components/button.slint:62-84` BtnGlyph 实测无 terminal 档)⇒
-/// 缺口登记(`facts::ICON_TRACK_GAP`),不硬加。
+/// "重新枚举"`)、分组断言 developer 组名单加 "wsl"。图标轨:`i:terminal` 原本不在百工矢量池
+/// ⇒ 缺口登记在 `facts::ICON_TRACK_GAP`;**2026-12-07 03:3x 主会话已补字形并落地**(四处同步),
+/// 屏上走真图。`input_label` 以本 DECL 为准(空 = 无输入区)：交付汇报 R3 里那句"照 portkill
+/// 形制给输入区"与本文不一致,**不采纳**;代价如实:`wsl.start`/`wsl.stop` 两颗钮今天在屏上
+/// **没有出口**(结果表页没有行内动作机制,通用输入路还把参数键硬编成 `port`),账记 D67。
 pub const ENTRY: CatalogEntry = CatalogEntry {
     id: facts::HANXI_ID,
     name_cn: facts::HANXI_NAME,
