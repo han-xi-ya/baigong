@@ -1019,3 +1019,32 @@ id 名单加 `"heukms"`；description 抽样加 `desc("heukms") == "托管 HEU K
 - heukms 的**真装/真卸/真启动一次都没跑** ⇒ "65.0.1 包内文件名形制"与"上游 PDF 许可条款内容"两格**未取证**；
 - **屏上没有 heukms 这一家**：它 `hidden=true`，只走搜索可达；要进导航得先裁"闭源无 LICENSE 的工具要不要摆在明面"；
 - 远程安装今天**点不动**（D65 未裁 ⇒ 三条路的代价在 DECISIONS §48/§51 量开，等机主选）。
+
+### 7.8 envcheck 官网对照接线办结（06:2x，D57a ⑨ 上半的**下半**）：屏上"官网那一格"从此吃真数据
+
+上一条（`256eda5`）交付解析层时明写"未接线"。这一条接上，`50e066a` 已推。**"已实施"从此有消费点**：
+
+| 件 | 落在哪 | 一手出处 |
+|---|---|---|
+| 逐跳复验的出网件 | `bg-artifact/src/fetch.rs::http_get_text_pinned`（`redirects(0)` + 最多 4 跳 + 每跳先验 https ∧ host 白名单） | 旧仓 `remoteversion/http.go:33-44` 的约束；跳数上限同源 |
+| 读循环单拆共用 | `read_capped_text`（自动跟随版与复验版**同一份**取消/上限/超时语义） | 防"一条链会取消、另一条不会"的两张账 |
+| 出网件与缓存 | `bg-app/src/bootstrap.rs::EnvUpstream`（按工具分桶、TTL **10 分钟**、过期重取失败 ⇒ 旧数据 + 每行 `stale=true`、从未成功过才 Err） | `remoteversion/cache.go:10-11`、`:44-52`、`:36`（期内零网络） |
+| host 白名单 | `bootstrap.rs::UPSTREAM_ALLOWED_HOSTS`（11 枚，逐家点名到 `*version/remote.go:行`） | 本机 grep hanxi 六家端点常量，**不是记忆** |
+| 不占 worker | `envcheck/mod.rs` 的 `upstream.query` 走 `spawn_blocking` | 与 npm 执行件同一纪律 |
+| 范围闸 | `native_wiring.rs`：六家端点表必须非空；**npm/pnpm/omp/空串必须仍为空** | 判据本体 `envcheck_upstream.rs::dispatch_refuses_sources_that_were_not_transcribed` |
+
+**三条有意偏差（写在代码注释里，这里再记一次账）**：
+1. **这一路今天不可取消** —— 接缝签名 `releases(tool)` 里没有 `Cancel`，适配器只能每颗新造永不置位的 Cancel。
+   ⇒ 屏上"取消"对官网查询不生效，**不许谎称生效**；要修得先扩接缝签名（动 `collect.rs` 会牵既有判据）。
+2. **本机线置顶不复现** —— 接缝拿不到"你装的是哪条线"，传空串 ⇒ `prioritize_local_line` 不动顺序
+   （既有判据钉的正是"解不出就不动"这个行为，所以这不是漏做，是能力面缺一格）。
+3. **超限口径不同** —— 旧仓 Content-Length 预检报错，百工截断并如实标注 ⇒ 超大响应截成半截 JSON 落解析 Err。
+   方向一致（都不演"没有新版"），**原因串不同**，别按旧仓原文猜屏上文案。
+
+**日期这一格顺手纠了我自己一处错**：`civil_from_days` 的判据常量我先手抄了三个天数
+（11052/19774/47483），跑判据前用 `datetime` 现算才发现**错了两个**（实际 11016/19782/47540）。
+⇒ 台账纪律：**判据里的常量必须由算式现生成**，手抄的"我记得这天是第几天"就是档案 #41 的同族。
+
+**实测（最后一次编辑后）**：bg-app `--lib` 127 绿、`native_wiring` 6 绿；bg-modules `--lib` 32 绿、
+`envcheck_spec` 47 绿、`envcheck_upstream` 25 绿；三包 `clippy --all-targets` 0 条、fmt 干净、`gate: ALL OK`。
+**真网一趟没跑**（离线判据不碰网络；接线后的端到端读数待机主在场时验，届时看屏上"官网"列与 `stale` 标注）。
