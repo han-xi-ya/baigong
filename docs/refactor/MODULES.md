@@ -429,3 +429,19 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 3. **每版单飞互斥**（hanxi `tryBeginDistroOp`）首片没做 ⇒ 同一发行版连点两次启停会发两次请求；归下一批。
 4. `capswitch::Capability::Wsl` 仍是**一枚 Mutate 键**（capswitch.rs:96/:126/:140/:170 实测）；子任务提的"拆 `wsl_start`/`wsl_stop` 两枚 + 留 `Wsl` 墓碑防存量档未知键连坐"**没做**，属 bg-kernel 改动，本轮按现键跑（方言层两个动词各自现调 `check`，所以撤权即时生效这条是真的，只是两动词共享一个开关）。
 5. 结果表页在真屏上仍未看过（沿用 §7.3 未证实项 0，本轮没改变这个状态）。
+
+**本轮纠出的一条一手错判（markeron 的前置，别按 §6.7 第 4 条的字面理解）**
+主会话 2026-12-07 03:1x 取证 hanxi `internal/modules/markeron/`：
+- `instance/messenger.go:19-27` `spawnMessenger` 做的事是**再拉起一个同路径 MarkerOn.exe**
+  （`cmd.Start()` 后立即 `Process.Release()`，刻意不 Wait、不进 Job、不设 HideWindow），
+  WM_COPYDATA 那一跳是 **MarkerOn 自己的单实例协议**在收，hanxi 一行 COPYDATA 都没写；
+- `instance/instance.go:11` 与 `:147` 的原注同口径（"短命二次拉起经 WM_COPYDATA 转发"= 转发由对端做）。
+⇒ 结论两条：
+1. **`bg_win32::window::send_copydata` 不是 markeron 的前置**。它今天仍是 `Err(NotWired)`、零调用者
+   （实测 `grep -rn "send_copydata" crates/` 只有定义那一行），而 `msghost::encode_copydata` 的
+   消费点只有它自己的测试 —— §6.7 第 4 条"未接线"这句**事实没错，但用它挡 markeron 是挡错了**；
+2. markeron 真正缺的是**"不受治理的一次性拉起"**（不 Wait / 不进 Job / 立即 Release）+
+   `Drawing` 奇偶推算的**如实降级**（hanxi `instance.go:81` 原注：用户直接按快捷键会失同步，
+   "仅自有实例可信"）。这两条归 markeron 那一批做，前置判据 = 引擎有没有一枚 untracked spawn；
+   在册两家（ccswitch/piclite）**刻意不声明 `Messenger::CopyData`** 的理由（上游没公开 dwData/载荷）
+   仍然成立，不许被这条纠正带偏去猜协议。
