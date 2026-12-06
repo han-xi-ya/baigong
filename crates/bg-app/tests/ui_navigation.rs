@@ -1685,14 +1685,19 @@ fn terminate_button_reaches_all_declaring_modules() {
             );
         }
     }
-    // 在册的十九个托管模块里,十七个有托管进程形态
-    // (airsnip/bcu/bili23/ccswitch/flclash/frpc/guoheview/mangodisk/markeron/openidea/papertodo/piik/quicklook/recordly/rufus/termora/windterm)
+    // 在册的二十二个托管模块里,二十个有托管进程形态
+    // (airsnip/bcu/bili23/ccswitch/crossdesk/flclash/frpc/guoheview/heukms/mangodisk/markeron/
+    //  openidea/papertodo/piik/piclite/quicklook/recordly/rufus/termora/windterm)
     // 都该走到"声明了"这一支;
     // 两家包渠道形态(nanazip/translucenttb)零托管进程、无外部实例分档,
     // 落在 silent 那一支 —— 数量变了说明模块表动了,这条闸的覆盖面要跟着人核对,不许静默缩水
     // (2026-12-06 批 B/C:rufus 5→6、bcu 6→7、ccswitch 7→8、mangodisk 8→9、termora/windterm 9→11、
     //  quicklook 11→12、piik 12→13、translucenttb 13→14、papertodo 14→15、
-    //  piclite/crossdesk 15→17、recordly 17→18、guoheview 18→19、markeron 19→20、bili23 20→21)
+    //  piclite/crossdesk 15→17、recordly 17→18、guoheview 18→19、markeron 19→20、bili23 20→21、
+    //  heukms 21→22)
+    // **2026-12-07 主会话补注**:上面那段名单曾经落后于计数(写着"十九/十七"、名单缺 piclite/crossdesk)，
+    // 而这条闸只核总数不核名单 ⇒ 名单漂了没人红。现值由本闸当场读出：**declaring=20、silent=2**
+    // （把断言临时改成 999 让它把两个数打印出来，读完即还原；不是照抄旧注释）。
     assert_eq!(
         declaring + silent,
         22,

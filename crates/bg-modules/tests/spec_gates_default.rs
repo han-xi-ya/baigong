@@ -43,13 +43,14 @@ const TIGHTENED: &[(&str, &str)] = &[
     ),
     (
         "heukms",
-        "require_official_digest:hanxi 入列闸 ④「无官方摘要不入列表」的逐字对应\
-         （heukms/spec.rs:21 引 manager/remote 口径），实测 55 条 release 里只有 **10 条**带官方\
-         摘要（facts::MEASURED_DIGESTED_RELEASES，资产 20 枚 / facts::MEASURED_DIGESTED_ASSETS）\
-         ⇒ 开闸就是把另外 45 条挡在列表外，与 hanxi 的集合同结果，不是百工自创的门槛。\
-         tag_glob **必须留 None**：上游有 `24.4.1RP`/`24.4.1Beta` 这类坏形状 tag，\
-         本家让它们靠**摘要闸**出局（那两条本来就没摘要）；填 glob 等于把拒因从「无摘要」\
-         改写成「形状不符」，机主看到的拒绝理由就与事实不符了。"
+        "require_official_digest:hanxi 入列闸④「无官方摘要不入列表」的逐字对应\
+         （一手在 `heukms/version/remote.go:194-196`：`findHostedAsset` 挑中资产后\
+         `sha := TrimPrefix(ToLower(chosen.Digest), digestPrefix)`，`len(sha) != 64` 就 `continue` 出局）。\
+         实测 55 条 release 只有 **10 条**带官方摘要（facts::MEASURED_DIGESTED_RELEASES、资产 20 枚 / \
+         facts::MEASURED_DIGESTED_ASSETS）⇒ 开闸就是把其余 45 条挡在列表外，与 hanxi 同结果，不是百工自创门槛。\
+         tag_glob **必须留 None**：引擎 glob 说不出「纯三段数字」，而上游坏形状行\
+         （`24.4.1RP`/`24.4.1Beta`）**同时**也没有摘要 ⇒ 两本账今天重合，靠摘要闸出局；\
+         填 glob 只是把拒因从「无摘要」改写成「形状不符」，机主看到的拒绝理由就与事实不符。"
     ),
     (
     "crossdesk",
