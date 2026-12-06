@@ -342,7 +342,7 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 下次全量若红，先单跑复现再决定，不许直接放宽那道闸。
 
 
-### 7.3 夜间批次 2026-12-07 07:30 收口（在册 **19 家**，逐项带实测）
+### 7.3 夜间批次 2026-12-07 09:30 收口（在册 **20 家**，逐项带实测）
 
 | 事项 | 状态 | 实测证据（当场跑的，不是引用） |
 |---|---|---|
@@ -354,6 +354,8 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 | 自建轨道装配根接线 | **四枚接缝全接**：查询 `set_probe` / 杀伤 `set_killer` / 闸目录 `set_gate_state_root` / 系统档案 `set_source`；`wire_native(state_root)` 回生效数进启动日志 `native_wired` | `native_wiring.rs` **3 条绿**（自绑端口 → `occupied` + 本进程 pid 命中；detached 引擎仍回缺件回执；`wire_native` 三枚接缝恰好各生效一次 `a=3,b=0`）；`bootstrap::project_view` 离线 3 条绿 |
 | 自建轨道结果表页（NativeReport + NativeState + 泵投影） | **已入库**（本轮） | `cargo test -q -p ui-lib` 全绿；`cargo test -q -p bg-app --lib` **118 绿**（含 6 条投影判据）；`ui_navigation` OK |
 | 设置页「能力授权」区（⓪-b） | **已入库**（本轮） | `settings_caps` **5 条绿**（十一行键序、只读档无钮、总闸缺文件=tone1 与不可采信=tone2 分档、坏档仍给钮给出路、无键切换拒手不建文件）；`cargo test -q -p bg-kernel` 全绿；`clippy -p bg-app -p bg-kernel` 0 条 |
+| wifi（③，自建轨道第四家） | **已入库** | `bg-win32 --test wifi` **21 绿**、`bg-modules --test wifi_spec` **11 绿**、`bg-app --lib` **121 绿**、`native_wiring` **5 绿**（新增一条真机只读：四态之一 + 非 present 档必不带明文）；`gate` ALL OK；`clippy -p bg-app -p bg-win32` 本批 0 条。集成时修掉一处 API 形状错：`ProfileView.key_says` 原声明 `&'static str`，但 `KeyState::says` 有两档要拼原始错误文本 ⇒ 改成 `String`（让所有权跟着话术单源走，而不是在适配层重写一遍话术） |
+| portscan（⑦）/ lan（⑥）/ publicip（⑤）/ envcheck（⑨）/ WM_COPYDATA（G-1b） | **在飞** | 未收口 ⇒ 不写进已办 |
 | piclite（批 G-1a，MSI 管理提取首家） | **已入库**（本轮，在册第 18 家；`tag_glob`/`require_official_digest` 两枚都取**默认档**，实测三闸淘汰 0 条 = 零差异账） | `piclite_spec` **23 条绿**；`registry` 17→18 两处 + `dispatch_offline` 18 + `ui_navigation` 16 + `host_view` media 组首家断言 |
 | crossdesk（批 G-4，**在册第 19 家**） | **已入库** | `crossdesk_spec` **20 条全绿**；`spec_gates_default` 11 绿（`TIGHTENED` 从空表变一行 = crossdesk）；`registry` 19 处计数；`bg-app --lib` 119 绿、`dispatch_offline` 19、`ui_navigation` 17；`clippy -p bg-modules -p bg-app` 0 条。**两枚列表闸的第一家非默认消费者**：`tag_glob="v*.*.*"` 实测 57 条 → Listed 55 / TagShape 2（`latest` 挂 528 枚资产 + `android-` 前缀），四类合法变体零误伤 |
 | sysinfo 十项 Win32 原语（bg-win32） | **已入库** | `cargo test -q -p bg-win32` → **23 个测试二进制全 ok**；`clippy --all-targets` 0 条；`fmt --check` 0 处 Diff；`gate` ALL OK。**零语义变化复核**：`registry.rs`/`volume.rs` 只有追加，`lib.rs` 只加三行 `pub mod` ⇒ 在册调用路径一行没动 |
