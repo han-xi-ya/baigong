@@ -775,4 +775,22 @@ guoheview（G-2b）、markeron（G-1c）、bili23（G-3a）；另办结/新落�
 `capswitch` 受闸键 **9** 枚（其中 1 枚是墓碑 `wsl`）、设置面板 **13** 行；
 `bootstrap::wire_native` 注入 **18** 枚接缝（`native_wiring` 钉数）。
 
-**体积 / 内存**：见本节末追记（release 构建与 `cargo xtask perf` 实测原文）。
+**体积（新鲜产物，两条读数分开）**
+- 原位复测**失败**且原因可查：`cargo build --release --workspace` →
+  `error: failed to remove file target\release\baigong.exe：拒绝访问 (os error 5)`；
+  `Get-Process baigong` 查到 **PID 16992，StartTime 2026-12-06 23:56:44** —— 机主正开着百工，
+  产物被锁。所以 `gate(size)` 那句 `12.48 MiB` 量的是 **12-06 06:42 的旧产物**（当时在册 15 家），
+  **不许当今晚的数用**（踩坑档案 #42 同族：拿旧 exe 报新账）。
+- 另起一份干净构建实测：`CARGO_TARGET_DIR=target/relchk cargo build --release -p bg-app` →
+  **exit=0**，产物 `target/relchk/release/baigong.exe` = **14,068,736 B = 13.42 MiB**，时间戳 12-07 04:28。
+- 对照账：**15 家 12.48 MiB（12-06 06:42）→ 29 家 13.42 MiB（12-07 04:28）**，
+  14 家共涨 **0.94 MiB**，平均 **≈ 69 KiB/家**；预算 15 MiB，**余量 1.58 MiB**。
+  按这个斜率，再收 20 家约 +1.4 MiB —— 会在预算线上撞一次，届时要么裁预算、要么裁形制
+  （比如把方言层的字面量表挪进 `include_bytes!` 之类的做法逐批审）。
+  临时目录 `target/relchk` 测完即删（不留第二份 target 污染磁盘）。
+
+**内存**：`cargo xtask perf` → **SKIP**，原文：
+`perf: SKIP —— 进程 10656 起来 1.5 秒就退了（退出码 Some(1)）。绝大多数原因是机主自己开着百工：
+release 档共用同一个互斥体，第二个实例必须退出。`
+⇒ **今晚没有新的内存读数**；上一个实测值是 12-06 收口那次的 max 工作集 28.9 MiB（预算 120 MiB）。
+这条不是"测了没问题"，是"没测成"——机主退出旧实例后随时可跑。
