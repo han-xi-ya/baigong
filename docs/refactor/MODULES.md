@@ -342,7 +342,7 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 下次全量若红，先单跑复现再决定，不许直接放宽那道闸。
 
 
-### 7.3 夜间批次 2026-12-07 09:30 收口（在册 **20 家**，逐项带实测）
+### 7.3 夜间批次 2026-12-07 12:55 收口（在册 **23 家**，逐项带实测）
 
 | 事项 | 状态 | 实测证据（当场跑的，不是引用） |
 |---|---|---|
@@ -355,7 +355,14 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 | 自建轨道结果表页（NativeReport + NativeState + 泵投影） | **已入库**（本轮） | `cargo test -q -p ui-lib` 全绿；`cargo test -q -p bg-app --lib` **118 绿**（含 6 条投影判据）；`ui_navigation` OK |
 | 设置页「能力授权」区（⓪-b） | **已入库**（本轮） | `settings_caps` **5 条绿**（十一行键序、只读档无钮、总闸缺文件=tone1 与不可采信=tone2 分档、坏档仍给钮给出路、无键切换拒手不建文件）；`cargo test -q -p bg-kernel` 全绿；`clippy -p bg-app -p bg-kernel` 0 条 |
 | wifi（③，自建轨道第四家） | **已入库** | `bg-win32 --test wifi` **21 绿**、`bg-modules --test wifi_spec` **11 绿**、`bg-app --lib` **121 绿**、`native_wiring` **5 绿**（新增一条真机只读：四态之一 + 非 present 档必不带明文）；`gate` ALL OK；`clippy -p bg-app -p bg-win32` 本批 0 条。集成时修掉一处 API 形状错：`ProfileView.key_says` 原声明 `&'static str`，但 `KeyState::says` 有两档要拼原始错误文本 ⇒ 改成 `String`（让所有权跟着话术单源走，而不是在适配层重写一遍话术） |
-| portscan（⑦）/ lan（⑥）/ publicip（⑤）/ envcheck（⑨）/ WM_COPYDATA（G-1b） | **在飞** | 未收口 ⇒ 不写进已办 |
+| envcheck（⑨，自建第五家） | **已入库** | `envcheck_spec` **28 绿**、`bg-modules --lib` 15 绿、`bg-app --lib` 121 绿、`gate` ALL OK；`clippy -p bg-modules --lib` 0 条（集成时代它清掉 5 处 `doc_lazy_continuation` + 1 处 `useless format!` + 4 处 `map_or` + 1 处 10 参数 `allow`）。**只接了 `DetectProbe` 一枚**：`DiskProbe`/`UpstreamProbe` 的目录表与工具→上游对照表还没照一手抄完 ⇒ 那两格走缺件档，且判据断言 `!has_disk() && !has_upstream()`（"顺手注一个凭印象的实现"会先红） |
+| lan（⑥）+ publicip（⑤）（自建第六、七家） | **已入库** | `lan_spec` **27 绿**、`publicip_spec` **27 绿**、`bg-app --lib` 121 绿、`dispatch_offline` 23、`registry` 两处计数 23、`gate` ALL OK。lan 的**范围红线是百工自立的一条收紧**（hanxi 侧没有）：RFC1918 ∪ 回环 ∪ 链路本地 ∪ 本机段以外一律拒，`8.8.8.0/24` 在派发前被拒、探针零调用 |
+| publicip 的出网件 | **已接** | 引擎新开 `bg_artifact::fetch::http_get_text(url, cancel, max_bytes, user_agent)` + `GetFail{Timeout,Failed}`（ureq 只在这层在册，装配根另拉一条就是两套 HTTP 栈）；`bg-artifact` **137+8+9 全绿**、`clippy` 0 条；判据 `http_get_text_refuses_before_socket_when_cancelled` 钉"取消在任何 socket 之前 + 不许被判成超时"。**弱判据如实**：ureq 2.12 不交出底层 io 的 ErrorKind ⇒ 超时分类靠 `kind()==Io` + message 含 "timed"，真机超时样本未吃到 |
+| 结果表页的「无输入区」出口 | **已补** | `NativeReport` 原来只有"输入区 + 查询钮"一条出口 ⇒ publicip/envcheck 这类**无输入区**页面在屏上没有任何办法发起查询；而"打开页面就自动出网"不能接受（闸默认关，自动查只会把"没授权"当首屏）。补页头 `refresh` 钮：`refresh-label` 为空 ⇒ 整件不实例化；泵侧 `native-refresh` 沿用页面已有输入，不悄悄换目标 |
+| WM_COPYDATA（G-1b，markeron 前置） | **已入库**（子任务已不在 roster，主会话代收尾） | `cargo test -q -p bg-process` **6 组全绿**；`clippy -p bg-process --all-targets` 0 条（代清 4 处 `doc_lazy_continuation` + 1 处 `needless as_bytes`，缩进按 clippy 实测调到 5 空格：3 空格报"without indentation"、6 空格报"overindented"，**不猜**）。协议实证：markeron 走 WM_COPYDATA，判别码与载荷编码逐字取自 hanxi `markeron/instance/messenger.go` |
+| portscan（⑦） | **在飞**（第一家在写出任何文件之前被配额打断，已重开） | 未收口 ⇒ 不写进已办 |
+| lan 的取数件（ARP + ICMP） | **在飞** | `lan` 方言层已入库但 `LanProbe` **未注入** ⇒ 屏上是缺件回执。一手口径：hanxi `lan/service.go:282`（扫前拉 ARP 表）/`:331`（ICMP 超时 1200ms）/`:387`（扫完再拉一次补 MAC） |
+| wsl 首片（⑪） | **在飞** | 未收口 ⇒ 不写进已办 |
 | piclite（批 G-1a，MSI 管理提取首家） | **已入库**（本轮，在册第 18 家；`tag_glob`/`require_official_digest` 两枚都取**默认档**，实测三闸淘汰 0 条 = 零差异账） | `piclite_spec` **23 条绿**；`registry` 17→18 两处 + `dispatch_offline` 18 + `ui_navigation` 16 + `host_view` media 组首家断言 |
 | crossdesk（批 G-4，**在册第 19 家**） | **已入库** | `crossdesk_spec` **20 条全绿**；`spec_gates_default` 11 绿（`TIGHTENED` 从空表变一行 = crossdesk）；`registry` 19 处计数；`bg-app --lib` 119 绿、`dispatch_offline` 19、`ui_navigation` 17；`clippy -p bg-modules -p bg-app` 0 条。**两枚列表闸的第一家非默认消费者**：`tag_glob="v*.*.*"` 实测 57 条 → Listed 55 / TagShape 2（`latest` 挂 528 枚资产 + `android-` 前缀），四类合法变体零误伤 |
 | sysinfo 十项 Win32 原语（bg-win32） | **已入库** | `cargo test -q -p bg-win32` → **23 个测试二进制全 ok**；`clippy --all-targets` 0 条；`fmt --check` 0 处 Diff；`gate` ALL OK。**零语义变化复核**：`registry.rs`/`volume.rs` 只有追加，`lib.rs` 只加三行 `pub mod` ⇒ 在册调用路径一行没动 |
@@ -380,6 +387,8 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
   `GetNativeSystemInfo`/`IsWow64Process2` 的**机器**档，并写明两套码族（本机 `0x8664` vs `9`）不混用。
 
 **未证实项（本轮，单列不装完成）**
+0. **今晚新增的两块屏（自建结果表页、能力授权区）至今没在真屏上看过**（机主实例占着单实例互斥体）；
+   体积数仍是 12-06 06:42 的旧产物、内存实测仍 SKIP。
 1. portkill ④ 的 **bg-win32 真机三条**（自靶全环杀 / pid4 名单拒 / 指纹不符即拒且子靶存活）——子任务被配额打断，没跑完。
 2. sysinfo 的 `Source` 已接并真机跑过一趟 full 档；但**逐格与 hanxi 屏面对账没做**（本家纠出的两处一手错已点名，其余格子的取值口径只跟一手代码对、没跟旧屏面对）。
 3. `host_view` 假目录与真 ENTRY 的 name_cn/description **没有任何断言在比对**（今晚两次靠人肉发现漂字）。
