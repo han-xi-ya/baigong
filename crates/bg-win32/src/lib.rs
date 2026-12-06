@@ -20,6 +20,8 @@
 
 pub mod apppackage;
 pub mod clipboard;
+/// 显示器面(`EnumDisplayDevicesW` + `EnumDisplaySettingsW`,只读):档案面的设备名/分辨率/刷新率/色深/主屏。
+pub mod display;
 pub mod dpapi;
 pub mod elevate;
 pub mod error;
@@ -32,6 +34,8 @@ pub mod jobobject;
 pub mod metrics;
 /// MSI 管理映像提取通道（`/a … TARGETDIR=`，非系统安装）：参数构造口与执行口分离，测试零执行。
 pub mod msiexec;
+/// 网卡面(`GetAdaptersAddresses`,只读配置表):接口名/描述/MAC/MTU/状态/单播地址。
+pub mod netif;
 pub mod nettab;
 /// B12 系统通知(`Shell_NotifyIconW` 的 `NIF_INFO` 气泡,复用托盘已挂的图标)。
 pub mod notify;
@@ -45,6 +49,9 @@ pub mod shortcut;
 pub mod single_instance;
 /// 服务型执行面(stdio 管道/env 块/句柄继承取证);CreateProcessW 本体仍在 [`process::spawn`]。
 pub mod spawn;
+/// 系统档案取数件(`GetComputerNameExW`/`GlobalMemoryStatusEx`/`GetTickCount64`/
+/// `GetLogicalProcessorInformationEx`/`GetNativeSystemInfo`):全部只读,解析层与 syscall 层分开。
+pub mod sysinfo;
 /// 显式、单目标的进程结束面(拒杀名单 + 身份回显 + 优雅→宽限→强杀 + 审计记录):
 /// 与 `bg_process::guard::Guard::stop` 是**两个不同的入口**,外部实例的强杀只走这里。
 pub mod terminate;

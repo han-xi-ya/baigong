@@ -234,6 +234,269 @@ pub fn classify(code: u32) -> Reason {
     }
 }
 
+// ── 逻辑卷清单(主会话任务书十件之 ⑨`enumerate`) ──────────────────────────
+//
+// 与 [`space`] 的分工:`space` 是"给我一个路径,我问这块盘还剩多少"(下载/解包预检),
+// `enumerate` 是"这台有哪些盘符、各是什么类型/卷标/文件系统"(系统档案面)。
+// 容量那一格**复用 [`space`]**,不另开第二条 `GetDiskFreeSpaceExW` 码路(任务书 `REUSED_PRIMITIVES`
+// 的同一口径),所以一台卷上的"读不到余量"与"读不到卷身份"是**两个各自出声**的字段。
+//
+// 三件 syscall 全走手写 `extern "system"` + `#[link(name = "kernel32")]`(任务书硬形制:
+// 零 Cargo.toml 改动;`space` 那件沿用 `windows` crate 现成绑定,原样不动),
+// 全部只读:`GetLogicalDrives` / `GetDriveTypeW` / `GetVolumeInformationW` 都不写任何东西。
+
+/// 一件字段的两档事实:**读到**(带值,空串是合法值)与**读不到**(带 API 名与原始码)。
+///
+/// 为什么不是 `Option`:`None` 同时背负"这台没有"和"我没读到"两种意思,正是档案 #17 那一族
+/// (静默少一栏)的形状起点;`Failed` 必须把 win32 码带到屏上/日志里去。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe<T> {
+    /// 读到了。空串/0 都可能是**结论**(没设卷标、没分地址)。
+    Ready(T),
+    /// 系统调用失败:原码交出,不折成空值、不折成 `Ready::default()`。
+    Failed { api: &'static str, code: u32 },
+}
+
+impl<T> Probe<T> {
+    /// 取值(读不到 → `None`,只给"要个值"的调用方用;要说话请 match)。
+    pub fn ready(self) -> Option<T> {
+        match self {
+            Probe::Ready(v) => Some(v),
+            Probe::Failed { .. } => None,
+        }
+    }
+
+    /// 读到的失败码(成功 → `None`)。
+    pub fn failure(&self) -> Option<(u32, &'static str)> {
+        match self {
+            Probe::Failed { api, code } => Some((*code, *api)),
+            Probe::Ready(_) => None,
+        }
+    }
+
+    /// 这一格的失败分类(复用本模块 [`reason`] 的档位,不另立一套话术)。
+    pub fn reason(&self) -> Option<Reason> {
+        self.failure().map(|(code, _)| classify(code))
+    }
+}
+
+/// `GetVolumeInformationW` 交回的卷身份(四件一次给齐,不让上层二次调用)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    /// 卷标。**空串 = 这台没设卷标**,是合法读数(hanxi `collect_windows.go:364-368` 同形制)。
+    pub label: String,
+    /// 文件系统名(`NTFS`/`exFAT`/…)。空串同上是合法读数(CD-ROM 未插盘时常见)。
+    pub file_system: String,
+    /// 卷序列号(本机实测 `C:=0xcce0b549`、`D:=0xae751721`、`E:=0x5e8a3f22`)。
+    pub serial_number: u32,
+    /// 路径分量最大长度(本机实测 255)。
+    pub component_max: u32,
+    /// `GetVolumeInformationW` 的卷能力位原码(本机实测 `0x03e72eff`,不解读、原样带)。
+    pub flags: u32,
+}
+
+/// 一台逻辑卷。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Volume {
+    /// 盘符大写字母(`C`)。
+    pub letter: char,
+    /// 根路径 `C:\`(`GetDriveTypeW`/`GetVolumeInformationW`/`GetDiskFreeSpaceExW` 都要带斜杠的根)。
+    pub root: String,
+    /// `GetDriveTypeW` 原码(取值见本文件的 `DRIVE_*` 常量;屏上的六档词表**单源在方言层**
+    /// `bg_modules::sysinfo::facts::drive_type_label`)。本调用**不会失败**:读不出类型就报 0/1。
+    pub drive_type: u32,
+    /// 卷身份(读不到是 `Failed`,与"没卷标"分家)。
+    pub identity: Probe<Identity>,
+    /// 容量(读不到是 `Failed`,与"盘真满 `free=0`"分家)。
+    pub space: Probe<Space>,
+}
+
+impl Volume {
+    /// 路径形制的根(给 [`space`] / 别的按路径探测的口用)。
+    pub fn root_path(&self) -> std::path::PathBuf {
+        std::path::PathBuf::from(&self.root)
+    }
+}
+
+/// `GetLogicalDrives` 的位掩码 → 盘符序(纯函数,判据靶子)。
+/// bit0=`A`…bit25=`Z`,低位先出;掩码为 0 → 空表(这台一个盘符都没有,是读数不是失败)。
+pub fn drive_letters(mask: u32) -> Vec<char> {
+    (0..26u32)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| (b'A' + i as u8) as char)
+        .collect()
+}
+
+// `GetDriveTypeW` 的六个取值(`winbase.h`)。**词表不在这里**:屏上"未知/可移动/本地/网络/光盘/
+// 内存模拟盘"那一档的唯一成文处是 `bg_modules::sysinfo::facts::drive_type_label`(前端
+// `SysInfoView.vue:128` 的 `unknown→未知` 兜底与它同文)。本层再抄一张就是 MODULES §6.5①
+// 点名的"同名不同表"坑 —— 这里只给**常量名**,让装配根匹配得上号而不写魔法数。
+/// `DRIVE_UNKNOWN`(0):路径不存在或读不出类型。
+pub const DRIVE_UNKNOWN: u32 = 0;
+/// `DRIVE_NO_ROOT_DIR`(1):路径存在但没有根目录(未挂载的卷)。
+pub const DRIVE_NO_ROOT_DIR: u32 = 1;
+/// `DRIVE_REMOVABLE`(2)。
+pub const DRIVE_REMOVABLE: u32 = 2;
+/// `DRIVE_FIXED`(3)。
+pub const DRIVE_FIXED: u32 = 3;
+/// `DRIVE_REMOTE`(4,网络盘符)。
+pub const DRIVE_REMOTE: u32 = 4;
+/// `DRIVE_CDROM`(5)。
+pub const DRIVE_CDROM: u32 = 5;
+/// `DRIVE_RAMDISK`(6)。
+pub const DRIVE_RAMDISK: u32 = 6;
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetLogicalDrives() -> u32;
+    fn GetDriveTypeW(root: *const u16) -> u32;
+    fn GetVolumeInformationW(
+        root: *const u16,
+        volume_name: *mut u16,
+        volume_name_size: u32,
+        serial_number: *mut u32,
+        component_max: *mut u32,
+        flags: *mut u32,
+        file_system: *mut u16,
+        file_system_size: u32,
+    ) -> u32;
+    fn GetLastError() -> u32;
+}
+
+/// 本机盘符掩码。失败出声,不折成 0(0 掩码理论上是"一个盘都没有",与"查询坏了"是两件事)。
+#[cfg(windows)]
+pub fn logical_drives() -> crate::Result<u32> {
+    let mask = unsafe { GetLogicalDrives() };
+    if mask == 0 {
+        // 该 API 的失败档就是返回 0 并设 last error;这里两个事实一起带出去,不猜是哪一种。
+        return Err(crate::Error::Win32 {
+            api: "GetLogicalDrives(返回 0 掩码)",
+            code: unsafe { GetLastError() },
+        });
+    }
+    Ok(mask)
+}
+
+#[cfg(not(windows))]
+pub fn logical_drives() -> crate::Result<u32> {
+    Err(crate::Error::NotWired {
+        api: "GetLogicalDrives",
+    })
+}
+
+/// 一个根路径的驱动器类型。**无失败档**(参数不合法时系统报 `DRIVE_UNKNOWN`/`NO_ROOT_DIR`),
+/// 所以交原码而不交 `Result`——把 0 折成错误反而是假账。
+#[cfg(windows)]
+pub fn drive_type(root: &str) -> u32 {
+    let wide = crate::utf16(root);
+    unsafe { GetDriveTypeW(wide.as_ptr()) }
+}
+
+#[cfg(not(windows))]
+pub fn drive_type(_root: &str) -> u32 {
+    0
+}
+
+/// 卷身份(`GetVolumeInformationW`)。失败原码交出:未插盘的 `D:`、断开的网络盘、
+/// 权限不足各是各的号,折成"没有卷标"就是谎报。
+#[cfg(windows)]
+pub fn identity(root: &str) -> crate::Result<Identity> {
+    // `MAX_PATH + 1` 是 `GetVolumeInformationW` 文档给的缓冲口径(hanxi 用 261,同值)。
+    const NAME_CAP: usize = 261;
+    if root.is_empty() || root.contains('\0') {
+        return Err(crate::Error::Encoding("卷根路径为空或含 NUL".into()));
+    }
+    let wide = crate::utf16(root);
+    let mut name = vec![0u16; NAME_CAP];
+    let mut fs = vec![0u16; NAME_CAP];
+    let mut serial = 0u32;
+    let mut component = 0u32;
+    let mut flags = 0u32;
+    let ok = unsafe {
+        GetVolumeInformationW(
+            wide.as_ptr(),
+            name.as_mut_ptr(),
+            NAME_CAP as u32,
+            std::ptr::addr_of_mut!(serial),
+            std::ptr::addr_of_mut!(component),
+            std::ptr::addr_of_mut!(flags),
+            fs.as_mut_ptr(),
+            NAME_CAP as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(crate::Error::Win32 {
+            api: "GetVolumeInformationW",
+            code: unsafe { GetLastError() },
+        });
+    }
+    Ok(Identity {
+        label: trim_nul(name),
+        file_system: trim_nul(fs),
+        serial_number: serial,
+        component_max: component,
+        flags,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn identity(_root: &str) -> crate::Result<Identity> {
+    Err(crate::Error::NotWired {
+        api: "GetVolumeInformationW",
+    })
+}
+
+/// 宽字符缓冲 → 串(截到第一个 NUL;尾部零不留进文本,否则屏上会多一段看不见的空格)。
+pub fn trim_nul(units: Vec<u16>) -> String {
+    let end = units.iter().position(|u| *u == 0).unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..end])
+}
+
+/// 全盘符清单:掩码 → 每台问类型/身份/容量。
+///
+/// 一台卷的**单项读不到不影响整表**(该字段 `Failed`,别台照常),这与档案面的段级降级同形;
+/// 只有"连盘符都枚举不出来"( [`logical_drives`] 失败)才整表 `Err`。
+/// 零台卷是 `Ok(vec![])` —— 段级"未发现逻辑卷"的判定归方言层
+/// (`bg_modules::sysinfo::collect::Section::empty_failure_text`,原文照 hanxi `:372-374`)。
+pub fn enumerate() -> crate::Result<Vec<Volume>> {
+    let mask = logical_drives()?;
+    let mut out = Vec::new();
+    for letter in drive_letters(mask) {
+        let root = format!("{letter}:\\");
+        let kind = drive_type(&root);
+        let identity = match identity(&root) {
+            Ok(v) => Probe::Ready(v),
+            Err(e) => Probe::Failed {
+                api: "GetVolumeInformationW",
+                code: match e {
+                    crate::Error::Win32 { code, .. } => code,
+                    _ => 0,
+                },
+            },
+        };
+        // 容量直接复用 space()(见文件头那条分工),失败分类同一套 reason。
+        let space = match space(std::path::Path::new(&root)) {
+            Ok(v) => Probe::Ready(v),
+            Err(e) => Probe::Failed {
+                api: "GetDiskFreeSpaceExW",
+                code: match e {
+                    crate::Error::Win32 { code, .. } => code,
+                    _ => 0,
+                },
+            },
+        };
+        out.push(Volume {
+            letter,
+            root,
+            drive_type: kind,
+            identity,
+            space,
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
