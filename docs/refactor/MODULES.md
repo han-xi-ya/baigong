@@ -794,3 +794,38 @@ guoheview（G-2b）、markeron（G-1c）、bili23（G-3a）；另办结/新落�
 release 档共用同一个互斥体，第二个实例必须退出。`
 ⇒ **今晚没有新的内存读数**；上一个实测值是 12-06 收口那次的 max 工作集 28.9 MiB（预算 120 MiB）。
 这条不是"测了没问题"，是"没测成"——机主退出旧实例后随时可跑。
+
+**envcheck 的第三枚接缝 DiskProbe 接线（05:4x 主会话；"家底那一列"从缺件变有数）**
+目录表是子任务上一轮照一手抄好的（`facts::DISK_RULES` 十五条 × 七字段，判据
+`disk_rules_reproduce_hanxi_directory_table_exactly` 逐字对源），本轮补的是装配根那半边：
+
+- `bootstrap::disk_resolve(rule, exe, env, cmd)` —— **三档取数的纯函数版**：env → 工具自述命令 →
+  回退配方，每档拿不到就降下一档；三档全空 ⇒ `None`（这一行**不列**，不写空串、不写假路径）。
+  命令档的**读法与失败话术拦截放在这个纯函数内部**（`FirstLineGuarded` 拦 "not found"/"Usage:"/
+  前缀 "Unknown"；`CutAfterColon` 取首个冒号后 + trim），注入的 `cmd` 只负责"跑出原始文本" ——
+  读法藏在适配器里就钉不住判据，这是本轮重构的一次真实来回（第一版把读法放在外面，
+  判据当场测不出"失败话术被当成路径"）。
+- 回退配方六支照 hanxi 各 `resolve*` 尾支逐个落：`ExeDir` / `ExeDirJoin` / `LocalAppDataJoin` /
+  `HomeJoin`（家目录拿不到 ⇒ 该行不列，`resolveJava:222`）/ `GopathJoin`（GOPATH 按平台分隔符切**首段**
+  → 否则 `HOME/go`，`resolveGo:156`）/ `TwoUpIf` 两支门**不许合并**（`ExeNamed` 看 exe 基名、
+  `RootHas` 看 marker 在场，不命中都退回 exe 同级）。
+- 度量走 `bg_kernel::dirstats::dir_size_with`，三个预算**引用 facts 常量**：单目录 8s
+  （`diskusage.go:47`）、推导命令 5s 子超时（`defaultRun:331-333`）、整场 30s
+  （`diskusage_service.go:17`）；整场预算耗尽时**行照列、值不度量**，`partial:true` +
+  note 写"这一行没有度量"（不是静默 0）。目录不在场 ⇒ `exists:false` + note
+  "这一档没有家底，不是 0 字节"（灰列语义，hanxi `collectWith` 同纪律）。
+- `wire_native` 注 `set_disk(EnvDiskProbe)`，注入计数 **18 → 19**；`native_wiring` 里那条
+  `!has_disk()` 翻成正面断言（"没接上屏上家底那一列永远是空的"），
+  **`!has_upstream()` 原样留着** —— 官网那一族每家一套站点/API（§7.3 末段八家取证），
+  没逐家抄完之前不许注，这条断言就是防"顺手注一个凭印象的实现"的。
+
+判据 `bootstrap::tests::disk_resolve_follows_env_then_cmd_then_fallback`（离线吃假 env/假命令，
+不跑任何真工具）钉五件事：① env 命中时命令档被调用即 `unreachable!`；② env 空 ⇒ 命令档命中；
+②' 三条失败话术各自都必须降第三档；③ `CutAfterColon` 取冒号后并 trim；④ `TwoUpIf` 两支门
+（名单内取上两级 / 名单外退回 exe 同级）；⑤ 三档全空 ⇒ `None`。
+
+实测（最后一次编辑后）：`cargo test -q -p bg-app --lib` **125 绿**（+1 新判据）、
+`--test native_wiring` 6 绿；`-p bg-modules --lib` 30 绿、`--test envcheck_spec` 45 绿；
+`cargo clippy -q -p bg-app --lib --tests` 0 条；fmt 干净；`gate` → `gate: ALL OK`。
+**未证实**：真机 `disk.usage` 那一屏没跑过（判据全是离线的三档形状与预算口径；机主退出旧实例后
+`cargo xtask perf` 与屏面同批看）。

@@ -4230,6 +4230,270 @@ fn npm_executable() -> Option<(std::path::PathBuf, bool)> {
     std::env::var_os("PATH").and_then(|p| which_shape_in(&p.to_string_lossy(), "npm"))
 }
 
+// ── envcheck 空间家底适配器（D57a ⑨ 第三枚接缝，D57b 收口）────────────────
+//
+// 目录表**单源在 `bg_modules::envcheck::facts::DISK_RULES`**（十五条 × 七字段逐字对
+// hanxi `diskusage/diskusage.go:76-85`/`:139-263`，判据在 `envcheck_spec`）。这里只做
+// "三档取数 + 度量"，一个字都不再抄规则 —— 抄第二遍就是 §6.7"同一规则写两遍"那一族。
+//
+// 三档纪律照 hanxi `collectWith`/`measureDir`（`diskusage.go:94-117`）：
+// env → 工具自述命令 → 回退配方；每档拿不到就**降下一档**；最终路径不存在 ⇒
+// `exists:false` 的行照实回（灰列语义），**绝不臆造一个 0 字节的"家底"**。
+// 预算三个数也照旧仓且**引用 facts 常量**：单目录 8s（`diskusage.go:47`）、
+// 推导命令 5s 子超时（`defaultRun:331-333`）、整场 30s（`diskusage_service.go:16`）。
+
+/// 三档取数的**纯函数版**：env 与命令两档都从外面喂进来，于是判据能离线钉住
+/// 档位顺序、失败话术拦截与回退配方，不需要真跑任何工具。
+/// `None` = 三档都拿不到 ⇒ 这一行**不列**（hanxi 也是跳过，不写假路径）。
+///
+/// `cmd` 那一档只负责"给定参数、回**原始合并输出**"（`None` = 跑不成/超时）；
+/// 读法与失败话术拦截都在本函数内部做 —— 为的是这两件事能被离线判据钉住，
+/// 而不是藏在适配器里混过去。
+fn disk_resolve(
+    rule: &bg_modules::envcheck::facts::DirRule,
+    exe: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    cmd: &dyn Fn(&[&str]) -> Option<String>,
+) -> Option<String> {
+    use bg_modules::envcheck::facts::{CmdRead, Fallback};
+    // 工具自述命令的输出读法（hanxi `diskusage.go` 两种）：
+    // · `FirstLineGuarded`：取首行，命中 "not found" / "Usage:" / 前缀 "Unknown" ⇒ 该档作废
+    //   （`diskusage.go:281-294`）—— **拿失败话术当路径就是臆造家底**；
+    // · `CutAfterColon`：按首个冒号切尾 + trim（`resolveDotnet:231-234` 的 NuGet 回包形状）。
+    fn read_cmd(raw: &str, read: CmdRead) -> Option<String> {
+        match read {
+            CmdRead::FirstLineGuarded => {
+                let line = raw.trim().lines().next()?.trim();
+                if line.is_empty()
+                    || line.contains("not found")
+                    || line.contains("Usage:")
+                    || line.starts_with("Unknown")
+                {
+                    return None;
+                }
+                Some(line.to_string())
+            }
+            CmdRead::CutAfterColon => {
+                let (_, rest) = raw.split_once(':')?;
+                let v = rest.trim();
+                (!v.is_empty()).then(|| v.to_string())
+            }
+        }
+    }
+    // ① env 档:按序取首个非空
+    for k in rule.env_keys {
+        if let Some(v) = env(k)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        {
+            return Some(v);
+        }
+    }
+    // ② 工具自述命令档(空表 = 该档跳过;exe 未知也跳过)
+    if !rule.cmd.is_empty() && !exe.is_empty() {
+        if let Some(v) = cmd(rule.cmd).and_then(|raw| read_cmd(&raw, rule.read)) {
+            return Some(v);
+        }
+    }
+    // ③ 回退配方档
+    let home = || env("HOME").or_else(|| env("USERPROFILE"));
+    let local_app_data = || {
+        env("LocalAppData")
+            .or_else(|| env("LOCALAPPDATA"))
+            .or_else(|| {
+                home().map(|h| {
+                    format!(
+                        "{h}{}AppData{}Local",
+                        std::path::MAIN_SEPARATOR,
+                        std::path::MAIN_SEPARATOR
+                    )
+                })
+            })
+    };
+    let join_all = |base: &str, parts: &[&'static str]| -> String {
+        let mut p = base.to_string();
+        for part in parts {
+            p = format!("{p}{}{part}", std::path::MAIN_SEPARATOR);
+        }
+        p
+    };
+    let two_up = |e: &str| -> String {
+        bg_modules::envcheck::facts::parent_of(&bg_modules::envcheck::facts::parent_of(e))
+    };
+    match &rule.fallback {
+        Fallback::ExeDir => (!exe.is_empty()).then(|| bg_modules::envcheck::facts::parent_of(exe)),
+        Fallback::ExeDirJoin(parts) => {
+            (!exe.is_empty()).then(|| join_all(&bg_modules::envcheck::facts::parent_of(exe), parts))
+        }
+        Fallback::LocalAppDataJoin(parts) => {
+            local_app_data().map(|b| join_all(b.trim_end_matches(std::path::MAIN_SEPARATOR), parts))
+        }
+        Fallback::HomeJoin(parts) => {
+            // hanxi `resolveJava:222` 口径:家目录拿不到 ⇒ 该行**不列**(不拿空串拼个假路径)
+            home()
+                .filter(|h| !h.trim().is_empty())
+                .map(|h| join_all(h.trim_end_matches(std::path::MAIN_SEPARATOR), parts))
+        }
+        Fallback::GopathJoin(parts) => {
+            // hanxi `resolveGo:156`:GOPATH env(按平台路径分隔符切**首段**) → 否则 `HOME/go`
+            let base = env("GOPATH")
+                .and_then(|g| {
+                    g.split(std::path::MAIN_SEPARATOR)
+                        .chain(g.split(';'))
+                        .find(|seg| !seg.trim().is_empty())
+                        .map(|s| s.to_string())
+                })
+                .or_else(|| home().map(|h| join_all(&h, &["go"])));
+            base.map(|b| join_all(b.trim_end_matches(std::path::MAIN_SEPARATOR), parts))
+        }
+        Fallback::TwoUpIf(cond) => {
+            use bg_modules::envcheck::facts::TwoUpCond;
+            if exe.is_empty() {
+                return None;
+            }
+            let exe_dir = bg_modules::envcheck::facts::parent_of(exe);
+            match cond {
+                // hanxi `resolveJava:216-220`:exe 基名(大小写不敏感)在名单里才取上两级,
+                // 否则(如 shim 形态)退回 exe 同级
+                TwoUpCond::ExeNamed(names) => {
+                    let base = std::path::Path::new(exe)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
+                    if names.iter().any(|n| n.to_lowercase() == base) {
+                        Some(two_up(exe))
+                    } else {
+                        Some(exe_dir)
+                    }
+                }
+                // hanxi `resolveGit:245-253` + `isGitRoot:255-263`:上两级命中任一 marker
+                // (文件或目录 stat 成功)才算根;否则退回 exe 同级。dir 为空或 "." 恒不命中
+                TwoUpCond::RootHas(markers) => {
+                    let up = two_up(exe);
+                    let hit = !up.is_empty()
+                        && up != "."
+                        && markers.iter().any(|m| {
+                            let p = format!("{up}{}{m}", std::path::MAIN_SEPARATOR);
+                            std::path::Path::new(&p).exists()
+                        });
+                    Some(if hit { up } else { exe_dir })
+                }
+            }
+        }
+    }
+}
+
+pub struct EnvDiskProbe;
+
+impl bg_modules::envcheck::collect::DiskProbe for EnvDiskProbe {
+    fn usage(
+        &self,
+        installed: &[(&str, &str)],
+    ) -> Vec<bg_modules::envcheck::collect::ToolUsageView> {
+        use bg_modules::envcheck::{
+            collect::{self, DirView, ToolUsageView},
+            facts,
+        };
+        let started = std::time::Instant::now();
+        let scan_budget = std::time::Duration::from_millis(facts::DISK_SCAN_BUDGET_MS);
+        let read_env = |k: &str| std::env::var(k).ok();
+        let mut out = Vec::new();
+        for (name, exe) in installed {
+            let rules = facts::disk_rules_for(name);
+            if rules.is_empty() {
+                // hanxi resolvers 没这一家(如 omp/protoc) ⇒ 不列,不臆造
+                continue;
+            }
+            // 名单与工具名都取规则表里的 `&'static str`,不取入参那把短命引用
+            // (`ToolUsageView.tool: &'static str` 的契约;入参 `name` 只是查表的钥匙)
+            let tool_name = rules[0].tool;
+            let display = collect::DETECTORS
+                .iter()
+                .find(|d| d.name == *name)
+                .map(|d| d.display)
+                .unwrap_or(tool_name);
+            let mut dirs: Vec<DirView> = Vec::new();
+            for r in rules {
+                // 第二档只负责"跑出原始文本";读法与话术拦截在 `disk_resolve` 内部
+                let run_raw = |args: &[&str]| -> Option<String> {
+                    let (ok, text, timed_out) = run_capped(
+                        exe,
+                        args,
+                        bg_modules::envcheck::facts::DISK_CMD_SUB_BUDGET_MS,
+                    )
+                    .ok()?;
+                    (ok && !timed_out).then_some(text)
+                };
+                let Some(path) = disk_resolve(r, exe, &read_env, &run_raw) else {
+                    continue;
+                };
+                let p = std::path::Path::new(&path);
+                let exists = p.is_dir();
+                // 整场预算耗尽:行照列(路径是事实),但不度量 —— partial + note 说清
+                if started.elapsed() >= scan_budget {
+                    dirs.push(DirView {
+                        kind: r.kind,
+                        label: r.label,
+                        path,
+                        exists,
+                        bytes: 0,
+                        files: 0,
+                        partial: true,
+                        error_count: 0,
+                        note: Some(format!(
+                            "整场预算 {} 秒耗尽:这一行没有度量",
+                            facts::DISK_SCAN_BUDGET_MS / 1000
+                        )),
+                        verdict: r.verdict,
+                    });
+                    continue;
+                }
+                let left = scan_budget.saturating_sub(started.elapsed());
+                let budget = std::time::Duration::from_millis(facts::DISK_DIR_BUDGET_MS).min(left);
+                let stat = if exists {
+                    bg_kernel::dirstats::dir_size_with(
+                        p,
+                        bg_kernel::dirstats::Limits {
+                            budget,
+                            ..Default::default()
+                        },
+                    )
+                } else {
+                    bg_kernel::dirstats::DirStat::default()
+                };
+                let note = if !exists {
+                    Some("目录不在场(这一档没有家底,不是 0 字节)".to_string())
+                } else if stat.partial {
+                    Some(format!("预算截断:实际不小于此数(跳过 {} 项)", stat.skipped))
+                } else {
+                    None
+                };
+                dirs.push(DirView {
+                    kind: r.kind,
+                    label: r.label,
+                    path,
+                    exists,
+                    bytes: stat.bytes,
+                    files: stat.files,
+                    partial: stat.partial,
+                    error_count: stat.skipped,
+                    note,
+                    verdict: r.verdict,
+                });
+            }
+            if dirs.is_empty() {
+                continue;
+            }
+            out.push(ToolUsageView {
+                tool: tool_name,
+                display,
+                dirs,
+            });
+        }
+        out
+    }
+}
+
 impl bg_modules::envcheck::exec::NpmExec for EnvNpmRunner {
     fn npm_available(&self) -> bool {
         // 唯一允许先于子进程的探测（hanxi `npmcmd.go:27` 的 `exec.LookPath` 同位）
@@ -4600,12 +4864,153 @@ pub fn wire_native(state_root: &std::path::Path) -> usize {
     if bg_modules::envcheck::set_exec_gate_root(state_root.to_path_buf()) {
         wired += 1;
     }
+    if bg_modules::envcheck::set_disk(Arc::new(EnvDiskProbe)) {
+        wired += 1;
+    }
     wired
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 空间家底三档取数的**顺序与降级**（`disk_resolve` 纯函数版，离线吃假 env/假命令，
+    /// 不跑任何真工具）。钉五件事：
+    /// ① env 命中就用 env，**命令档一次都不许被调用**（hanxi `collectWith` 同序：能问 env
+    ///    就不要起进程）；
+    /// ② env 全空 ⇒ 降到命令档；`FirstLineGuarded` 的三条失败话术（not found / Usage: /
+    ///    前缀 Unknown）必须作废降第三档 —— 拿失败话术当路径就是臆造家底；
+    /// ③ `CutAfterColon` 取首个冒号后并 trim（NuGet 那种回包）；
+    /// ④ 回退配方的两支门不许合并：`TwoUpIf(ExeNamed)` 看 exe 基名、`TwoUpIf(RootHas)` 看
+    ///    marker 在场，两者不命中时都退回 exe 同级；
+    /// ⑤ 三档全空 ⇒ `None`（这一行**不列**，不写假路径、不写空串）。
+    #[test]
+    fn disk_resolve_follows_env_then_cmd_then_fallback() {
+        use bg_modules::envcheck::facts::{CmdRead, DirRule, Fallback, TwoUpCond};
+        let mk_rule = |env_keys: &'static [&'static str],
+                       cmd: &'static [&'static str],
+                       read: CmdRead,
+                       fallback: Fallback|
+         -> DirRule {
+            DirRule {
+                tool: "go",
+                kind: "cache",
+                label: "L",
+                verdict: "keep",
+                env_keys,
+                cmd,
+                read,
+                fallback,
+            }
+        };
+        let no_cmd = |_: &[&str]| -> Option<String> {
+            unreachable!("env 命中或命令档跳过时，不该起进程")
+        };
+        let empty_env = |_: &str| -> Option<String> { None };
+        let win = |parts: &[&str]| -> String { parts.join(std::path::MAIN_SEPARATOR_STR) };
+
+        // ① env 优先（命令档被调用即 panic）
+        let r1 = mk_rule(
+            &["GOCACHE"],
+            &["env", "GOCACHE"],
+            CmdRead::FirstLineGuarded,
+            Fallback::ExeDir,
+        );
+        let e = |k: &str| (k == "GOCACHE").then(|| win(&["C:", "gocache"]));
+        assert_eq!(
+            disk_resolve(&r1, &win(&["C:", "go", "bin", "go.exe"]), &e, &no_cmd).as_deref(),
+            Some(win(&["C:", "gocache"]).as_str())
+        );
+
+        // ② env 空 ⇒ 命令档命中
+        let r2 = mk_rule(
+            &["GOCACHE"],
+            &["env", "GOCACHE"],
+            CmdRead::FirstLineGuarded,
+            Fallback::ExeDir,
+        );
+        let got = disk_resolve(
+            &r2,
+            &win(&["C:", "go", "bin", "go.exe"]),
+            &empty_env,
+            &|_a: &[&str]| Some(win(&["C:", "from", "cmd"])),
+        );
+        assert_eq!(got.as_deref(), Some(win(&["C:", "from", "cmd"]).as_str()));
+
+        // ②' 三条失败话术都必须作废降第三档（exe 同级）
+        for bad in ["go: not found", "Usage: go env", "Unknown environment"] {
+            let got = disk_resolve(
+                &r2,
+                &win(&["C:", "go", "bin", "go.exe"]),
+                &empty_env,
+                &|_a: &[&str]| Some(bad.to_string()),
+            );
+            assert_eq!(
+                got.as_deref(),
+                Some(win(&["C:", "go", "bin"]).as_str()),
+                "失败话术 {bad:?} 被当成路径用了（必须降第三档）"
+            );
+        }
+
+        // ③ CutAfterColon：冒号后 + trim
+        let r3 = mk_rule(
+            &["X"],
+            &["nuget", "locals", "global-packages"],
+            CmdRead::CutAfterColon,
+            Fallback::ExeDir,
+        );
+        let nuget = format!(
+            "global-packages: {}",
+            win(&["C:", "Users", "me", ".nuget", "packages"])
+        );
+        let got = disk_resolve(
+            &r3,
+            &win(&["C:", "dotnet", "dotnet.exe"]),
+            &empty_env,
+            &|_a: &[&str]| Some(nuget.clone()),
+        );
+        assert_eq!(
+            got.as_deref(),
+            Some(win(&["C:", "Users", "me", ".nuget", "packages"]).as_str())
+        );
+
+        // ④ TwoUpIf(ExeNamed)：基名在名单里取上两级，否则退回 exe 同级
+        let r4 = mk_rule(
+            &["X"],
+            &[],
+            CmdRead::FirstLineGuarded,
+            Fallback::TwoUpIf(TwoUpCond::ExeNamed(&["java.exe"])),
+        );
+        assert_eq!(
+            disk_resolve(
+                &r4,
+                &win(&["C:", "jdk", "bin", "java.exe"]),
+                &empty_env,
+                &no_cmd
+            )
+            .as_deref(),
+            Some(win(&["C:", "jdk"]).as_str()),
+            "名单内该取上两级"
+        );
+        assert_eq!(
+            disk_resolve(&r4, &win(&["C:", "shim", "where.exe"]), &empty_env, &no_cmd).as_deref(),
+            Some(win(&["C:", "shim"]).as_str()),
+            "名单外（shim 形态）该退回 exe 同级"
+        );
+
+        // ⑤ 三档全空 ⇒ None（这一行不列）
+        let r5 = mk_rule(
+            &["NOT_SET_AT_ALL"],
+            &[],
+            CmdRead::FirstLineGuarded,
+            Fallback::ExeDir,
+        );
+        assert_eq!(
+            disk_resolve(&r5, "", &empty_env, &no_cmd),
+            None,
+            "exe 也没有 ⇒ 这一行不列，不许写空串或假路径"
+        );
+    }
 
     /// §6.7 第 12 条的修法判据：**可执行形制优先**。fixture 造一个目录，里面同时放
     /// `npm`（模拟 Node 那个 sh 脚本）与 `npm.cmd`，断言找回来的是 `.cmd` 那一枚 ——

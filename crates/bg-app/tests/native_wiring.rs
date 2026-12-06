@@ -67,10 +67,11 @@ fn assembly_root_injection_takes_effect_exactly_once() {
     let b = bootstrap::wire_native(&root);
     assert_eq!(
         (a, b),
-        (18, 0),
-        "十八枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举 / 环境探测 / \
+        (19, 0),
+        "十九枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举 / 环境探测 / \
          出口诊断 / 出口闸目录 / WSL 列表 / WSL 启停 / WSL 闸目录 / 局域网探测 / 局域网闸目录 / \
-         局域网本机网段 / 端口扫描闸目录 / 端口扫描本机网段 / npm 执行件 / 执行闸目录),\
+         局域网本机网段 / 端口扫描闸目录 / 端口扫描本机网段 / npm 执行件 / 执行闸目录 / \
+         空间家底件),\
          拿到 {a}/{b} —— 第二次还回非零就是静默换引擎,第一次回不满就是有接缝没接上"
     );
     assert!(
@@ -118,11 +119,16 @@ fn assembly_root_injection_takes_effect_exactly_once() {
         "lan 的探测件同理:set_probe 与 has_probe 必须读同一位(未接线时屏上是缺件回执,\
          接线后必须换成真探测 —— 这一位读错就是拿缺件话术盖住真扫描)"
     );
-    // 另两枚(现三枚)**刻意不注入**(目录表与上游对照表还没照一手抄完):
-    // 断言它们仍是 None,免得哪天有人"顺手"注了一个凭印象的实现。
+    // 第三枚 DiskProbe 已接(目录表逐字对源,见 `EnvDiskProbe`);**第四枚 UpstreamProbe 仍不接**:
+    // 官网那一族每家一套站点/API(§7.3 末段八家取证),没逐家抄完之前不许注 ——
+    // 注了就是拿凭印象的表骗屏,这条断言留着就是防这一手。
     assert!(
-        !bg_modules::envcheck::has_disk() && !bg_modules::envcheck::has_upstream(),
-        "disk/upstream 未取证前必须保持未接线(缺件档才是诚实态)"
+        bg_modules::envcheck::has_disk(),
+        "disk 接缝必须真接上:没接上屏上 `disk.usage` 走缺件档,家底那一列永远是空的"
+    );
+    assert!(
+        !bg_modules::envcheck::has_upstream(),
+        "upstream 未逐家取证前必须保持未接线(缺件档才是诚实态)"
     );
 
     // ── envcheck 装/升的执行件(D57b ⑩,2026-12-07 主会话接线)──
