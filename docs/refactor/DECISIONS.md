@@ -455,7 +455,7 @@
 | 9 | **D72-c** | bili23 下载目录归属：不代管，确认？ | 确认不代管 | 不裁=维持现状 |
 | 10 | **D72-d** | 通用「退出」的强杀兜底（bili23 与 hanxi"绝不强杀"相反） | 接受现状 + 告示（已按此申报），停机编排波再改 | 不裁=屏上那颗"退出"仍可能整树终止，但话术已说破 |
 | 11 | **D69 续** | portscan 的扫描要两枚参数（target+ports），结果表页只有一格输入区 | **量开了（§53）**：加第二格 = 4 个面约 12 处 + 三处判据同步 ≈ 0.5 人日；裁 RPC-only = 1 行 + 判据一句，但屏上永远点不出来。**建议先裁 RPC-only**，第二格与 markeron 奇偶账、envcheck 家底列同批做（同一片组件） | 不裁 ⇒ portscan 那格输入框今天只能填 target，扫描仍走 RPC |
-| 12 | **D71-c/d/e** | `portable.ini` 补写、`with_detached`（不随百工关闭）、external 唤窗两支 | 三条都是引擎位，建议合并成一批"驻留与唤窗"专项 | 不裁=quicklook/papertodo/guoheview 的"不随宿主关闭"承诺一律不许出现在屏上（现状就是不许） |
+| 12 | **D71-c/d/e** | `portable.ini` 补写、`with_detached`（不随百工关闭）、external 唤窗 | **三条价差已量开（§54）**：e 唤窗只差装配根接线（约 10 行，原语全在）；d `with_detached` 引擎件已就位、缺 bg-app **三处**各一行（漏一处就是半接）；c 要**新写**一件且是产品立场（百工替上游决定运行形态）。⇒ 建议拆两批：先 e+d，c 单独裁 | 不裁 ⇒ 三家 facts 里的"detached 授权位"永远是零消费点，external 实例唤不回窗口 |
 | 13 | **D72-e / R10 / 图标波** | bili23、markeron 的厂商图标入库（`app:` 轨） | 单独一批：PNG 资产 + `ICON_STORED` + `icon_track` 三处同步 | 不裁=这两家屏上落通用盒 `i:box`（如实回落，不是坏） |
 
 ## 47. 本轮补充决策 D73（2026-12-07 05:0x 主会话记；**已实施**，是 D69 的续条之二）
@@ -587,3 +587,25 @@ D64 原文问的是"果核看图的文件关联要不要接管"，一直挂着�
 **我的建议**：先裁 RPC-only（把"屏上点不出来"这件事写明，而不是留一格只能填一个框的假象），
 第二格输入排到"呈现层下一批"和 `markeron` 奇偶账、`envcheck` 家底列一起做——**它们都要动同一片组件**，
 分开做就是把一次布局改动拆成三次回归。
+
+## 54. D71-c/d/e 量开：三条"引擎位"其实一条已就位、一条只差搬运、一条真要新写（2026-12-07 05:4x 主会话核行号）
+
+待裁清单第 12 行把这三条并成"一批引擎位"，核完发现**价差不一样**，捆一起做会把便宜的拖成贵的：
+
+| 条 | 引擎里今天有什么 | 缺什么 | 实测接线代价 |
+|---|---|---|---|
+| **D71-e external 唤窗** | `bg-win32/src/window.rs:96 activate(hwnd)`（`ShowWindow(SW_RESTORE)` + `SetForegroundWindow`，:94 注释原文）与 `:21 enum_top_windows()`、`window.rs` 的 `windows_for_pid` **全都在** | 只缺装配根把两者**接起来**（按外部实例 pid 取窗 → 逐窗 activate）；今天 bg-app 只把 `top_windows` 拿来**显示**（`host_view.rs:682`，且 :830 明写"只能用于展示，不参与决定"） | **约 10 行 + 一条判据**，零新原语。⇒ 这条最便宜，先做它 |
+| **D71-d `with_detached`（不随百工关闭）** | `bg-process/src/guard.rs:181 pub fn with_detached(mut self, on: bool) -> Self` **已就位**，`spec.process.detached_ok` 也早已在册（guoheview/heukms/quicklook/papertodo 四家的 facts 都把它当"授权位"写着） | **bg-app 零调用点**（`grep -rn with_detached crates/bg-app/src` 空）。而且构造 Guard 的有**三处**，不是一处：`bootstrap.rs:916`、`:1811`（probe 路）、`:3068`（复活路） | **3 处各加一行** `.with_detached(spec.process.detached_ok)` + 判据钉"三处都接、不许漏 probe 那一支"。⇒ 便宜，但**漏一处就是半接**（这正是"已实施必须说清有没有消费点"的现行案例） |
+| **D71-c `portable.ini` 补写** | 只有**读侧**：`spec.rs:314` 锚点可以是 `portable.ini`、`spec.rs:536` 重定向手段有 `portable_ini`、`ccswitch/facts.rs:92 PORTABLE_MARK`。**写侧零命中**（全仓 grep 无"生成 portable.ini"的代码） | 要新写一件：安装/导入落位后，按 spec 声明**补写标记文件**（内容形制照 ccswitch 上游那两行 `portable=true`），并处理"已存在就不覆盖"与卸载时是否清 | **真新活**：引擎侧一件（写 + 幂等 + 卸载口径）+ 声明位（要不要进 `Spec`）+ 判据。⇒ 这条才是三条里唯一需要"新增能力"的 |
+
+**⇒ 建议把这一行拆成两批**：
+第一批 = **D71-e + D71-d**（合计约 13 行 + 两条判据，全是搬运，无新依赖、无体积），
+第二批 = **D71-c**（要定"百工该不该替上游写它的便携标记"这条口径 —— 这是**产品立场**，不是代码问题：
+写了上游就当自己是便携版、可能不再提示"请用安装版"，等于百工替上游决定了运行形态）。
+
+另记一条**流程账**：本轮我原先的集成清单里写着"`terminate_action.rs::ALL_COMPILED` 要跟着数量动"，
+实测**那个符号不存在**（`grep -rn ALL_COMPILED crates/bg-modules/tests/terminate_action.rs` 空）。
+真正要跟着数量动的是这五处，已核到行号：`bg-modules/src/lib.rs`（现 31 行 `pub mod`）、
+`bg-modules/src/registry.rs:394` 与 `:601`（现 29/29）、`bg-app/tests/dispatch_offline.rs:49`（现 29）、
+`bg-app/tests/ui_navigation.rs:1697`（现 `declaring + silent == 21`）、`bg-app/src/host_view.rs:3812`
+（`FAKE_ONLY = ["heukms", "toymod"]`，真注册后要摘行）。⇒ 引旧读数派工是档案 #41，**引旧清单集成同样是**。
