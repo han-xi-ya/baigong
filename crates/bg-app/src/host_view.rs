@@ -2651,6 +2651,73 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
     }
 }
 
+// ── 记号展开(§6.7 第 7 条的判据半边)────────────────────────────────────
+// 这一族出事的样子不是报错,而是**那颗钮整件缺席**:记号展不开 ⇒ `config_dir` 整键 null
+// ⇒ UI 按"空不渲染"隐藏入口 ⇒ 机主看到"上游有这条服务面、百工有 spec、屏上没入口"的三不像。
+#[cfg(test)]
+mod config_dir_expansion_tests {
+    use super::expand_config_dir;
+    use serde_json::Value;
+
+    fn env_set(k: &str) -> bool {
+        std::env::var(k).ok().filter(|v| !v.is_empty()).is_some()
+    }
+
+    #[test]
+    fn the_four_tokens_expand_or_the_whole_key_goes_null() {
+        let root = std::path::Path::new("D:\\bgdata");
+        // 四枚记号逐个真展:展出来的必须是**环境变量的值**,不是留着的 `%…%`
+        for (token, var, tail) in [
+            ("%APPDATA%\\Foo", "APPDATA", "Foo"),
+            ("%LOCALAPPDATA%\\Foo", "LOCALAPPDATA", "Foo"),
+            // ccswitch / termora 的真实形制是"用户主目录下的点目录"(`~/.cc-switch`),尾巴带点:
+            // 三枚记号各用各的尾巴,是为了让"展到一半"这类错在**每一种形制**上都必须被抓到
+            ("%USERPROFILE%\\.cc-switch", "USERPROFILE", ".cc-switch"),
+        ] {
+            let got = expand_config_dir(Some(token), root);
+            if env_set(var) {
+                let s = got.as_str().unwrap_or_default().to_string();
+                assert!(
+                    s.starts_with(&std::env::var(var).unwrap()),
+                    "{token} 没展成环境变量的值:{s:?}"
+                );
+                assert!(s.ends_with(tail), "{token} 尾巴丢了:{s:?}");
+                assert!(!s.contains('%'), "{token} 展到一半就下发:{s:?}");
+            } else {
+                assert_eq!(got, Value::Null, "{var} 没设时整键必须 null,不许半截下发");
+            }
+        }
+        // `%DATA_ROOT%` 不依赖环境:永远展成百工数据根
+        let s = expand_config_dir(Some("%DATA_ROOT%\\frpc"), root)
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            s.starts_with("D:\\bgdata") && s.ends_with("frpc"),
+            "%DATA_ROOT% 展成 {s:?}"
+        );
+    }
+
+    #[test]
+    fn unknown_or_broken_tokens_never_reach_the_screen() {
+        let root = std::path::Path::new("D:\\bgdata");
+        // 未知记号 / 缺尾百分号 / 原文空 / 纯空白:四种都只能得到一个 null
+        for raw in [
+            Some("%NOSUCHVAR%\\x"),
+            Some("%APPDATA"),
+            Some(""),
+            Some("   "),
+            None,
+        ] {
+            assert_eq!(
+                expand_config_dir(raw, root),
+                Value::Null,
+                "{raw:?} 不许展成任何东西(半截路径撞 explorer)"
+            );
+        }
+    }
+}
+
 /// 折叠记忆回归的纯函数替身:settings 读到的名单 → 组的开合序列
 /// (泵接线后此式必须与 build_nav_groups 的 open 位逐组相等;测试不必先建窗)。
 #[cfg(test)]

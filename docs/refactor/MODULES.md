@@ -266,10 +266,10 @@ TTB 本轮只交声明面 + 离线判据，两个动作一律 `Unwired` 并点�
 | 4 | `msghost::encode_copydata` | 已实装 | **未接线** | markeron 整家不许开工 |
 | 5 | `bg_win32::pipes`（命名管道 send/quit/reload） | 已实装且自环验通过（A-NIGHT/14） | **装配根零消费点**；`QuitSignal` 谱里连管道档都没有 | quicklook 的 `reload` 钮、优雅退出 |
 | 6 | `Guard::with_detached` | 已实装 | **零调用**，且退出无条件 `graceful_stop_all` | "默认独立常驻"这条红线只有声明位没有实现面（quicklook/piik 受害最重） |
-| 7 | `expand_config_dir` 只认 `%APPDATA%`/`%DATA_ROOT%` | 已实装 | 有，但**记号词汇表缺 `%USERPROFILE%`** | ccswitch/termora 的"打开数据目录"钮缺席 |
+| 7 | ~~`expand_config_dir` 只认 `%APPDATA%`/`%DATA_ROOT%`~~ **已办结（2026-12-07 08:20 主会话）**：实装 = 四枚记号 `%APPDATA%`/`%DATA_ROOT%`/`%USERPROFILE%`/`%LOCALAPPDATA%`（`host_view.rs:527-539` 的注释把"缺记号 ⇒ `config_dir` 整键 null ⇒ 那颗钮整件缺席 ⇒ 三不像"这条因果写死在那儿）；**判据本轮补上**（此前只有实现没有判据，也算半条欠账）：`host_view::config_dir_expansion_tests` 2 条 —— 四枚记号逐个真展（含 ccswitch/termora 那种"主目录下点目录"的尾巴形制）+ 未知记号/缺尾百分号/空串/纯空白四种一律 null；实测 `cargo test -q -p bg-app --lib` **121 绿** | 已实装 | 有 | 原受害面（ccswitch/termora/mangodisk 的"打开数据目录"缺席）已消 |
 | 8 | ~~列表层"无官方摘要即出局"档~~ **已办结（`48aa076`，2026-12-07 02:05）**：实装 = `Spec::require_official_digest`（默认 `false` = 现状逐字）；消费点 = `fetch::gate_releases_detailed`/`list_verdict` → `bootstrap`/`radar`/`selfupdate` 三条路**零改动自动吃到**（`gate_releases` 签名未变）；实测 = windterm 32→32、piik 53→51、nanazip 57→57 逐字一致，`bg-artifact/tests/list_gates.rs` 全绿。**在册 18 家今天没有一家开 `true`**（`spec_gates_default.rs` 全表扫 + `TIGHTENED` 名单为空 ⇒ 开了必须登记理由） | 已实装 | 有（三道消费点共用一份判据） | 原受害面已消；**注意**：这一位现在是"装了没人用"，第一家要它的是 windterm/piik，等真机验收后再收紧 |
 | 9 | ~~tag 形状闸~~ **已办结（`48aa076`）**：实装 = `Spec::tag_glob: Option<String>`，语法**逐字复用 `Channel::tag_glob` 那枚 `glob_match`**（没有第二套匹配语义）；固定序 预发布 → 形状；出局必须带拒因 `TagShape`，不是静默少一条；消费点同上。**第一个消费者 = piclite（`None`，实测三闸淘汰 0 条 ⇒ 零差异账）**；crossdesk 才是预定要开 `Some` 的那一家（上游有一条挂 528 枚资产的滚动 `latest`，D59） | 已实装 | 有 | 原受害面已消；**在册无一家开 `Some`**（同上全表扫） |
-| 10 | `AssetRule::pick` 单遍"版本必须在名里" | 已实装 | 有，但**hanxi 是两遍**（精确名不可作硬门） | windterm 三个版本装不了、piik 远程链全哑 |
+| 10 | `AssetRule::pick` 单遍"版本必须在名里"（**2026-12-07 08:25 复测：仍是单遍，未修**） | 已实装 | 有：判据 `fetch.rs:1652 pick_requires_version_in_name` 现在**把单遍当成规矩在钉**，要改两遍必须先翻这条判据并说明为什么（不许悄悄放宽） | windterm 三个版本装不了、piik 远程链全哑（受害面不变；改法要先有真机资产名样本，否则就是猜） |
 
 **规矩**：以上任何一条写进台账或提交信息时，必须同时回答"实装了吗、谁在调用"。今晚已经三次
 靠这条抓出自己人的假话（`remove_cached` 注释说装配根已截获而实测零调用、`install_chain_wired`
