@@ -17,11 +17,15 @@
 //! 加上 `Installed`(已装且判得清)与 `Missing`(这台没装)= **恰四态,互不折叠**
 //! (判据 `envcheck_spec.rs::the_four_states_never_collapse`)。
 //!
-//! ## 写半边一个动词都不进这里(任务书红线①)
-//! hanxi `service.go:470-542` 的 `InstallNpmTool/UpgradeNpmTool/UninstallNpmTool`
-//! 与 `service.go` omp 官方装/更/修/卸通道(D57a 第⑩档)在**本文件零痕迹**:
-//! 不声明动词、不预留状态位、不写"未接线"档 —— "卸"未批即不做也不出入口(D57b),
-//! 装/升今晚不碰。本族只交探测与只读家底。
+//! ## 写半边:装/升已派工(D57b ⑩),卸仍零痕迹
+//! 探测半边入库时本文件对写面**零登记**(红线①);D57b 批准"装/升"、第⑩档派工后,
+//! 白名单目录与固定 argv 作为**判据数据**进本文件 ⑥(执行流程与接缝住 `exec.rs`),
+//! 空间家底目录表进 ⑦(照抄 hanxi `diskusage/diskusage.go`,供装配根 DiskProbe 适配器
+//! 单源取用)。**"卸"依旧零痕迹**:不声明动词、不拼 argv、不预留状态位
+//! (`manager.go:56-59` 的 `npm uninstall -g` 在百工不存在;`UninstallOmpOfficial`
+//! `service.go:527-534` 同)。omp 官方脚本通道(hanxi `service.go:426-544`,装=官方
+//! `install.ps1 -Binary`、更/修=`omp update[--force]`)不在 npm 白名单片内,未派工、
+//! 本波零登记。
 
 use std::cmp::Ordering;
 
@@ -1039,10 +1043,12 @@ fn segment_count(v: &str) -> usize {
 
 // ── 话术黑名单(任务书红线①三层机械钉的词源之一) ──────────────────────────
 
-/// 本家一句都不许发出的**写动作完成式 / 装升卸入口话术**。
-/// 自建探测档只读 ⇒ 任何"已安装/已升级/已卸载/已清理"都是谎报;
-/// 而"装/升"是 D57b 批准的**第⑩档**动作、"卸"未批 —— 三者今天一律零声明零出入口。
-/// 判据 `envcheck_spec.rs` 用它扫 rpc 的每一串值与声明面的每一句话。
+/// **只读面**一句都不许发出的**写动作完成式 / 入口话术**(判据层3用它扫六枚只读动词的
+/// 每一串值;执行档的非终态档同样整表扫 —— `exec.rs` 头注)。
+/// 探测/查询回执任何"已安装/已升级/已清理"都是谎报;完成式只允许出现在
+/// `npm.install`/`npm.upgrade` 的**终态回执**且**仅当接缝回报成功**(判据
+/// `terminal_receipts_carry_hanxi_wording_and_no_uninstall` 与
+/// `unwired_seam_never_claims_completion` 双向钉死)。
 pub const FORBIDDEN_CLAIMS: &[&str] = &[
     "已安装",
     "已升级",
@@ -1068,3 +1074,330 @@ pub const FORBIDDEN_CLAIMS: &[&str] = &[
 pub fn tool_error(tool: &str, cause: &str) -> String {
     format!("{tool}: {cause}")
 }
+
+// ── ⑥ npm 白名单目录(装/升动作面的唯一词源;hanxi `npmtool/catalog.go:25-28`) ──
+
+/// 一个受管 npm 全局 CLI(hanxi `catalog.go:12-19` `ToolSpec` 的**动作半张**:
+/// 百工本档只有装/升要读目录,探测卡片不在本波 ⇒ 不带 VersionArgs/VersionRegexp)。
+/// 包名是 argv 的**唯一来源**:动词参数里只许出现目录键(id),包名/版本/路径
+/// 任何形态都不进 argv(hanxi `service.go:614-619` 红线注,判据
+/// `exec_argument_shape_gate_blocks_version_path_and_registry`)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NpmTool {
+    /// 目录 ID = 可执行文件名(hanxi `catalog.go:26 Command`,兼 detect 注册键)。
+    pub id: &'static str,
+    /// 展示名(hanxi `catalog.go:26 Display`,如 "Claude Code")。
+    pub display: &'static str,
+    /// npm 包名(hanxi `catalog.go:26-27 Package`,动作参数唯一来源)。
+    pub package: &'static str,
+}
+
+/// 白名单目录(hanxi `catalog.go:25-28` `specs` 两条,逐字;`catalog.go:21-24` 原注:
+/// **omp 不走本目录** —— 它的主流装法是官方脚本单文件自更新,塞进 npm 受管区会让
+/// 按钮对主流装法无效,判据 `omp_is_not_in_the_npm_catalog` 钉住这条裁决)。
+/// 新增工具 = 这里加一行 + 判据同步对源(hanxi `catalog.go:9` "后续加工具在此追加一行"同式)。
+pub const NPM_CATALOG: &[NpmTool] = &[
+    NpmTool {
+        id: "claude",
+        display: "Claude Code",
+        package: "@anthropic-ai/claude-code",
+    },
+    NpmTool {
+        id: "codex",
+        display: "Codex CLI",
+        package: "@openai/codex",
+    },
+];
+
+/// 按目录 ID 精确查找(hanxi `catalog.go:43-50` `Spec`;调用方先 trim,同
+/// `manager.go:81` `strings.TrimSpace(id)`)。名单外 ⇒ None ⇒ 当场拒、零子进程。
+pub fn npm_spec(id: &str) -> Option<&'static NpmTool> {
+    NPM_CATALOG.iter().find(|t| t.id == id)
+}
+
+/// 装/升的固定 argv(hanxi `manager.go:42-52`:Install 与 Upgrade **同形**
+/// `install -g <pkg>@latest`,@latest 覆盖式天然幂等)。**没有第三个 argv 模板** ——
+/// 卸未批,`["uninstall","-g",pkg]`(hanxi `manager.go:56-59`)在百工零出处。
+pub fn npm_install_argv(tool: &NpmTool) -> Vec<String> {
+    vec![
+        "install".to_string(),
+        "-g".to_string(),
+        format!("{}@latest", tool.package),
+    ]
+}
+
+/// 合法 npm 包名(含 scoped;手抄 hanxi `catalog.go:35` `packageNamePattern`
+/// `^(@[A-Za-z0-9-~][A-Za-z0-9-._~]*/)?[A-Za-z0-9-~][A-Za-z0-9-._~]*$`,无 regex 依赖)。
+/// 杜绝任何 shell 语义字符进入命令参数(目录自洽判据 `npm_catalog_is_self_consistent` 用它)。
+pub fn is_valid_npm_package(s: &str) -> bool {
+    fn name_seg_ok(seg: &str) -> bool {
+        let mut it = seg.chars();
+        match it.next() {
+            None => false,
+            Some(c) if !(c.is_ascii_alphanumeric() || c == '-' || c == '~') => false,
+            Some(_) => it.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~')),
+        }
+    }
+    match s.strip_prefix('@') {
+        Some(rest) => match rest.split_once('/') {
+            // name_seg_ok 的字符集不含 '/',多段 `@a/b/c` 天然落在 name 侧被拒
+            Some((scope, name)) => name_seg_ok(scope) && name_seg_ok(name),
+            None => false,
+        },
+        None => name_seg_ok(s),
+    }
+}
+
+// ── ⑦ 空间家底目录表(DiskProbe 装配根适配器的单源;照抄 hanxi `diskusage/diskusage.go`) ──
+
+/// 工具自述命令输出的取读方式(旧仓 `diskusage.go:cmdFirstLine:269-271` /
+/// `resolveDotnet:231-234` 两种)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CmdRead {
+    /// `firstLine:281-294`:trim → 截首行 → 拦截失败话术(含 "not found" / "Usage:" /
+    /// 前缀 "Unknown" ⇒ 该档作废降下一档,`diskusage.go:289`)。
+    FirstLineGuarded,
+    /// NuGet 形态:按**第一个冒号**切尾(`diskusage.go:232` `strings.Cut(out, ":")` + trim,
+    /// "global-packages: C:\\Users\\…" 回包)。
+    CutAfterColon,
+}
+
+/// 三档回退的最后档(env 与自述命令都拿不到时;旧仓各 `resolve*` 尾支)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fallback {
+    /// exe 所在目录(`parentOf:296` = filepath.Dir(filepath.Clean(exe));本家同名
+    /// `parent_of` 判据已钉)。node/dotnet/python 安装目录、go 的 GOROOT。
+    ExeDir,
+    /// exe 目录 + 后缀(`resolveNpm:189-191` 全局包目录 `<prefix>/node_modules`)。
+    ExeDirJoin(&'static [&'static str]),
+    /// `%LocalAppData%` + 后缀(`localAppDataOf:322-326`:LocalAppData→LOCALAPPDATA→HOME/AppData/Local)。
+    LocalAppDataJoin(&'static [&'static str]),
+    /// 家目录 + 后缀(`homeOf:320`:HOME→USERPROFILE;空 ⇒ 该行**不列**,见 Java 注)。
+    HomeJoin(&'static [&'static str]),
+    /// GOPATH 首段 + 后缀(`resolveGo:156`:GOPATH env → HOME/go;PathListSeparator 切首段)。
+    GopathJoin(&'static [&'static str]),
+    /// 上两级(Windows 形态 exe 在 `<root>/bin|cmd/` 下;`filepath.Dir(parentOf(exe))`)。
+    TwoUpIf(TwoUpCond),
+}
+
+/// TwoUpIf 的成立条件(两家的门不同,不许合并)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TwoUpCond {
+    /// java(`resolveJava:216-220`):exe 基名(大小写不敏感)∈ 名单才取上两级,
+    /// 否则(如 shim 形态)退回 exe 同级。
+    ExeNamed(&'static [&'static str]),
+    /// git(`resolveGit:245-253` + `isGitRoot:255-263`):上两级命中任一 marker(文件/目录
+    /// stat 成功)才算根;否则退回 exe 同级。dir 为空或 "." 恒 false(`:256-258`)。
+    RootHas(&'static [&'static str]),
+}
+
+/// 一条目录推导规则(装配根 DiskProbe 适配器按 env→cmd→fallback 三档取数,
+/// 每档失败**降下一档**、最终路径不存在 ⇒ Exists=false 行,绝不臆造
+/// —— `diskusage.go:94-117` `collectWith`/`measureDir` 纪律)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirRule {
+    /// 探测器名(= hanxi resolvers 键,`diskusage.go:76-85`)。
+    pub tool: &'static str,
+    /// 类别词表单源(`KIND_INSTALL`/`KIND_CACHE`,`diskusage.go:32-33`)。
+    pub kind: &'static str,
+    /// 行标签(hanxi 各 `dirs.append` 的 Label **原文**,前端呈现用)。
+    pub label: &'static str,
+    /// 删留徽章(`VERDICT_*`,`diskusage.go:39-42`;呈现建议,非删除入口)。
+    pub verdict: &'static str,
+    /// 第一档:环境变量名(按序取首个非空;无则空表)。
+    pub env_keys: &'static [&'static str],
+    /// 第二档:工具 exe 自述命令参数(空 = 该档跳过)。npm/pnpm 等 `.cmd` 分发器
+    /// 经 `cmd /C` 包装 + 隐藏窗口,单命令 5s 子超时(`defaultRun:330-343`)。
+    pub cmd: &'static [&'static str],
+    /// 第二档输出读法。
+    pub read: CmdRead,
+    /// 第三档:回退配方。
+    pub fallback: Fallback,
+}
+
+/// 空间家底目录表 —— hanxi `diskusage.go:76-85` resolvers 的八家、十五条目录,
+/// **逐条对源**(判据 `disk_rules_reproduce_hanxi_directory_table_exactly` 逐字比对;
+/// 改坏任何一条 label/fallback 都当场红)。工具序取本家 DETECTORS 字母序;
+/// 每家内规则序 = 旧仓 append 序(有本体的家,本体在前)。
+pub const DISK_RULES: &[DirRule] = &[
+    // dotnet:resolveDotnet(diskusage.go:229-243)
+    DirRule {
+        tool: "dotnet",
+        kind: KIND_INSTALL,
+        label: ".NET 安装目录",
+        verdict: VERDICT_KEEP,
+        env_keys: &[],
+        cmd: &[],
+        read: CmdRead::FirstLineGuarded,
+        fallback: Fallback::ExeDir, // :230 parentOf(info.Path)
+    },
+    DirRule {
+        tool: "dotnet",
+        kind: KIND_CACHE,
+        label: "NuGet 全局包",
+        verdict: VERDICT_REDOWNLOAD,
+        env_keys: &["NUGET_PACKAGES"],                          // :231
+        cmd: &["nuget", "locals", "global-packages", "--list"], // :232(按首个冒号切尾)
+        read: CmdRead::CutAfterColon,
+        fallback: Fallback::HomeJoin(&[".nuget", "packages"]), // :238
+    },
+    // git:resolveGit(diskusage.go:245-253;isGitRoot:255-263)
+    DirRule {
+        tool: "git",
+        kind: KIND_INSTALL,
+        label: "Git 安装目录",
+        verdict: VERDICT_KEEP,
+        env_keys: &[],
+        cmd: &[],
+        read: CmdRead::FirstLineGuarded,
+        fallback: Fallback::TwoUpIf(TwoUpCond::RootHas(&[
+            "LICENSE.txt",
+            "LICENSE.md",
+            "git-bash.exe",
+            "mingw64",
+        ])), // Windows 装在 <root>/cmd/、便携在 <root>/bin/(:246 注)
+    },
+    // go:resolveGo(diskusage.go:139-169)
+    DirRule {
+        tool: "go",
+        kind: KIND_INSTALL,
+        label: "Go SDK (GOROOT)",
+        verdict: VERDICT_KEEP,
+        env_keys: &["GOROOT"],   // :142
+        cmd: &["env", "GOROOT"], // :144
+        read: CmdRead::FirstLineGuarded,
+        fallback: Fallback::ExeDir, // :147 "…/bin/go[.exe]" ⇒ exe 同级即 bin(旧仓取 parentOf)
+    },
+    DirRule {
+        tool: "go",
+        kind: KIND_CACHE,
+        label: "模块缓存 (GOMODCACHE)",
+        verdict: VERDICT_REDOWNLOAD,
+        env_keys: &["GOMODCACHE"],   // :151
+        cmd: &["env", "GOMODCACHE"], // :153
+        read: CmdRead::FirstLineGuarded,
+        fallback: Fallback::GopathJoin(&["pkg", "mod"]), // :156-158 GOPATH 首段(缺省 HOME/go)+ pkg/mod
+    },
+    DirRule {
+        tool: "go",
+        kind: KIND_CACHE,
+        label: "构建缓存 (GOCACHE)",
+        verdict: VERDICT_RECOMMENDED,
+        env_keys: &["GOCACHE"],   // :161
+        cmd: &["env", "GOCACHE"], // :163
+        read: CmdRead::FirstLineGuarded,
+        fallback: Fallback::LocalAppDataJoin(&["go-build"]), // :166
+    },
+    // java:resolveJava(diskusage.go:214-227)
+    DirRule {
+        tool: "java",
+        kind: KIND_INSTALL,
+        label: "JDK/JRE 安装目录",
+        verdict: VERDICT_KEEP,
+        env_keys: &[],
+        cmd: &[],
+        read: CmdRead::FirstLineGuarded,
+        fallback: Fallback::TwoUpIf(TwoUpCond::ExeNamed(&["java.exe", "java"])), // :216-220(EqualFold)
+    },
+    DirRule {
+        tool: "java",
+        kind: KIND_CACHE,
+        label: "Maven 仓库",
+        verdict: VERDICT_REDOWNLOAD,
+        env_keys: &[],
+        cmd: &[],
+        read: CmdRead::FirstLineGuarded,
+        // :222-224:home 非空才列;存在性判定在度量侧(未用过的缓存 Exists=false 灰列)
+        fallback: Fallback::HomeJoin(&[".m2", "repository"]),
+    },
+    DirRule {
+        tool: "java",
+        kind: KIND_CACHE,
+        label: "Gradle 缓存",
+        verdict: VERDICT_REDOWNLOAD,
+        env_keys: &[],
+        cmd: &[],
+        read: CmdRead::FirstLineGuarded,
+        fallback: Fallback::HomeJoin(&[".gradle", "caches"]), // :224
+    },
+    // node:resolveNode(diskusage.go:172-175)
+    DirRule {
+        tool: "node",
+        kind: KIND_INSTALL,
+        label: "Node.js 安装目录",
+        verdict: VERDICT_KEEP,
+        env_keys: &[],
+        cmd: &[],
+        read: CmdRead::FirstLineGuarded,
+        fallback: Fallback::ExeDir, // :174 Windows 官方 zip/installer 形态:exe 同级即安装目录
+    },
+    // npm:resolveNpm(diskusage.go:177-193)
+    DirRule {
+        tool: "npm",
+        kind: KIND_CACHE,
+        label: "npm 缓存",
+        verdict: VERDICT_REDOWNLOAD,
+        env_keys: &["npm_config_cache"],  // :179
+        cmd: &["config", "get", "cache"], // :181
+        read: CmdRead::FirstLineGuarded,
+        fallback: Fallback::LocalAppDataJoin(&["npm-cache"]), // :184
+    },
+    DirRule {
+        tool: "npm",
+        kind: KIND_CACHE,
+        label: "全局包目录",
+        verdict: VERDICT_CAUTION, // 旧仓注(:191):删=全部 npm 全局 CLI 陪葬
+        env_keys: &[],
+        cmd: &["root", "-g"], // :187
+        read: CmdRead::FirstLineGuarded,
+        fallback: Fallback::ExeDirJoin(&["node_modules"]), // :189-190
+    },
+    // pnpm:resolvePnpm(diskusage.go:195-202)
+    DirRule {
+        tool: "pnpm",
+        kind: KIND_CACHE,
+        label: "pnpm 内容库",
+        verdict: VERDICT_CAUTION, // :199 注:硬链断链要命,清理走 pnpm store prune
+        env_keys: &[],
+        cmd: &["store", "path"], // :196
+        read: CmdRead::FirstLineGuarded,
+        fallback: Fallback::LocalAppDataJoin(&["pnpm", "store"]), // :198
+    },
+    // python:resolvePython(diskusage.go:204-211)
+    DirRule {
+        tool: "python",
+        kind: KIND_INSTALL,
+        label: "Python 安装目录",
+        verdict: VERDICT_KEEP,
+        env_keys: &[],
+        cmd: &[],
+        read: CmdRead::FirstLineGuarded,
+        fallback: Fallback::ExeDir, // :205
+    },
+    DirRule {
+        tool: "python",
+        kind: KIND_CACHE,
+        label: "pip 缓存",
+        verdict: VERDICT_REDOWNLOAD,
+        env_keys: &[],
+        cmd: &["-m", "pip", "cache", "dir"], // :206
+        read: CmdRead::FirstLineGuarded,
+        fallback: Fallback::LocalAppDataJoin(&["pip", "Cache"]), // :208
+    },
+];
+
+/// 某工具的目录规则(按表序)。
+pub fn disk_rules_for(tool: &str) -> Vec<&'static DirRule> {
+    DISK_RULES.iter().filter(|r| r.tool == tool).collect()
+}
+
+/// resolvers 家数单源(hanxi `diskusage.go:76-85` 八家;omp/protoc 无规则 = 旧仓 map 里没有)。
+pub const DISK_RULE_TOOLS: &[&str] = &[
+    "dotnet", "git", "go", "java", "node", "npm", "pnpm", "python",
+];
+
+/// 整场/单目录预算(旧仓口径不许漂:`diskusage.go:47` 8s、`diskusage_service.go:16` 30s、
+/// 推导命令 5s 子超时 `defaultRun:331-333`)。**度量住在装配根**,常量在此单源供判据对照。
+pub const DISK_DIR_BUDGET_MS: u64 = 8_000;
+pub const DISK_SCAN_BUDGET_MS: u64 = 30_000;
+pub const DISK_CMD_SUB_BUDGET_MS: u64 = 5_000;

@@ -271,6 +271,9 @@ TTB 本轮只交声明面 + 离线判据，两个动作一律 `Unwired` 并点�
 | 9 | ~~tag 形状闸~~ **已办结（`48aa076`）**：实装 = `Spec::tag_glob: Option<String>`，语法**逐字复用 `Channel::tag_glob` 那枚 `glob_match`**（没有第二套匹配语义）；固定序 预发布 → 形状；出局必须带拒因 `TagShape`，不是静默少一条；消费点同上。**第一个消费者 = piclite（`None`，实测三闸淘汰 0 条 ⇒ 零差异账）**；crossdesk 才是预定要开 `Some` 的那一家（上游有一条挂 528 枚资产的滚动 `latest`，D59） | 已实装 | 有 | 原受害面已消；**在册无一家开 `Some`**（同上全表扫） |
 | 10 | `AssetRule::pick` 单遍"版本必须在名里" —— **半办结（2026-12-07 03:00 主会话）**：**piik 半边已修**，**windterm 半边明确不修**（见下）。实装 = 新增独立形制 `AssetRule::PortableZipBareName { pattern }`（`bg-artifact/src/spec.rs`），`pick` 走两遍：**第一遍一位不松**（glob ∧ 名字含版本段），落空才走第二遍纯 glob；**第二遍只在无通配符的精确名上走**（`!pat.contains('*') && !pat.contains('?')` 当场判）。为什么单开形制而不是给 `PortableZip` 加 `version_gate` 开关：加字段要动全部在册 spec 字面量（今晚真踩过一次，整树红约 20 分钟、四家停摆），而"版本必须在名里"对绝大多数上游正是**防错版硬门**；默认档零差。为什么不放宽 windterm：它 pattern 带 `*`，兜底会把 `WindTerm_2.6.0_Prerelease_11_…` 选成稳定版——hanxi 靠 regex 的 `[\d.]+` 段天然挡掉（`remote.go:128-129`），引擎只有 glob 挡不住；**正解 = 引擎侧新增一枚资产名收紧位（等价 regex/版本相等闸），这条账仍挂着**，也不许拿 `min_version` 冒充该闸（那是功能断层语义） | 已实装 | 有，两处判据：① 引擎侧 `spec.rs::tests::bare_name_variant_falls_back_only_after_a_strict_first_pass` 4 段（第一遍优先 / 带 `*` 不许兜底 / 精确裸名兜中 / **默认档零差不许放宽**）—— 这条是**当场抓住实现错误**的产物：第一版把 `bare_name` 短路进第一遍，于是 `app-9.9.9.zip` 被选成 `2.9.0` 的资产，判据直接把它按住；② 方言侧 `piik_spec.rs::bare_asset_name_defeats_pick_but_not_the_glob` 口径已翻（原来钉"恒 `None`＝拦路石"，现钉"第二遍兜中"并保留"命中名确实不含版本段"的证据）。原 `fetch.rs:1652 pick_requires_version_in_name` 钉的是默认档，未动、仍绿 | windterm 三个版本（2.3.0/2.4.0/2.6.0）**今天仍装不了**（受害面不变，理由与正解已钉在 `windterm/spec.rs:75-87` 与判据里）；piik 远程下载链**不再全哑**（51/53 条 release 的裸名资产现在挑得中）。实测：`cargo test -q -p bg-artifact` **138 绿**、`-p bg-modules --lib` 15 绿、`--test piik_spec` **17 绿**、`--test windterm_spec` **29 绿** |
 
+| 11 | `bootstrap::run_capped` 的**超时那一支谎报成功**：注释写着"timed_out 这一位必须带出去"，代码实际 `return Ok((true, String::new()))` ⇒ 调用方（`EnvDetectProbe::run_version` / `git_config`）把"15 秒没回"读成"跑成了、没话说"，`git_config` 那支还会把它折进 `G::Ok("")` | 已实装（缺陷在实装里） | 有：envcheck 检测半边的版本格与 git 配置格都吃它 | 屏上表现是"版本空白"而不是"探测超时"——正是 §0 禁句那一族。**修法**：签名改成带回 `timed_out` 位（或超时直接 `Err` 带 hanxi 式话术），要连 `envcheck_spec` 45 条一起复核，别只改装配根 |
+| 12 | `bootstrap::which_on_path` 的扩展名顺序先试**无扩展名**（`"" → .exe → .cmd → .bat`）：Node 在 Windows 同目录放 `npm`(sh 脚本)/`npm.cmd`/`npm.ps1`，拿到那个脚本就 `CreateProcessW` ⇒ `os error 193`（本机 2026-12-07 接线时当场撞到） | 已实装（顺序是缺陷） | 有：envcheck 检测半边与 npm 执行件都走它 | npm 一侧已由新落地的 `npm_executable()` 绕开（优先 `.cmd/.exe/.bat`，且 `.cmd/.bat` 经 `cmd /C`，同 hanxi `npmcmd.go:79-90`）；**其它工具仍可能踩**（凡 PATH 上有同名无扩展脚本的都可能）。修法与第 11 条同批：把优先级改成"可执行形制优先"，一次改完连检测判据一起复核 |
+
 **规矩**：以上任何一条写进台账或提交信息时，必须同时回答"实装了吗、谁在调用"。今晚已经三次
 靠这条抓出自己人的假话（`remove_cached` 注释说装配根已截获而实测零调用、`install_chain_wired`
 接完还返回 false、`ALL_COMPILED` 派生了但排除项仍手写）。
@@ -680,3 +683,40 @@ UTF-16 假设，且 fork 面变大）；② 全局快捷键 `Ctrl+Shift+D` 接�
 （上游姿势"覆盖 exe 保留 data"，百工按 `markeron_<ver>/` ⇒ 切版本 = 换配置）；
 ④ 厂商图标是否入库（上游 MIT 已实测，但 D31 那条红线口径是机主的话）；
 ⑤ `terminate_external` 这颗钮留不留（markeron 会真报 external，按全表判据它必须在册）。
+
+**⑩ envcheck 装与升接线（05:3x 主会话；在册 28 家不变，执行面从"缺件"变"能装能升"）**
+子任务交付 `envcheck/exec.rs`（npm 白名单装/升方言层，17 条新判据）+ `facts.rs` 的
+`NPM_CATALOG`（两条逐字对 hanxi `npmtool/catalog.go:25-28`）与 `DISK_RULES`（十五条目录规则 ×
+七字段逐字对 `diskusage/diskusage.go:139-263`）；`envcheck_spec` **45 绿**（含 13 条既有检测段一字未改）。
+主会话接线两枚 + 一处 async 修正：
+- `bootstrap::EnvNpmRunner`（`NpmExec` 实现）：10 分钟总预算（`npmcmd.go:18/:39`，**与只读探测的
+  15 秒空闲档故意不同**，理由写在注释里）、env 追加 `npm_config_progress=false`/`npm_config_fund=false`
+  （`:46-47`）、stdout+stderr 合并后**只留尾 1200B**（`:50-64`/`:93-120`，按字节切再退回 UTF-8 边界）、
+  四条失败话术逐字照抄（`:44`/`:60`/`:70`/`:73`）；**超时走 Err**，不跟着抄 `run_capped` 的假成功（见 §6.7 第 11 条）。
+- `wire_native` 注 `set_npm_exec` + `set_exec_gate_root`，注入计数 **16 → 18**；
+  `DiskProbe`/`UpstreamProbe` **仍不注入**（表已照一手做成 facts 单源，适配器还没写 ⇒ 保持缺件档，
+  `native_wiring` 里那条 `!has_disk() && !has_upstream()` 断言原样留着，不许"顺手注一个凭印象的实现"）。
+- `envcheck::rpc` 的 `npm.*` 一支改 `tokio::task::spawn_blocking`：装/升是**最长 10 分钟**的同步子进程，
+  绝不能在 async 任务上干等（会把这一家占住的 worker 整段锁死，别的模块回执排队）；
+  为此 `bg-modules/Cargo.toml` 把 tokio 从 dev-dependency 提为 dependency ——
+  **`gate(size)` 实测零增长**（tokio 本就被 bg-app/bg-process 链进产物，这一位不新增依赖闭包）。
+
+接线时当场撞到两条现行缺陷，都进了 §6.7 待办表（不是顺手改掉，是要连判据一起复核的活）：
+第 11 条 `run_capped` 超时谎报成功；第 12 条 `which_on_path` 先试无扩展名 ⇒ 拿到 Node 那个
+`npm` shell 脚本就 `CreateProcessW`，实测 `os error 193`「%1 不是有效的 Win32 应用程序」。
+npm 一侧由新写的 `npm_executable()` 绕开（`.cmd/.exe/.bat` 优先，`.cmd/.bat` 经 `cmd /C`，
+同 hanxi `npmcmd.go:79-90`）；其它工具仍可能踩，改法与第 11 条同批。
+
+实测（最后一次编辑后，含真机一档）：`cargo test -q -p bg-app --test native_wiring` **6 绿** ——
+其中新增断言 `npm_available()` 与测试侧**独立扫 PATH** 同值、`run(&["--version"])` 真跑一次
+（本机 Node v24.21.0，`E:\Program Files\nodejs\npm.cmd` 命中 ⇒ 走 `cmd /C` 档），
+失败话术必须逐字是 hanxi 那句；`-p bg-app --lib` 122 绿、`--test dispatch_offline` 5 绿、
+`--test settings_caps` 5 绿、`--test ui_navigation` exit=0；`-p bg-modules --lib` 30 绿、
+`--test envcheck_spec` **45 绿**、`spec_gates_default` 2 绿、`terminate_action` 11 绿；
+clippy bg-app/bg-modules（scoped）**0 条**；`cargo run -q -p xtask -- gate` → **`gate: ALL OK`**（零违规、零黄线）。
+
+**仍未做（如实）**：① `DiskProbe`/`UpstreamProbe` 适配器（表已就位，缺装配根那一半）；
+② npm 装/升**没有进度事件**（hanxi 有 `envcheck:npm-tool-*` 事件流，百工内核还没有子能力事件通道
+⇒ 屏上按下后要等终态，最长 10 分钟）；③ claude/codex 不在检测表 ⇒ 装完屏上看不到版本变化；
+④ omp 官方脚本装/更/修通道未派工（hanxi `service.go:426-544`）；⑤ 装/升与"卸"共用 `envcheck` 一枚键
+（机主只批了装/升；按 wsl 先例拆 `EnvcheckInstall`/`EnvcheckUpgrade` 需 bg-kernel 键表派工）。

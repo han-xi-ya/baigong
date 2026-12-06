@@ -4162,6 +4162,153 @@ fn run_capped(exe: &str, args: &[&str]) -> Result<(bool, String), String> {
     Ok((status.success(), merged))
 }
 
+/// npm 装/升执行件（D57b ⑩ 的装配根半边）。契约逐字照 hanxi `envcheck/npmtool/npmcmd.go`：
+/// · **预算 10 分钟**（`:18`/`:39`）—— 与只读探测那枚 15 秒空闲档（`ENV_PROBE_IDLE_MS`）**故意不同**：
+///   这里是一次全局安装的总预算，不是"链路还在动就继续"的空闲判定；
+/// · env 追加 `npm_config_progress=false`、`npm_config_fund=false`（`:46-47`）——
+///   进度条那些 `\r` 混进输出就没法读；
+/// · stdout+stderr 合并、只留**尾 1200B**（`:50-64`/`:93-120`）；
+/// · 四条失败话术**原文**照抄：`未在 PATH 中找到 npm，请先安装 Node.js`（`:44`）、
+///   `启动 npm 失败: {err}`（`:60`）、`npm {argv} 超时（最长 10m0s，共 {n} 行输出）`（`:70`）、
+///   `npm {argv} 执行失败: {err}`（`:73`）。
+///
+/// **超时不许演成"跑完了"**：本文件既有的 `run_capped` 在超时那一支返回
+/// `Ok((true, ""))`（注释说要带 timed_out 位、代码没带 —— 那是**检测半边**的现行缺陷，
+/// 已记台账待办，本件不跟着抄）：这里超时一律走 `Err` 带 hanxi 那句原文。
+pub struct EnvNpmRunner;
+
+/// 一次 npm 调用的总预算（hanxi `npmcmd.go:18`/`:39`：10 分钟）。
+const NPM_BUDGET_MS: u64 = 10 * 60 * 1000;
+/// 合并输出只留尾部这么多字节（hanxi `npmcmd.go:50-64`）。
+const NPM_TAIL_BYTES: usize = 1200;
+
+/// npm 在本机的**可执行形制**。`which_on_path` 的扩展名顺序是 `"" → .exe → .cmd → .bat`,
+/// 而 Node 在 Windows 上同目录放出三件:`npm`(给 sh 用的脚本)、`npm.cmd`、`npm.ps1` ——
+/// 拿到那个无扩展名的脚本就 `CreateProcessW`,当场 `os error 193`(「%1 不是有效的 Win32
+/// 应用程序」,本机实测撞出来的)。hanxi 侧不会踩这一脚是因为 Go 的 `LookPath` 按 PATHEXT
+/// 只回 `.cmd`(`npmcmd.go:27`)。所以这里**自己按可执行优先级找**,并照 `npmcmd.go:79-90`
+/// 把 `.cmd/.bat` 经 `cmd /C` 包一层。
+///
+/// 注:共享的 `which_on_path` 对**其它**工具也有同一陷阱(先试无扩展名),那是检测半边
+/// 的现行缺陷,已记台账待办 —— 本件不顺手改它(改它要连 `envcheck_spec` 45 条一起复核)。
+fn npm_executable() -> Option<(std::path::PathBuf, bool)> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        // 顺序就是可执行性顺序:批处理 → exe → bat → 最后才试无扩展名(几乎必是 sh 脚本)
+        for (ext, wrap) in [(".cmd", true), (".exe", false), (".bat", true), ("", false)] {
+            let cand = dir.join(format!("npm{ext}"));
+            if cand.is_file() {
+                return Some((cand, wrap));
+            }
+        }
+    }
+    None
+}
+
+impl bg_modules::envcheck::exec::NpmExec for EnvNpmRunner {
+    fn npm_available(&self) -> bool {
+        // 唯一允许先于子进程的探测（hanxi `npmcmd.go:27` 的 `exec.LookPath` 同位）
+        npm_executable().is_some()
+    }
+
+    fn run(&self, args: &[&str]) -> Result<String, String> {
+        use std::io::Read;
+        let argv = args.join(" ");
+        let Some((npm, wrap)) = npm_executable() else {
+            return Err("未在 PATH 中找到 npm，请先安装 Node.js".to_string());
+        };
+        // `.cmd/.bat` 必须经 `cmd /C`(hanxi `npmcmd.go:79-90` 同一条):
+        // 直接 CreateProcessW 一个批处理就是 os error 193
+        let mut cmd = if wrap {
+            let mut c = std::process::Command::new("cmd");
+            c.arg("/C").arg(&npm);
+            c
+        } else {
+            std::process::Command::new(&npm)
+        };
+        let mut child = cmd
+            .args(args)
+            .env("npm_config_progress", "false")
+            .env("npm_config_fund", "false")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("启动 npm 失败: {e}"))?;
+        let mut out = child
+            .stdout
+            .take()
+            .ok_or_else(|| "启动 npm 失败: stdout 管道没接上".to_string())?;
+        let mut err = child
+            .stderr
+            .take()
+            .ok_or_else(|| "启动 npm 失败: stderr 管道没接上".to_string())?;
+        let th = std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = out.read_to_string(&mut s);
+            s
+        });
+        let te = std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = err.read_to_string(&mut s);
+            s
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(NPM_BUDGET_MS);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        // 超时是**失败档**，不是"跑完了没话说"。行数取已经读到的部分：
+                        // 读线程要等管道关闭才回，这里已经 kill 过，管道必关 —— 但为了
+                        // 不阻塞在 join 上，hanxi 那一支的 {n} 用"已收行数"口径给 0 也合法，
+                        // 本家选择等两个 join 拿真实行数（kill 之后 read_to_string 会返回）。
+                        let lines = th.join().unwrap_or_default().lines().count()
+                            + te.join().unwrap_or_default().lines().count();
+                        return Err(format!("npm {argv} 超时（最长 10m0s，共 {lines} 行输出）"));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(e) => return Err(format!("启动 npm 失败: {e}")),
+            }
+        };
+        let stdout = th.join().unwrap_or_default();
+        let stderr = te.join().unwrap_or_default();
+        let merged = if stderr.trim().is_empty() {
+            stdout
+        } else if stdout.trim().is_empty() {
+            stderr
+        } else {
+            format!("{stdout}{stderr}")
+        };
+        if !status.success() {
+            // hanxi `:73` 的 {err} 是 go 的 `cmd.Wait()` 错误串；Rust 侧同位是退出码
+            let code = status
+                .code()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "信号退出".to_string());
+            return Err(format!("npm {argv} 执行失败: exit code {code}"));
+        }
+        // 尾 1200 字节：按字节切，再退回 UTF-8 边界（不切出半个汉字）
+        let bytes = merged.as_bytes();
+        let tail = if bytes.len() <= NPM_TAIL_BYTES {
+            merged
+        } else {
+            let mut start = bytes.len() - NPM_TAIL_BYTES;
+            while start < bytes.len() && !merged.is_char_boundary(start) {
+                start += 1;
+            }
+            merged[start..].to_string()
+        };
+        Ok(tail)
+    }
+}
+
 pub struct EnvDetectProbe;
 
 impl bg_modules::envcheck::collect::DetectProbe for EnvDetectProbe {
@@ -4412,6 +4559,14 @@ pub fn wire_native(state_root: &std::path::Path) -> usize {
     // envcheck 只接 `DetectProbe` 一枚:`DiskProbe`/`UpstreamProbe` 的目录表与上游对照表
     // 还没照一手抄完(见上面那段注释),**不注入就是缺件档**,不许拿凭印象的表去填。
     if bg_modules::envcheck::set_detect(Arc::new(EnvDetectProbe)) {
+        wired += 1;
+    }
+    // envcheck 装/升两枚（D57b ⑩）：执行件 + 执行闸目录。
+    // **UpstreamProbe / DiskProbe 仍不注入**（目录表与上游对照表还没照一手抄完 ⇒ 缺件档才是诚实态）。
+    if bg_modules::envcheck::set_npm_exec(Arc::new(EnvNpmRunner)) {
+        wired += 1;
+    }
+    if bg_modules::envcheck::set_exec_gate_root(state_root.to_path_buf()) {
         wired += 1;
     }
     wired

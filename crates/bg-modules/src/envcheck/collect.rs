@@ -780,12 +780,12 @@ fn missing_upstream() -> Vec<&'static str> {
 }
 fn missing_disk() -> Vec<&'static str> {
     vec![
-        "dirstats 式预算限流目录度量（旧仓 hanxi/packages/go/dirstats）",
-        "目录推导:env 读取 + 工具自述命令（go env / npm config get cache …）",
+        "dirstats 式预算限流目录度量(每目录 8s/整场 30s,旧仓 diskusage.go:47 + diskusage_service.go:16;预算常量单源 facts::DISK_*_BUDGET_MS)",
+        "目录推导:按 facts::DISK_RULES 单源三档取数(env 读取 → 工具自述命令[5s 子超时,cmd /C 藏窗] → fallback 配方)",
     ]
 }
 
-/// 采集计划(纯数据施工单):探测器表 + 三枚接缝 + 词表,装配根与后续波都读这一份。
+/// 采集计划(纯数据施工单):探测器表 + 三枚只读缝 + 执行档词表 + 目录表,装配根与后续波都读这一份。
 pub fn plan() -> Value {
     json!({
         "detectors": DETECTORS.iter().map(|d| json!({
@@ -801,17 +801,43 @@ pub fn plan() -> Value {
         "relations": ["unknown", "not-installed", "latest", "update-available", "ahead"],
         "verdicts": [facts::VERDICT_KEEP, facts::VERDICT_RECOMMENDED, facts::VERDICT_REDOWNLOAD, facts::VERDICT_CAUTION],
         "seams": { "detect": missing_detect(), "upstream": missing_upstream(), "disk": missing_disk() },
+        "diskRules": facts::DISK_RULES.iter().map(|r| json!({
+            "tool": r.tool,
+            "kind": r.kind,
+            "label": r.label,
+            "verdict": r.verdict,
+            "envKeys": r.env_keys,
+            "cmd": r.cmd,
+        })).collect::<Vec<_>>(),
+        // 执行档(D57b ⑩)施工单:两颗动词 + 白名单目录 + 闸与单槽口径。
+        "exec": {
+            "verbs": crate::envcheck::spec::EXEC_VERBS,
+            "catalog": facts::NPM_CATALOG.iter().map(|t| json!({
+                "id": t.id, "display": t.display, "package": t.package,
+            })).collect::<Vec<_>>(),
+            "argv": ["install", "-g", "<catalog-package>@latest"],
+            "stages": super::exec::STAGES,
+            "gate": "每动词现调 bg_kernel::capswitch::check(state_root, Capability::Envcheck)(Tier::Mutate,键 envcheck),无缓存",
+            "slot": "npm 全局树同一时刻仅支持一个操作(hanxi manager.go:100-113 同式)",
+            "irreversible": super::exec::CANCELLATION_NOTE,
+            "wired": {
+                "npm_exec": super::has_npm_exec(),
+                "gate_root": super::EXEC_GATE_ROOT.get().is_some(),
+            },
+        },
     })
 }
 
-/// 敏感面声明:探测零出网;官网查询出网(注入件负责);git 配置含凭据 ⇒ 必脱敏。
+/// 敏感面声明:探测零出网;官网查询出网(注入件负责);git 配置含凭据 ⇒ 必脱敏;
+/// 执行档改本机(npm 全局树),过 envcheck 闸才动。
 pub fn sensitivity() -> Value {
     json!({
-        "detect": "本地探测只读:LookPath + 一次性版本命令(隐藏窗口、不提权、不装任何东西)",
+        "detect": "本地探测只读:LookPath + 一次性版本命令(隐藏窗口、不提权,不改本机任何东西)",
         "gitConfig": "全局配置逐条脱敏(token/内嵌凭据 URL/Authorization 头/proxy/秘密后缀键名 → [已脱敏]),原值不出模块",
         "upstream": "官网版本查询需出网,取数件住装配根;未注入时那一格走缺件档,不当成『没有新版』",
         "disk": "空间家底只度量目录占用(字节数/文件数/是否截断),不读文件内容、不做任何删除或清理",
-        "note": "本模块是探测半边(D57a ⑨):装/升/卸一个动词都不声明(D57b:卸未批即不做也不出入口)",
+        "exec": "npm.install/npm.upgrade 改本机:白名单内经 npm 全局装/升(隐藏窗口、不提权、无取消通道);包名/版本/路径不进参数,registry 与凭据走机主 npm 自身配置",
+        "note": "本模块=检测半边(D57a ⑨)+ 装/升执行半边(D57b ⑩):写动词只有 EXEC_VERBS 两颗;未批准的动作族在声明面零登记、零出入口",
     })
 }
 

@@ -20,17 +20,22 @@
 //! (envcheck 探测的是**别人的**已装工具,自己不落位、不托管任何进程);目录/搜索/导航读
 //! `CatalogEntry` 与 Spec 无关,所以 B 路对共享契约零改动。
 //!
-//! # 红线①:**装/升/卸一颗动词都不出现,连 Unwired 都不标**(任务书三条最容易出事之一)
+//! # 红线①(D57b ⑩ 派工后的口径):装/升进执行档,卸仍一个字都不许出现
 //! 旧仓 `service.go:426-544` 有 omp 官方装/更/修/卸、`:621-648` 有 npm 装升卸、
-//! `catalog.go:128` 原句有"一键安装/升级/卸载"。D57b 只批"装/升"(第⑩档今晚不碰),
-//! **"卸"未批即不做也不出入口**(DECISIONS D57b/MODULES.md:158)。于是:
-//! - 声明面动词表 [`QUERY_VERBS`] 零个 install/update/uninstall;
-//! - 不建 `EXEC_VERBS` 之类的"预留"表(portkill 有执行档表是因为整个 portkill 已批、
-//!   分批交付;**本家装升未派工、卸未批**,没有可预留的命名空间);
-//! - 未接线档只出现在**接缝**层(DetectProbe/UpstreamProbe/DiskProbe 三条只读链),
-//!   绝不给"安装未接线"这种入口;
+//! `catalog.go:128` 原句有"一键安装/升级/卸载"。D57b 批"装/升"并已派工(第⑩档),
+//! **"卸"未批 ⇒ 不做、不预留、不出入口**(DECISIONS D57b/MODULES.md:158)。于是:
+//! - 查询动词表 [`QUERY_VERBS`] 依旧零个写动词(探测半边语义一字未动,层2/层3 判据原样成立);
+//! - 执行动词表 [`EXEC_VERBS`] **只有两颗**:`npm.install`/`npm.upgrade`(词源逐字对
+//!   hanxi `manager.go:22-23` kindInstall/kindUpgrade;**第三条 kindUninstall(`manager.go:24`)
+//!   不进表、不预留**);裸 `install`/`upgrade`/`uninstall` 一类仍吃 unknown-method(层2判据);
+//! - omp 官方脚本通道(hanxi `service.go:426-460` `InstallOmpOfficial`/`UpdateOmpOfficial`/
+//!   `RepairOmpOfficial`)不在本波派工单 ⇒ 零登记(`FORBIDDEN_DECLARATIONS` 继续钉死
+//!   `omp_install`/`omp_update` 一类旧名);
+//! - 未接线档在**接缝**层(四枚 trait),`npm.*` 缺件走 `exec.rs` 结构化 unwired 拒档,
+//!   绝不谎报已装/已升;
 //! - [`FORBIDDEN_DECLARATIONS`] + [`HOSTED_ONLY_VERBS`] + [`facts::FORBIDDEN_CLAIMS`]
-//!   三层机械钉死(判据 `tests/envcheck_spec.rs`)。
+//!   三层机械钉**原样保留**(检测半边判据不许改;完成式话术只在执行档真终态出现,
+//!   双向钉法见 `tests/envcheck_spec.rs` 执行段头注)。
 //!
 //! # 描述裁剪(偏离 registry.rs:28-50 口径的一处,原文进汇报)
 //! 旧仓原句"…查询官网版本，并对 Claude Code、Codex 等 npm 全局工具一键安装/升级/卸载；…"
@@ -78,9 +83,10 @@ pub const HOSTED_ONLY_VERBS: &[&str] = &[
 /// - `tools.detect` —— 已装/版本/本地路径({name} 单工具、缺省全表);
 /// - `git.config` —— git 全局配置脱敏查看;
 /// - `upstream.query` —— 官网版本关系(出网,注入件负责;未注入走缺件档);
-/// - `disk.usage` —— 空间家底(落盘目录度量,注入件负责);
+/// - `disk.usage` —— 空间家底(落盘目录度量,注入件负责;目录表单源 `facts::DISK_RULES`);
 /// - `env.plan` / `env.sensitivity` —— 施工单 / 敏感声明。
-///   **零个 install/update/uninstall**:装/升未派工、卸未批 ⇒ 没有可登记、可预留、可拒的动词。
+///   **查询表内零写动词**:装/升住在 [`EXEC_VERBS`](D57b ⑩ 已派工,单独一颗都不混进只读面);
+///   卸=未批 ⇒ 任何表里都没有它。
 pub const QUERY_VERBS: &[&str] = &[
     "tools.detect",
     "git.config",
@@ -89,6 +95,14 @@ pub const QUERY_VERBS: &[&str] = &[
     "env.plan",
     "env.sensitivity",
 ];
+
+/// 本家执行面(D57b ⑩:已批"装/升"):两颗动词、一条链
+/// (形状闸→能力闸→白名单→缝→在场性→单槽→现跑,全在 `exec.rs`,序即红线)。
+/// - 键名 `envcheck`(hanxi 装升卸族整族一个键;子能力拆键归 bg-kernel R 条目,同 wsl 先例);
+/// - 词源:hanxi `service.go:621` `InstallNpmTool` / `:632` `UpgradeNpmTool` 两颗
+///   (第三条 `UninstallNpmTool:641` **不进表**);
+/// - 闸:每动词**现调** [`crate::envcheck::exec`] 的 gate_decision,无缓存,拒因原文上屏。
+pub const EXEC_VERBS: &[&str] = &["npm.install", "npm.upgrade"];
 
 /// 本家**一个都不许出现**的装/升/卸话术与动作动词(红线①;三层机械钉的词源之二)。
 /// 比 sysinfo/portkill 的表更宽:装、升、卸、更、修、PATH 写回、以及它们的中文动词形态,
@@ -109,11 +123,12 @@ pub const FORBIDDEN_DECLARATIONS: &[&str] = &[
     "reveal",
 ];
 
-/// 本家查询面**只有只读**判据的落实点:没有"写动作登记但拒执行"这一档
-/// (sysinfo 有 purge.*、portkill 有 kill.* 是因为它们有**已批准的**执行档要分批接;
-/// 本家装/升未派工、卸未批 ⇒ 连登记位都不开,免得像"顺手加一颗钮")。
+/// 本家查询面**只有只读**判据的落实点:写动作**只登记在 [`EXEC_VERBS`] 的两颗**,
+/// 且每颗都要过 capswitch 闸(`Capability::Envcheck`,`Tier::Mutate`,键 "envcheck")。
+/// (sysinfo 有 purge.*、portkill 有 kill.* 同理:登记位只开给**已批准的**动作族;
+/// 卸未批 ⇒ 连预留位都不开,免得像"顺手加一颗钮")。
 pub const WRITE_SURFACE_NOTE: &str =
-    "写半边(装/升=D57b 已批未派工;卸=未批)在检测半边零登记、零出入口、零话术";
+    "写半边(D57b ⑩ 已派工):装/升=exec.rs 两颗动词、每动词现调 envcheck 闸、白名单当场拒、缺件绝不谎报;卸=未批 ⇒ 零登记、零出入口、零话术";
 
 /// 自建模块的声明面(逐位对齐 sysinfo/portkill,每个托管对应物都带一句为什么不适用)。
 #[derive(Debug, Clone)]
@@ -175,12 +190,12 @@ pub static DECL: std::sync::LazyLock<NativeDecl> = std::sync::LazyLock::new(|| {
     upstream: "无上游安装：本家探测这台机器已装的开发工具链；官网版本查询经装配根注入件出网",
     proof: "不适用：没有安装态可证（探测的是别人装的软件，IsInitialized 恒真）",
     process: "不适用：版本命令是一次性子进程（跑完即走、隐藏窗口、不提权），本家不托管常驻进程",
-    residue: "无：只读探测，不写注册表、不落盘、不清理任何东西",
+    residue: "探测面零残留(无):只读、不写注册表、不落盘;npm 装/升的产物 = 机主 npm 自己写 %AppData%\\npm 与全局 node_modules(本档不清理、无除残留入口)",
     cache: "探测无缓存：每次查询重新跑；官网版本由注入件自带 TTL，不属本 crate",
-    progress: "不适用：探测/查询为秒级一次性任务（旧仓 5s/12s/30s 预算封顶），无在途态",
-    cancel: "不适用：DetectAll 无取消面可参照（一次性同步探测，service.go:83）",
-    gate: "不适用（只读档，D58 永不被闸）：出网官网 GET 亦按只读处理，闸门属写动作那波",
-    license: "无关再分发：不装东西、不携带厂商图标；要披露的是 git 配置可能含凭据（必脱敏）与本机工具路径",
+    progress: "细粒度进度不适用:探测/查询为一次性任务(旧仓 5s/12s/30s 预算封顶);npm 装/升走同步回执(受理+事件流不在本波,10 分钟预算在执行件封顶)",
+    cancel: "探测的取消不适用(DetectAll 无取消面,service.go:83);npm 装/升段**一经发起即不可取消**——本档无取消通道,回执恒带 cancellable:false,如实声明不做伪承诺",
+    gate: "只读动词永不被闸(D58);npm.install/npm.upgrade 每动词现调 capswitch::check(state_root, Capability::Envcheck)(Tier::Mutate,键 envcheck),无缓存、拒因原文上屏",
+    license: "图标与 D31 无关:本家不携带厂商二进制/图标;npm 装/升只代跑机主自己的 npm(目标包的许可归上游,经公共 registry.npmjs.org 通道,hanxi npmregistry/remote.go:19 同钉)",
     icon_track: "i:wrench", // module.go + navigation.ts:320 两证
     icon_gap: "wrench 不在百工矢量字形池（button.slint 实测 23 枚无 wrench）：屏上今天回落 i:box，补字形或承认回落待裁",
     nav_id: "envcheck-main",

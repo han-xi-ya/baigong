@@ -13,6 +13,10 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 async-trait = { workspace = true }
 inventory = { workspace = true }
+# 只为 `envcheck` 的 npm 装/升一档：那是最长 10 分钟的同步子进程，绝不能在 async 任务上干等
+# （hanxi `npmtool/npmcmd.go:18/:39` 的预算）。tokio 本来就被 bg-app/bg-process 链进产物，
+# 这一位不新增依赖闭包 —— `gate(size)` 实测为零增长（见 MODULES §7.4）。
+tokio = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

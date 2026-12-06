@@ -67,10 +67,10 @@ fn assembly_root_injection_takes_effect_exactly_once() {
     let b = bootstrap::wire_native(&root);
     assert_eq!(
         (a, b),
-        (16, 0),
-        "十六枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举 / 环境探测 / \
+        (18, 0),
+        "十八枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举 / 环境探测 / \
          出口诊断 / 出口闸目录 / WSL 列表 / WSL 启停 / WSL 闸目录 / 局域网探测 / 局域网闸目录 / \
-         局域网本机网段 / 端口扫描闸目录 / 端口扫描本机网段),\
+         局域网本机网段 / 端口扫描闸目录 / 端口扫描本机网段 / npm 执行件 / 执行闸目录),\
          拿到 {a}/{b} —— 第二次还回非零就是静默换引擎,第一次回不满就是有接缝没接上"
     );
     assert!(
@@ -124,6 +124,53 @@ fn assembly_root_injection_takes_effect_exactly_once() {
         !bg_modules::envcheck::has_disk() && !bg_modules::envcheck::has_upstream(),
         "disk/upstream 未取证前必须保持未接线(缺件档才是诚实态)"
     );
+
+    // ── envcheck 装/升的执行件(D57b ⑩,2026-12-07 主会话接线)──
+    use bg_modules::envcheck::exec::NpmExec as _;
+    // 两条都是"接线本身"的事实;白名单闸与参数形状闸在 `bg-modules/tests/envcheck_spec.rs`
+    // 已由子任务钉死,这里不抄第二份。
+    assert!(
+        bg_modules::envcheck::has_npm_exec(),
+        "npm 执行件必须真接上:没接上屏上就是 unwired 缺件档"
+    );
+    // ① `npm_available()` 与**测试自己扫一遍 PATH** 的答案同值:屏上"缺 npm"那一档说的事,
+    //    必须和这台机器的事实一致,不许两处各判一次各说一套(装配根的 `which_on_path` 与
+    //    测试侧独立实现撞对,漂了就是当场红)
+    let found = std::env::var_os("PATH")
+        .map(|path| {
+            std::env::split_paths(&path).any(|dir| {
+                !dir.as_os_str().is_empty()
+                    && ["npm", "npm.exe", "npm.cmd", "npm.bat"]
+                        .iter()
+                        .any(|n| dir.join(n).is_file())
+            })
+        })
+        .unwrap_or(false);
+    assert_eq!(
+        bg_app::bootstrap::EnvNpmRunner.npm_available(),
+        found,
+        "装配根的 npm 探测与 PATH 实扫不一致:屏上会指错方向"
+    );
+    // ② 可用性必须与 ① 一致:能探到就跑得回东西(这里只打 `--version`,一个字都不装);
+    //    探不到就必须逐字是 hanxi `npmcmd.go:44` 那句 —— 缺件话术不许被折成"执行失败"或空 Ok
+    match bg_app::bootstrap::EnvNpmRunner.run(&["--version"]) {
+        Ok(text) => {
+            assert!(found, "跑回了版本却探不到 npm:两档自相矛盾");
+            assert!(
+                !text.trim().is_empty(),
+                "Ok 档给空串 = 把\"跑过\"演成\"跑成\""
+            );
+            // 尾 1200B 契约(npm --version 只有几十字节,这条钉的是"以后长输出也不整份上屏")
+            assert!(text.len() <= 1200, "输出尾部预算没生效:{}", text.len());
+        }
+        Err(e) => {
+            assert!(!found, "PATH 里有 npm 却报失败:{e}");
+            assert_eq!(
+                e, "未在 PATH 中找到 npm，请先安装 Node.js",
+                "缺 npm 必须逐字用 hanxi `npmcmd.go:44` 那句,不许自造话术:{e}"
+            );
+        }
+    }
 }
 
 /// envcheck 探测件的真机判据(**只读**:只跑 `<tool> --version` 一类自报版本,零写、零安装、零出网)。
