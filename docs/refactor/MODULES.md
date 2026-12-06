@@ -979,3 +979,39 @@ kind=1/2 各走各位）；`lan`/`portscan` 的扫描动作今天没有 confirm 
 | 7 | **fileshare ⑧** | 要新增 HTTP 服务端 + 内嵌资源（D66 待裁），整家未开工 **服务端代价已实测（DECISIONS §49）：A `tiny_http` +0.36 MiB/6 枚依赖（无 multipart）；B `axum`+multipart +0.65 MiB/61 枚锁定。** | 裁 D66；批了再派，别半路加依赖 |
 | 8 | **内存这一格** | 今晚两次 `cargo xtask perf` 都 SKIP（机主实例占互斥体），**没有新读数** | 机主退出旧实例后跑一次 `cargo xtask perf`；29 家之后的第一个内存基线 |
 | 9 | **真屏验收** | 今晚所有屏面改动（D69 行内钮、D73 确认框、wsl/lan/portscan/envcheck 页）都只有离线判据，**没在真屏看过**（档案 #47 同族） | 机主在场时开一次百工，逐屏看：wsl 列表 + 启停 + 停止确认框、局域网扫描、端口扫描计划屏、envcheck 装升与家底、设置页 13 行（含 wsl 两枚新键与那枚墓碑） |
+
+### 7.7 heukms 入库（05:54，D52 批 G-3b）：在册 29→30 家，远程链按缺口如实登记
+
+**这家是什么**：HEU KMS 激活工具的托管方言（默认隐藏、搜索可达，D6 的在册口径）。
+交付面 `crates/bg-modules/src/heukms/{facts,spec,mod}.rs`（方言层 193 行，闸 ≤300）+ `tests/heukms_spec.rs`（20 判据）。
+
+**三条红线都落成了判据，不是话术**：
+1. **不代跑激活**：三层扫（动作 id 词表 / 话术告示 / **序列化后的整张声明面**）零"已激活/激活成功/替你激活/一键激活/代激活"；
+   激活动作全部留在上游自己窗口里。反例突变：往声明面注入"一键激活" ⇒ 判据当场红。
+2. **远程链不通就说不通**：`AssetRule::PortableRar5` 是引擎在册形制（`bg-artifact/src/spec.rs:121`），
+   但**解包器缺**（D65）⇒ `facts::ENGINE_GAPS` 逐条 + 判据钉"缺口账不许被静默"，屏上不许出现"已装好/可自动安装"这类完成断言。
+   实测远程表：55 条 release 只有 **10 条**可自动安装（其余 21 条 rar 无官方摘要、24 条 zip 时代、2 条坏形状 tag）。
+3. **上游无 LICENSE 不许被抹成开源**：`license.note` 带一手取证（license 字段 null + /license 端点 404 +
+   仓库根只有两枚 PDF 与 19 字节 README），并写明"分发边界待机主裁"。
+
+**集成时抓到一条子任务没申报的闸**（逐条复跑的价值所在）：`spec_gates_default.rs:75` 全表扫当场红 ——
+heukms 把 `require_official_digest` 置 true 却没在 `TIGHTENED` 登记理由。已补登记：这是 hanxi 入列闸④
+「无官方摘要不入列表」的逐字对应（开闸 = 把 45 条挡在列表外，与 hanxi 同结果，不是百工自创门槛）；
+并且**写清 `tag_glob` 必须留 None**：`24.4.1RP`/`24.4.1Beta` 这类坏形状靠摘要闸出局，填 glob 会把拒因从
+"无摘要"改写成"形状不符"，机主看到的拒绝理由就与事实不符。
+
+**数量面（实测行号，别再引旧清单）**：`lib.rs` `pub mod` 31→32；`registry.rs:394/:601` 29→30；
+id 名单加 `"heukms"`；description 抽样加 `desc("heukms") == "托管 HEU KMS 激活工具"`（裁剪在本家多挡一件事：
+被裁掉的后半句含"纯 Go 解包"，那是 hanxi 的实现事实，百工没有 RAR5 解包器 ⇒ 照抄整句就是替不通的链路背书）；
+`host_view.rs` 假目录 HEUKMS 与真 ENTRY 逐字对齐（`name_cn "HEU KMS"→"HEU KMS Activator"`、aliases 空→7 枚）
+并从 `FAKE_ONLY` 摘掉 `"heukms"`；`dispatch_offline.rs:49` 29→30；`ui_navigation.rs:1698` `declaring+silent` 21→22。
+
+**实测（最后一次编辑后）**：bg-modules `--lib` 32 绿、`heukms_spec` 20 绿、`spec_gates_default` 2 绿、
+`terminate_action` 11 绿(+1 ignored)；bg-app `--lib` 126 绿、`native_wiring` 6 绿、`dispatch_offline` 5 绿、
+`settings_caps` 5 绿、`ui_navigation` exit=0；`clippy -p bg-modules -p bg-app --all-targets` 0 条；fmt 干净；
+`gate: ALL OK`。提交 `22fd2c9` 已推。
+
+**没做的（别当成做了）**：
+- heukms 的**真装/真卸/真启动一次都没跑** ⇒ "65.0.1 包内文件名形制"与"上游 PDF 许可条款内容"两格**未取证**；
+- **屏上没有 heukms 这一家**：它 `hidden=true`，只走搜索可达；要进导航得先裁"闭源无 LICENSE 的工具要不要摆在明面"；
+- 远程安装今天**点不动**（D65 未裁 ⇒ 三条路的代价在 DECISIONS §48/§51 量开，等机主选）。
