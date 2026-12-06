@@ -391,7 +391,7 @@ mod tests {
         let reg = Registry::from_inventory();
         let json = serde_json::to_value(reg.catalog()).unwrap();
         let arr = json.as_array().unwrap();
-        assert_eq!(arr.len(), 26);
+        assert_eq!(arr.len(), 27);
         for e in arr {
             let id = e["id"].as_str().unwrap();
             assert_eq!(
@@ -504,6 +504,11 @@ mod tests {
             desc("wsl"),
             "Windows Subsystem for Linux —— 本家仅列表与启停(首片)"
         );
+        // guoheview 按「：」裁到前段(catalog.go:201 长句里只有**一个**分隔符 = 首个「：」,
+        // 其后「官方发布接口版本管理、JobObject 托管启停与窗口唤起」是子功能列举 ⇒ 整段丢弃;
+        // 与 module.go:56 的 Info().Description 逐字相同 ⇒ 两处同源不分叉。被裁掉那半句恰好含
+        // "托管启停",而本家远程列表今天还接不通(ENGINE_GAPS 1/2)——口径又一次替未接线的功能挡了悬停谎报
+        assert_eq!(desc("guoheview"), "果核看图 GuoheView 极速 RAW 图片查看器");
         // recordly 按「：」裁到前段(catalog.go:465):其后「双通道版本管理、NSIS 静默安装、
         // JobObject 启停与窗口唤起」是子功能列举,整段丢弃(rufus/piik 同口径)
         assert_eq!(desc("recordly"), "托管开源录屏工具 Recordly");
@@ -579,9 +584,10 @@ mod tests {
             "wsl",
             "portscan",
             "recordly",
+            "guoheview",
         ] {
             assert!(reg.get(id).is_some(), "module {id} 未注册");
         }
-        assert_eq!(reg.len(), 26);
+        assert_eq!(reg.len(), 27);
     }
 }

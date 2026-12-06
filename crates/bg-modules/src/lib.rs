@@ -26,6 +26,10 @@ pub mod envcheck;
 pub mod crossdesk;
 pub mod flclash;
 pub mod frpc;
+// guoheview = 自建 JSON 发布接口首家(D56 批 G-2b,2026-12-07):stable/beta 两渠道、官方只给 MD5、
+// 便携 zip 解包 + 多实例无参拉起;远程链三条引擎阻塞(`Source::Channels` 未接线 / 无 JSON feed 解析器 /
+// `verify_file_digest` 不认 md5)与逐字段取证见 `guoheview/spec.rs` 头注与 `facts::ENGINE_GAPS`。
+pub mod guoheview;
 // lan = 自建轨道第六家(D57a ⑥):局域网在线设备发现;有界并发 64 + 可取消 + 范围红线(只许私网)。
 pub mod lan;
 // mangodisk = 裸 EXE 逐版改名 + 三枚三哈希首家(D52 批 C,2026-12-06):扫描/清理一律不代做,

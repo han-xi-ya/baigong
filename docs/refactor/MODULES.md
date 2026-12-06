@@ -544,3 +544,31 @@ clippy bg-artifact/bg-modules/bg-app（scoped）**0 条**；`gate` **ALL OK**。
 **若分发物要携带任何 Recordly 资产需另行批准**；② 实测 v2.0.0-beta 线起上游提供官方便携 zip
 （278 MB 级），改吃 zip 可绕开 NSIS 的注册表/快捷方式副作用，但会换掉"覆盖式单目录"语义——
 今天维持 NSIS（同 hanxi），翻不翻由机主定；③ 文件关联/录屏操作一概不接管（全程在 Recordly 自有窗口）。
+
+**批 G-2b guoheview 入库（05:1x 主会话；在册 27 家）——但它的远程链今天接不通，账要写清**
+子任务交付 `bg-modules/src/guoheview/{facts,spec,mod}.rs` + `tests/guoheview_spec.rs`
+（26 个测试函数 / **32 条判据**，反例自证：填 `require_official_digest=true`、把 `tree_prefix` 换成
+hanxi 下划线形、把 `open_repo` 换成设默认关联 ⇒ 5 条当场变红）。主会话代做注册：`lib.rs` 注册行、
+`registry.rs` 两处 26→27 + id 名单 + description 抽样（按「：」裁前段，长句只有一个分隔符）、
+`dispatch_offline` 26→27、`ui_navigation` 18→19（托管进程形态十五家）、`host_view` 假目录
+`GUOHEVIEW` + desktop 组名单。**图标轨不加臂**：hanxi Nav 图标是 `app:guoheview`，厂商图标入库受
+D31 约束且 `ui/**` 本批不在写入面 ⇒ 今天按 `_ => "i:box"` 回落，**如实回落，不假装登记过**。
+
+**这条必须写在显眼处（"已实施三问"里"谁在调用"这一问的答案是"没人"）**：
+guoheview 的**远程版本/下载链今天接不通**，三条引擎阻塞逐字记在 `facts::ENGINE_GAPS`，由判据
+`engine_gap_ledger_records_every_blocker` 钉住不许静默：
+1. `Source::Channels` 未接线（`bg-artifact/src/fetch.rs:298-307` 的注释早就点名"guoheview 型是第一个真消费者"）；
+   本家的发布面是**自建 JSON 接口两渠道**（stable/beta，至多两条、无历史），不是 GitHub releases，
+   拿 `Source::Github` 或 `Source::Site` 冒充就是把协议写错；
+2. 无 JSON feed 解析器（现有 `parse_site_page` 只扫 HTML `<a href>`）；要的形状是
+   `version + "." + version_code → Release{version, tag:"", assets[].digest:"md5:<hex>"}`；
+3. `verify_file_digest`（`fetch.rs:1614-1660`）只认 sha1/sha256，其余"未知算法 = 拒装" ⇒
+   官方只给 **MD5** 的这家今天要么不校验、要么装不了。
+另有四条实现缺口（唤窗 external 两支、`portable.ini` 补写、`Guard::with_detached` 装配根调用点、
+图标轨）在 D71 里等机主裁。**⇒ guoheview 现在的可用面 = 声明面 + 本地导入 + 已装档读；
+"从网上列版本并下载"这一格不许说成已做。**
+
+实测：`cargo test -q -p bg-modules --lib` 30 绿、`--test guoheview_spec` **32 绿**、
+`--test spec_gates_default` 2 绿、`--test terminate_action` 11 绿；`-p bg-app --lib` 121 绿、
+`--test dispatch_offline` 5 绿、`--test native_wiring` 6 绿、`--test ui_navigation` exit=0；
+clippy bg-modules（lib+guoheview_spec）与 bg-app（lib+tests）**0 条**；fmt 干净；`gate` **ALL OK**。

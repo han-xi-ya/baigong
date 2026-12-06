@@ -3252,6 +3252,30 @@ mod nav_presentation_tests {
         // 按「：」裁到前段(其后是子功能列举,整段丢弃;口径见 registry.rs 同处)
         description: "托管开源录屏工具 Recordly",
     };
+    const GUOHEVIEW: CatalogEntry = CatalogEntry {
+        id: "guoheview",
+        // 与真 ENTRY 逐字同值(bg-modules/src/guoheview/spec.rs 的 ENTRY;两证 catalog.go:200 +
+        // module.go:54 同值「果核看图」)
+        name_cn: "果核看图",
+        kind: KindTag::Hosted,
+        wave: 1,
+        // 首词恒为 id;MagicView 是**历史名**(module.go:1 包注「原 MagicView」),机主可能按旧名搜
+        aliases: &[
+            "guoheview",
+            "magicview",
+            "果核看图",
+            "果核",
+            "看图",
+            "guohe",
+            "kantu",
+            "图片查看器",
+        ],
+        hidden: false,
+        // 组归属两证:hanxi catalog.go:202 "desktop" + module.go:65 Nav GroupDesktop
+        category: "desktop",
+        // 按「：」裁到前段(长句只有一个分隔符,其后子功能列举整段丢弃;理由见 registry.rs 同处)
+        description: "果核看图 GuoheView 极速 RAW 图片查看器",
+    };
     const HEUKMS: CatalogEntry = CatalogEntry {
         id: "heukms",
         name_cn: "HEU KMS",
@@ -3300,6 +3324,7 @@ mod nav_presentation_tests {
             &WSL,
             &PORTSCAN,
             &RECORDLY,
+            &GUOHEVIEW,
             &HEUKMS,
             &TOYS,
         ]
@@ -3447,6 +3472,7 @@ mod nav_presentation_tests {
             by("desktop"),
             [
                 "airsnip",
+                "guoheview",
                 "mangodisk",
                 "nanazip",
                 "quicklook",
