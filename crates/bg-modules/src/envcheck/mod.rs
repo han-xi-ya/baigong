@@ -43,6 +43,7 @@ pub mod collect;
 pub mod exec;
 pub mod facts;
 pub mod spec;
+pub mod upstream;
 
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
