@@ -4265,6 +4265,209 @@ fn npm_executable() -> Option<(std::path::PathBuf, bool)> {
     std::env::var_os("PATH").and_then(|p| which_shape_in(&p.to_string_lossy(), "npm"))
 }
 
+// ── envcheck 官网对照适配器（D57a ⑨ 上半的装配根半边）──────────────────
+//
+// 解析层住在 `bg_modules::envcheck::upstream`（零 IO、零网络；六家的"什么算正式版"
+// 逐字对旧仓 `*version/remote.go`，判据在 `envcheck_upstream.rs`）。这一层只做旧仓里
+// 也归取数侧的三件事：**出网、TTL 缓存、失败降级**。规则一个字都不在这里重写。
+//
+// 缓存口径逐字对旧仓 `remoteversion/cache.go:10-11`（新鲜期 10 分钟，期内零网络）与
+// `:44-52`（过期后重取失败 ⇒ 回吐旧数据并把每行 `stale` 置真）；**从未成功过**才 Err。
+// 两档失败（Timeout / Failed 原文）都不许折成 `Ok(空)` —— 空列表在方言层会演成
+// "官网没有更新版"，那是红线③（`collect.rs:492-497` 的契约原文）。
+
+/// 官网 host 白名单：逐家一手对旧仓端点常量（本机 grep 出来的，不是记忆）——
+/// git=`api.github.com`(`gitversion/remote.go:16`)、go=`go.dev`(`goversion/remote.go:16`)、
+/// node=`nodejs.org` + `raw.githubusercontent.com`(`nodeversion/remote.go:18-19`)、
+/// python=`www.python.org` + `devguide.python.org`(`pythonversion/remote.go:18-19`)、
+/// dotnet=`builds.dotnet.microsoft.com`(`dotnetversion/remote.go:20`)、
+/// java=`api.adoptium.net` + `adoptium.net`(`javaversion/remote.go:17`)。
+/// 旧仓另外还出现过 `git-scm.com` / `dotnet.microsoft.com` 两枚**下载页** host
+/// （`gitversion/remote.go:17` 等）⇒ 一并列入，但 `upstream::plan` 今天不向它们发请求
+/// （下载页只作为常量下发给屏上"去哪下"那一格）。
+const UPSTREAM_ALLOWED_HOSTS: &[&str] = &[
+    "api.github.com",
+    "go.dev",
+    "nodejs.org",
+    "raw.githubusercontent.com",
+    "www.python.org",
+    "devguide.python.org",
+    "builds.dotnet.microsoft.com",
+    "api.adoptium.net",
+    "adoptium.net",
+    "git-scm.com",
+    "dotnet.microsoft.com",
+];
+
+/// 新鲜期：旧仓 `remoteversion/cache.go:11` `CacheTTL = 10 * time.Minute` 逐字等价。
+const UPSTREAM_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// 官网对照的出网件。缓存按工具分桶（旧仓 `Cache` 也是每家一枚），
+/// 同一颗 `Mutex` 兼当并发合并（旧仓全程持锁 ⇒ 同刻两个请求只发一趟网络）。
+#[derive(Default)]
+pub struct EnvUpstream {
+    cache: std::sync::Mutex<
+        std::collections::BTreeMap<
+            String,
+            (
+                std::time::Instant,
+                bg_modules::envcheck::collect::UpstreamView,
+            ),
+        >,
+    >,
+}
+
+impl EnvUpstream {
+    /// 新鲜期内的旧读数（期内**零网络**，与旧仓 `cache.go:36` 同判据）。
+    fn fresh(&self, tool: &str) -> Option<bg_modules::envcheck::collect::UpstreamView> {
+        let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, view) = guard.get(tool)?;
+        if at.elapsed() < UPSTREAM_TTL {
+            Some(view.clone())
+        } else {
+            None
+        }
+    }
+
+    /// 过期重取失败时的旧数据（`cache.go:44-52`：回吐旧数据，但每行必须标 stale）。
+    fn stale_copy(&self, tool: &str) -> Option<bg_modules::envcheck::collect::UpstreamView> {
+        let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, view) = guard.get(tool)?;
+        let mut v = view.clone();
+        for r in v.releases.iter_mut() {
+            r.stale = true;
+        }
+        Some(v)
+    }
+
+    fn remember(&self, tool: &str, view: &bg_modules::envcheck::collect::UpstreamView) {
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(tool.to_string(), (std::time::Instant::now(), view.clone()));
+    }
+
+    /// 一次出网：逐跳复验（scheme=https ∧ host 在白名单），失败原文透传。
+    fn get_one(&self, req: &bg_modules::envcheck::upstream::Request) -> Result<String, String> {
+        use bg_artifact::fetch::{http_get_text_pinned, GetFail};
+        // 接缝签名里没有 Cancel（`collect.rs:492-497` 的 `releases(tool)` 只有工具名）
+        // ⇒ 这一路今天**不可取消**，每颗新造一颗永不置位的 Cancel。这是有意的偏差，
+        // 已记在 §7.3：官网查询最长 12 秒×跳数，屏上"取消"对它暂不生效（不谎称生效）。
+        let cancel = bg_artifact::Cancel::default();
+        // UA 与 publicip 那族同源（`bootstrap.rs:4700` 用的就是这一枚）：分两枚就会
+        // 出现"诊断类源答得上、官网类源答不上"这种查不出原因的账。
+        match http_get_text_pinned(
+            &req.url,
+            &cancel,
+            req.max_bytes,
+            "curl/8.0.0",
+            UPSTREAM_ALLOWED_HOSTS,
+        ) {
+            Ok(text) => Ok(text),
+            Err(GetFail::Timeout) => Err(format!("官网查询超时：{}", req.url)),
+            Err(GetFail::Failed(detail)) => Err(format!("{detail}（源 {}）", req.url)),
+        }
+    }
+
+    /// 真取一趟：第一批端点 → 解析 → （java 的第二批）→ 本机线置顶 → 压平成接缝形状。
+    fn fetch(&self, tool: &str) -> Result<bg_modules::envcheck::collect::UpstreamView, String> {
+        use bg_modules::envcheck::collect::{Release, UpstreamView};
+        use bg_modules::envcheck::upstream as up;
+        let reqs = up::plan(tool);
+        if reqs.is_empty() {
+            // 未取证的家：宁可 Err，也不许顺手接上（判据 dispatch_refuses_sources_that_were_not_transcribed）
+            return Err(format!("{tool} 没有取证的官网端点表"));
+        }
+        let mut bodies = Vec::with_capacity(reqs.len());
+        for r in &reqs {
+            bodies.push(self.get_one(r)?);
+        }
+        let today = utc_today();
+        // 本机版本今天拿不到：接缝 `releases(tool)` 不带你装的是什么，而置顶需要它。
+        // ⇒ 传空串，`ordering::prioritize_local_line` 对解不出的本机线**不动顺序**
+        //（判据 `local_line_prioritization_moves_only_the_matching_channel` 钉着），
+        // 代价是"你装 1.25 线时把 1.26 排前面"这一条旧仓行为今天不复现 —— 记 §7.3，不装成已做。
+        let mut reading = up::parse(tool, &today, "", &bodies)?;
+        if let Some(features) = reading.pending.take() {
+            // java 的第二批：feature 线是第一批读出来的，端点按线派生。
+            let mut pages: Vec<(u64, String)> = Vec::with_capacity(features.len());
+            for f in &features {
+                let req = up::Request {
+                    url: up::java::feature_endpoint(*f),
+                    headers: up::java::HEADERS,
+                    max_bytes: up::java::PAGE_MAX_BYTES,
+                };
+                pages.push((*f, self.get_one(&req)?));
+            }
+            let borrowed: Vec<(u64, &str)> = pages.iter().map(|(f, b)| (*f, b.as_str())).collect();
+            reading.channels = up::java::channels(&borrowed)?;
+        }
+        up::ordering::prioritize_local_line(&mut reading.channels, "", tool);
+        Ok(UpstreamView {
+            releases: reading
+                .channels
+                .iter()
+                .flat_map(|c| c.releases.iter())
+                .map(|r| Release {
+                    version: r.version.clone(),
+                    published: r.published.clone(),
+                    stale: false,
+                })
+                .collect(),
+            fetched_at_ms: Some(epoch_ms()),
+        })
+    }
+}
+
+impl bg_modules::envcheck::collect::UpstreamProbe for EnvUpstream {
+    fn releases(&self, tool: &str) -> Result<bg_modules::envcheck::collect::UpstreamView, String> {
+        if let Some(view) = self.fresh(tool) {
+            return Ok(view);
+        }
+        match self.fetch(tool) {
+            Ok(view) => {
+                self.remember(tool, &view);
+                Ok(view)
+            }
+            Err(why) => match self.stale_copy(tool) {
+                // 过期 + 重取失败 = 旧数据带 stale 标记（旧仓 stale-if-error），
+                // 这不是"查询成功"，屏上必须能看出它是旧的
+                Some(stale) => Ok(stale),
+                None => Err(why),
+            },
+        }
+    }
+}
+
+/// UTC 今日 `YYYY-MM-DD`（旧仓各家按 `time.Now().UTC()` 判开线/收线与 eol 过期）。
+/// 手写 civil 算法（Howard Hinnant 的 days_from_civil 逆运算）而不引 chrono：
+/// 本仓零日期库依赖，为一枚日期串新引一整族是不成比例的代价。
+fn utc_today() -> String {
+    civil_from_days((epoch_ms() / 1000) / 86_400)
+}
+
+/// 纯函数：UTC epoch 天数 -> `YYYY-MM-DD`（判据直接钉已知日期，含闰日与世纪年）。
+fn civil_from_days(days: u64) -> String {
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 // ── envcheck 空间家底适配器（D57a ⑨ 第三枚接缝，D57b 收口）────────────────
 //
 // 目录表**单源在 `bg_modules::envcheck::facts::DISK_RULES`**（十五条 × 七字段逐字对
@@ -4902,6 +5105,12 @@ pub fn wire_native(state_root: &std::path::Path) -> usize {
     if bg_modules::envcheck::set_disk(Arc::new(EnvDiskProbe)) {
         wired += 1;
     }
+    // envcheck 的第三枚只读缝 `UpstreamProbe`（D57a ⑨ 上半，2026-12-07 接线）：
+    // 解析层六家已逐字取证并入库（`envcheck/upstream/`，判据 25 条），缓存与出网在这一层。
+    // **仍未取证的家（npm/omp）不在端点表里 => `fetch` 直接 Err**，不顺手接、不演"没有新版"。
+    if bg_modules::envcheck::set_upstream(Arc::new(EnvUpstream::default())) {
+        wired += 1;
+    }
     // markeron 的信使接缝（批 G-1c）：`bg_process::messenger::spawn_untracked` 落地后才有这一枚。
     // 注意它**不属于自建轨道**（markeron 是托管家），放这里只因为 `wire_native` 是启动路径上
     // 唯一的"装配根接线口"；计数由 `native_wiring` 的判据钉住，不许悄悄少注一枚。
@@ -4913,6 +5122,21 @@ pub fn wire_native(state_root: &std::path::Path) -> usize {
 
 #[cfg(test)]
 mod tests {
+    /// `civil_from_days` 是官网开线/收线/eol 判定的唯一日期源，必须钉得住已知日期：
+    /// epoch 当天、世纪闰日 2000-02-29、闰年 2024-02-29、本批取证日 2026-12-07、
+    /// 以及**非闰**世纪年 2100 的 2 月边界（格里高利历 400 年规则）。
+    /// 相邻天各钉一条抓 off-by-one（只核一个点会漏"整体偏一天"）。
+    /// 天数常量由 `datetime.date(...) - date(1970,1,1)` 现算，不是手抄。
+    #[test]
+    fn civil_from_days_hits_known_dates() {
+        assert_eq!(civil_from_days(0), "1970-01-01");
+        assert_eq!(civil_from_days(11016), "2000-02-29");
+        assert_eq!(civil_from_days(19782), "2024-02-29");
+        assert_eq!(civil_from_days(20794), "2026-12-07");
+        assert_eq!(civil_from_days(47540), "2100-02-28");
+        assert_eq!(civil_from_days(20793), "2026-12-06");
+        assert_eq!(civil_from_days(20795), "2026-12-08");
+    }
     use super::*;
 
     /// 空间家底三档取数的**顺序与降级**（`disk_resolve` 纯函数版，离线吃假 env/假命令，

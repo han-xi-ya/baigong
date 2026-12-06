@@ -67,11 +67,11 @@ fn assembly_root_injection_takes_effect_exactly_once() {
     let b = bootstrap::wire_native(&root);
     assert_eq!(
         (a, b),
-        (20, 0),
-        "二十枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举 / 环境探测 / \
+        (21, 0),
+        "二十一枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举 / 环境探测 / \
          出口诊断 / 出口闸目录 / WSL 列表 / WSL 启停 / WSL 闸目录 / 局域网探测 / 局域网闸目录 / \
          局域网本机网段 / 端口扫描闸目录 / 端口扫描本机网段 / npm 执行件 / 执行闸目录 / \
-         空间家底件 / markeron 信使件),\
+         空间家底件 / 官网对照件 / markeron 信使件),\
          拿到 {a}/{b} —— 第二次还回非零就是静默换引擎,第一次回不满就是有接缝没接上"
     );
     assert!(
@@ -124,17 +124,31 @@ fn assembly_root_injection_takes_effect_exactly_once() {
         "lan 的探测件同理:set_probe 与 has_probe 必须读同一位(未接线时屏上是缺件回执,\
          接线后必须换成真探测 —— 这一位读错就是拿缺件话术盖住真扫描)"
     );
-    // 第三枚 DiskProbe 已接(目录表逐字对源,见 `EnvDiskProbe`);**第四枚 UpstreamProbe 仍不接**:
-    // 官网那一族每家一套站点/API(§7.3 末段八家取证),没逐家抄完之前不许注 ——
-    // 注了就是拿凭印象的表骗屏,这条断言留着就是防这一手。
+    // 第三枚 DiskProbe 与第四枚 UpstreamProbe **都已接**（2026-12-07 批：六家官网口径逐字
+    // 取证入库 ⇒ 注真解析件；未取证的家在端点表里就是没有，见下面第二条断言）。
     assert!(
         bg_modules::envcheck::has_disk(),
         "disk 接缝必须真接上:没接上屏上 `disk.usage` 走缺件档,家底那一列永远是空的"
     );
     assert!(
-        !bg_modules::envcheck::has_upstream(),
-        "upstream 未逐家取证前必须保持未接线(缺件档才是诚实态)"
+        bg_modules::envcheck::has_upstream(),
+        "upstream 已逐家取证入库(六家 25 判据)，必须真接上:没接上屏上官网那一格永远走缺件档"
     );
+    // 接的是**取证的六家**，不是"顺手把源注上"：端点表就是范围，未取证的家必须仍然为空。
+    // （判据本体在 `bg-modules/tests/envcheck_upstream.rs::dispatch_refuses_sources_that_were_not_transcribed`，
+    // 这里钉的是"装配根接的确实是这套表"，两边不重复也不互相顶掉。）
+    for tool in ["git", "go", "node", "python", "dotnet", "java"] {
+        assert!(
+            !bg_modules::envcheck::upstream::plan(tool).is_empty(),
+            "{tool} 已取证，端点表必须在册"
+        );
+    }
+    for not_yet in ["npm", "pnpm", "omp", ""] {
+        assert!(
+            bg_modules::envcheck::upstream::plan(not_yet).is_empty(),
+            "{not_yet} 未取证 ⇒ 端点表必须为空(不许被顺手接上)"
+        );
+    }
 
     // ── envcheck 装/升的执行件(D57b ⑩,2026-12-07 主会话接线)──
     use bg_modules::envcheck::exec::NpmExec as _;

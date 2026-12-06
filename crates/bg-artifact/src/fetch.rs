@@ -1684,6 +1684,20 @@ fn download_agent() -> &'static ureq::Agent {
     &AGENT
 }
 
+/// 逐跳复验专用的 agent：**`redirects(0)`** —— 跟随权交给 `http_get_text_pinned` 自己，
+/// 这样每一跳的 `Location` 都看得见、能在发出前先验一遍 host/scheme。
+/// 超时口径与 `get_agent()` 一致（同一枚 `HTTP_TIMEOUT_SECS`，不另立一张账）。
+fn pinned_agent() -> &'static ureq::Agent {
+    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .redirects(0)
+            .user_agent(concat!("baigong/", env!("CARGO_PKG_VERSION")))
+            .build()
+    });
+    &AGENT
+}
+
 /// 一次性 GET 文本(自建轨道的出网口:publicip 的多源诊断、后续 envcheck 的官网版本都走这里)。
 ///
 /// 为什么在 bg-artifact 而不是装配根自己开一条:`ureq` 这条依赖只在本 crate 在册
@@ -1705,7 +1719,6 @@ pub fn http_get_text(
     max_bytes: u64,
     user_agent: &str,
 ) -> std::result::Result<String, GetFail> {
-    use std::io::Read;
     if cancel.is_cancelled() {
         return Err(GetFail::Failed("已取消：请求没有发出".to_string()));
     }
@@ -1716,7 +1729,153 @@ pub fn http_get_text(
         .set("User-Agent", user_agent)
         .call()
         .map_err(|e| classify_get_fail(&e))?;
-    // ureq 2 的 Response 只能 `into_reader()`(消费掉)才能边读边查取消位
+    // ureq 2 的 Response 只能 `into_reader()`(消费掉)才能边读边查取消位。
+    // 读循环单拆成 `read_capped_text`：**自动跟随版与逐跳复验版共用同一份取消/上限语义**，
+    // 分两处写就会出现"一条链会取消、另一条不会"的两张账。
+    read_capped_text(resp, cancel, max_bytes)
+}
+
+/// 一次性 GET 文本，**逐跳复验版**（envcheck 官网对照这一族用）。
+///
+/// 为什么要单独一枚：`http_get_text` 走 ureq 的**自动跟随**，中间那一跳的 `Location`
+/// 被吞掉，旧仓 `remoteversion/http.go:33-44` 的约束（每一跳都要复验"scheme=https ∧
+/// host 在官方白名单"）就没法复现 —— 一个被劫持的跳转能把请求送到任意主机上，而我们还
+/// 把它的正文当"官网说的版本"显示。这一枚把跟随权拿回自己手里：**每一跳先验后发**。
+///
+/// 与 `http_get_text` 共用 `read_capped_text`（取消、上限、截断如实标注三件事不分叉）。
+pub fn http_get_text_pinned(
+    url: &str,
+    cancel: &Cancel,
+    max_bytes: u64,
+    user_agent: &str,
+    allowed_hosts: &[&str],
+) -> std::result::Result<String, GetFail> {
+    // 旧仓 http.go 的上限是 4 跳；超过就失败，不许无限跟（跳转环会把这条链变成永动）。
+    const MAX_HOPS: usize = 4;
+    let mut current = url.to_string();
+    for hop in 0..=MAX_HOPS {
+        if cancel.is_cancelled() {
+            return Err(GetFail::Failed("已取消：请求没有发出".to_string()));
+        }
+        verify_pinned_target(&current, allowed_hosts)
+            .map_err(|why| GetFail::Failed(format!("{why}（第 {hop} 跳）")))?;
+        match pinned_agent()
+            .get(&current)
+            .set("User-Agent", user_agent)
+            .call()
+        {
+            Ok(resp) => return read_capped_text(resp, cancel, max_bytes),
+            // redirects(0) 之后 3xx 以 Status 形式回来：取 Location 自己拼下一跳。
+            Err(ureq::Error::Status(code, resp)) if (301..=308).contains(&code) => {
+                if hop == MAX_HOPS {
+                    return Err(GetFail::Failed(format!(
+                        "跳转超过 {MAX_HOPS} 跳上限（最后一跳 HTTP {code}）"
+                    )));
+                }
+                let Some(location) = resp.header("Location") else {
+                    return Err(GetFail::Failed(format!(
+                        "跳转响应没有 Location（HTTP {code}）"
+                    )));
+                };
+                current = resolve_hop(&current, location).map_err(GetFail::Failed)?;
+            }
+            Err(ureq::Error::Status(code, _)) => {
+                return Err(GetFail::Failed(format!("HTTP {code}")));
+            }
+            Err(e) => return Err(classify_get_fail(&e)),
+        }
+    }
+    // for 循环的 0..=MAX_HOPS 里每一轮要么返回要么 continue；走到这里只能是上限判据写错。
+    Err(GetFail::Failed(
+        "内部不一致：跳转循环走完却没给出结果".to_string(),
+    ))
+}
+
+/// 纯函数：这一跳的目标是不是"https ∧ host 命中白名单"。
+/// 与网络分开写是为了让它**能被离线判据钉住**（真机跳转样本不在离线判据里跑）。
+///
+/// 为什么自带一枚小解析器而不引 `url` crate：`ureq::Url` 在 2.12 是**私有**的
+/// （`cargo check` 原文：`error[E0603]: struct Url is private`），要用就得新引 `url`
+/// （连带 idna/percent-encoding，量级 0.3–0.5 MiB）。本族的 URL 全是自家常量拼出来的
+/// https URL，需要的只是 scheme/host/path 三段 + 相对 Location 拼接 —— 手写 40 行、
+/// 零依赖，与本仓"正则手写、零新依赖"的既有取向一致（见 `envcheck/upstream/*`）。
+pub fn verify_pinned_target(url: &str, allowed_hosts: &[&str]) -> std::result::Result<(), String> {
+    let (scheme, host, _) =
+        split_https_url(url).ok_or_else(|| format!("URL 形状不可解析：{url}"))?;
+    if scheme != "https" {
+        return Err(format!("非 HTTPS 目标被拒（scheme={scheme}）"));
+    }
+    if host.is_empty() {
+        return Err("URL 没有主机名".to_string());
+    }
+    if allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
+        Ok(())
+    } else {
+        Err(format!("主机 {host} 不在官网白名单"))
+    }
+}
+
+/// 最小 URL 拆分：`scheme://host[:port]/path?query#frag` → `(scheme, host 小写, path 含 query)`。
+/// 解不出返回 None（调用侧一律按"不可解析"拒，不许猜一个 host）。
+fn split_https_url(url: &str) -> Option<(String, String, String)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    // fragment 对"发到哪台主机"没有影响，先摘掉
+    let rest = rest.split('#').next().unwrap_or(rest);
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    // userinfo 一律不接受（这些端点不该带凭据；带了就是形状不对）
+    if authority.contains('@') {
+        return None;
+    }
+    let host = match authority.split_once(':') {
+        Some((h, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => h,
+        Some(_) => return None, // 端口位不是数字 = 不可解析
+        None => authority,
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((scheme, host.to_ascii_lowercase(), path.to_string()))
+}
+
+/// 把 `Location`（可能是绝对、`//host/path`、或纯路径相对形）拼成下一跳的绝对 URL。
+fn resolve_hop(base: &str, location: &str) -> std::result::Result<String, String> {
+    let (scheme, host, _) =
+        split_https_url(base).ok_or_else(|| format!("基准 URL 解析失败：{base}"))?;
+    let location = location.split('#').next().unwrap_or(location);
+    if location.starts_with("://") || location.contains("://") {
+        // 绝对形：直接用它自己（下一轮循环会重新验 host）
+        return Ok(location.to_string());
+    }
+    if let Some(rest) = location.strip_prefix("//") {
+        // 协议相对形：沿用基准的 scheme
+        return Ok(format!("{scheme}://{rest}"));
+    }
+    if location.starts_with('/') {
+        return Ok(format!("{scheme}://{host}{location}"));
+    }
+    // 相对路径形：按基准 path 的目录段拼接（这些端点今天不产生这种 Location，
+    // 但复验版必须对任意上游响应保持定义良好，不许 panic 也不许拼出 `//` 双斜杠）
+    let base_path = split_https_url(base)
+        .map(|(_, _, p)| p)
+        .unwrap_or_else(|| "/".to_string());
+    let parent = match base_path.rfind('/') {
+        Some(i) => &base_path[..=i],
+        None => "/",
+    };
+    Ok(format!("{scheme}://{host}{parent}{location}"))
+}
+
+/// 把响应正文按"可取消 + 上限截断"读成字符串（两枚 GET 入口共用）。
+fn read_capped_text(
+    resp: ureq::Response,
+    cancel: &Cancel,
+    max_bytes: u64,
+) -> std::result::Result<String, GetFail> {
+    use std::io::Read;
     let mut reader = resp.into_reader();
     let mut buf: Vec<u8> = Vec::new();
     let mut hit_cap = false;
@@ -1792,9 +1951,96 @@ fn io_err(path: &Path, e: std::io::Error) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use super::{resolve_hop, verify_pinned_target, Cancel, GetFail, HTTP_TIMEOUT_SECS};
+
+    /// 逐跳复验的**白名单闸**：非 https、host 不在名单、URL 形状不可解析、带 userinfo、
+    /// 端口位不是数字 —— 五种都必须拒，且拒因说得出是哪一种。
+    /// 这条判据钉的是"被劫持的跳转不能把请求送到别的机器上我们还当官网"，
+    /// 纯函数、零网络 ⇒ 离线可跑（真机跳转样本不在离线判据里跑，见未证实项）。
+    #[test]
+    fn pinned_target_accepts_only_https_and_only_listed_hosts() {
+        let allow = ["api.github.com", "go.dev", "nodejs.org"];
+        assert!(verify_pinned_target("https://api.github.com/x", &allow).is_ok());
+        assert!(
+            verify_pinned_target("https://GO.DEV/dl/?mode=json", &allow).is_ok(),
+            "host 大小写不敏感"
+        );
+        // 拒：主机不在名单（哪怕形状完全合法）
+        let e = verify_pinned_target("https://evil.example.com/x", &allow).unwrap_err();
+        assert!(
+            e.contains("evil.example.com") && e.contains("白名单"),
+            "{e}"
+        );
+        // 拒：明文 http（降级）
+        let e = verify_pinned_target("http://go.dev/dl/", &allow).unwrap_err();
+        assert!(e.contains("非 HTTPS") && e.contains("http"), "{e}");
+        // 拒：形状不可解析 / 没有主机名 / 带凭据 / 端口不是数字
+        for bad in [
+            "not-a-url",
+            "https:///x",
+            "https://user:pw@go.dev/dl/",
+            "https://go.dev:notaport/dl/",
+        ] {
+            assert!(verify_pinned_target(bad, &allow).is_err(), "{bad} 竟然过了");
+        }
+    }
+
+    /// Location 的四种形制都要拼出**定义良好**的下一跳：绝对、协议相对、根路径相对、
+    /// 目录相对；拼错就会把请求发到错误主机或拼出双斜杠路径（后者会让 404 被读成"官网没答"）。
+    #[test]
+    fn location_resolves_across_all_four_forms() {
+        let base = "https://go.dev/dl/?mode=json";
+        assert_eq!(
+            resolve_hop(base, "https://mirror.example/x.json").unwrap(),
+            "https://mirror.example/x.json"
+        );
+        assert_eq!(
+            resolve_hop(base, "//cdn.go.dev/dl/").unwrap(),
+            "https://cdn.go.dev/dl/"
+        );
+        assert_eq!(
+            resolve_hop(base, "/dl/?mode=json&i=1").unwrap(),
+            "https://go.dev/dl/?mode=json&i=1"
+        );
+        // 目录相对：基准 path 的目录段是 `/dl/`，不许拼成 `https://go.dev/dl/dl/x`
+        assert_eq!(
+            resolve_hop(base, "x.json").unwrap(),
+            "https://go.dev/dl/x.json"
+        );
+        // fragment 不参与"发到哪"
+        assert_eq!(
+            resolve_hop(base, "/dl/#frag").unwrap(),
+            "https://go.dev/dl/"
+        );
+        // 基准本身不可解析 ⇒ 拒，不许猜
+        assert!(resolve_hop("garbage", "/x").is_err());
+    }
+
+    /// 复验版与自动跟随版**共用同一份取消语义**：取消位在任何 socket 之前就要生效。
+    /// （两枚入口若各写一份读循环，就会出现"一条会取消、另一条不会"的两张账。）
+    #[test]
+    fn pinned_get_refuses_before_socket_when_cancelled() {
+        let c = Cancel::new();
+        c.cancel();
+        let got = http_get_text_pinned(
+            "http://example.invalid/x",
+            &c,
+            512,
+            "baigong/test",
+            &["example.invalid"],
+        );
+        match got {
+            Err(GetFail::Failed(m)) => assert!(m.contains("已取消"), "{m}"),
+            other => panic!("取消位没在 socket 前生效：{other:?}"),
+        }
+        // 顺带钉住超时口径与自动跟随版同源（同一枚常量，不另立一张账）
+        assert_eq!(HTTP_TIMEOUT_SECS, 12);
+    }
+
     /// 取消位必须在**任何 socket 之前**生效:诊断类页面点了取消之后还把包发出去,
     /// 屏上"已取消"就成了假话(而且出口 IP 那次查询本来就是要授权的动作)。
     #[test]
+    #[allow(unused_imports)]
     fn http_get_text_refuses_before_socket_when_cancelled() {
         let c = Cancel::default();
         c.cancel();

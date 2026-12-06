@@ -164,6 +164,18 @@ impl Module for EnvCheck {
                 .map_err(|e| format!("npm 执行任务被中止: {e}"))??;
             return Ok(v);
         }
+        if method == "upstream.query" {
+            // 官网对照最长是 12 秒 × 跳数 × 端点数（`http_get_text_pinned` 的超时口径），
+            // **绝不能占 dispatch worker** —— 与上面 npm 那支同一个纪律（2026-12-07 接线时定）。
+            // 缓存新鲜期（10 分钟）内的第二次查询零网络，仍走这条支路只是为了不分叉两条投递路。
+            let eng = engine();
+            let m = method.to_string();
+            let a = args.clone();
+            let v = tokio::task::spawn_blocking(move || collect::reply(&eng, &m, &a))
+                .await
+                .map_err(|e| format!("官网对照任务被中止: {e}"))??;
+            return Ok(v);
+        }
         collect::reply(&engine(), method, &args).map_err(Into::into)
     }
 }
