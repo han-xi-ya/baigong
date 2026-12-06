@@ -484,3 +484,33 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 与 `-p bg-app --lib --tests` 均 **0 条**；`cargo run -q -p xtask -- gate` **ALL OK**。
 **未证实**：真机整趟扫描没跑过（`lanprobe` 的判据里有真机 ARP 条目与网关 ping rtt 原文，但"64 并发跑完一个 /24"
 这一整条链只在假探针下验过；真机整趟归机主下次开屏时看）。
+
+**⑦ portscan 注册接线（04:2x 主会话；在册 24 → 25 家）**
+子任务交付 `bg-modules/src/portscan/`（8 件：mod/spec/facts/scan/redline/ports/proxy/net/view）
++ `tests/portscan_spec.rs` **58 条判据**；主会话代做注册与接线：`lib.rs` 加 `pub mod portscan;`、
+`registry.rs` 两处计数 24→25 + id 名单 + description 抽样（**整句照录，登记无偏离**：全句无
+「。/；/：」可裁，"不含 Nmap"是限定语不是尾部附注）+ `icon_track("portscan") = "i:search"`
+（hanxi `module.go:67`；`search` 已在矢量池与 `ICON_ATLAS` ⇒ **无字形缺口**，与 lan 的 radar、
+portkill 的 x-octagon 两笔缺口不同）、`host_view` 三处（`native_page("portscan")` + 假目录条目 +
+network 组名单）、`dispatch_offline` 24→25、`wire_native` 注两枚（闸目录 + 本机网段清单）。
+
+**探测件刻意不注入**（判据 `assembly_root_injection_takes_effect_exactly_once` 里钉死
+`!portscan::has_probe()`）：本家的取数就是方言层内建的 `std::net` 件——非 unsafe、非 WinAPI，
+不触 D60 那条被闸禁止的边；注入缝留着是给测试与"以后真要换件"用的，装配根今天不许占用它。
+
+**顺手收掉一处"同一规则写两遍"**：lan 与 portscan 都要"本机网段清单"，两家的形状是同一
+`(first,last)` 的两个别名（`lan::subnet::Range` / `portscan::redline::Net`）。抽成
+`bootstrap::local_v4_ranges()` 一枚，两家各自映射 ⇒ 改一处漏一处的坑（§6.7 同族）从根上堵掉。
+注入计数 **14 → 16**。
+
+实测：`cargo test -q -p bg-modules --lib` **27 绿**（15 条注册表/裁剪 + portscan 内建 12 条）、
+`--test portscan_spec` **58 绿**、`-p bg-app --lib` **121 绿**、`--test native_wiring` **6 绿**、
+`--test dispatch_offline` 5 绿、`--test ui_navigation` exit=0（自带场景清单，含 network 组名单与
+假目录↔真 ENTRY 对账）、`cargo clippy -q -p bg-app --lib --tests` 与 `-p bg-modules --lib --test portscan_spec`
+**0 条**、fmt 两包干净、`cargo run -q -p xtask -- gate` **ALL OK**。
+
+**portscan 的未证实项（子任务列全，照抄不美化）**：TLS 端口的协议核验未做（无 TLS 栈，屏上点名
+"加密服务判不了"）；扫描经代理中继**未实施**（带 `proxyUrl` 的扫描当场拒并说原因，不静默降级）；
+出口端点明文 HTTP 的真实响应形态未真机验；域名/IPv6 目标不支持（要先发 DNS 才知公私，红线会形同虚设）；
+公网代理地址体检受范围红线拦下；**屏上第一帧没看过**（要等真屏，档案 #47 同族：属性面绿≠屏上绿）；
+与 hanxi 屏面逐格对账未做。

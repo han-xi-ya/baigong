@@ -57,6 +57,10 @@ pub mod rufus;
 pub mod sysinfo;
 // portkill = 自建轨第二家(D57a ②查询档):iphlpapi 四路表源只读,执行档第④批另派。
 pub mod portkill;
+// portscan = 自建轨道第七家(D57a ⑦,2026-12-07):高并发多端口扫描 + 轻量 banner/HTTP 指纹,
+// 探测件住方言层(std::net,非 unsafe ⇒ 不触 D60 那条边),出网与范围两闸在派发之前;
+// 取舍、五硬口径与未证实项见 `portscan/spec.rs` 头注与 `portscan/facts.rs`。
+pub mod portscan;
 // termora = 包装层固定名(tree_prefix 不许带下划线,否则远程链从第一天起全拒)首家(D52 批 B):
 // 逐字段取证与凭据红线见 `termora/spec.rs` 头注;唤窗/数据目录两颗钮今天 Unwired。
 pub mod termora;

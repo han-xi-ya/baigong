@@ -216,6 +216,9 @@ pub fn icon_track(id: &str) -> &'static str {
         // 自建轨道第六家:两证同词(hanxi `wsl/module.go:43` 与 `navigation.ts:313` 都是
         // `i:terminal`);矢量名 2026-12-07 收编进 BtnGlyph/ICON_ATLAS ⇒ 出真图而不是回落 box
         "wsl" => "i:terminal",
+        // 自建轨道第七家:hanxi `portscan/module.go:67` 的 Nav Icon = `i:search`,
+        // `search` 既在矢量池(button.slint)也在装配根放行名单(ICON_ATLAS)⇒ **无字形缺口**
+        "portscan" => "i:search",
         _ => "i:box",
     }
 }
@@ -384,7 +387,7 @@ mod tests {
         let reg = Registry::from_inventory();
         let json = serde_json::to_value(reg.catalog()).unwrap();
         let arr = json.as_array().unwrap();
-        assert_eq!(arr.len(), 24);
+        assert_eq!(arr.len(), 25);
         for e in arr {
             let id = e["id"].as_str().unwrap();
             assert_eq!(
@@ -497,6 +500,13 @@ mod tests {
             desc("wsl"),
             "Windows Subsystem for Linux —— 本家仅列表与启停(首片)"
         );
+        // portscan **整句照录**(catalog.go:405):全句没有「。/；/：」可裁,句中括号是限定语
+        // ("不含 Nmap")不是尾部附注 ⇒ 裁了就等于把"不含 Nmap"这条边界抹掉。裁剪口径逐条
+        // 对过,登记**无偏离**(口径本体见本文件 :33-51)
+        assert_eq!(
+            desc("portscan"),
+            "高并发多端口扫描与自研轻量 Banner / HTTP 服务指纹（不含 Nmap），另含代理连通性测试"
+        );
         for e in reg.catalog() {
             // 形态闸(挡"拿名称/组题冒充一行"):mangodisk 那类裁完只剩六字,`!= name_cn` 挡不住,
             // 所以钉形态。**2026-12-07 取或放宽一次**:纯中文成品串按 D32 口径裁完没有 ASCII 空格
@@ -560,9 +570,10 @@ mod tests {
             "lan",
             "publicip",
             "wsl",
+            "portscan",
         ] {
             assert!(reg.get(id).is_some(), "module {id} 未注册");
         }
-        assert_eq!(reg.len(), 24);
+        assert_eq!(reg.len(), 25);
     }
 }

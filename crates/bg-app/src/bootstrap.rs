@@ -4014,6 +4014,17 @@ impl bg_modules::lan::scan::LanProbe for LanProbeEngine {
 /// 重启才重取（这条是接缝形状决定的，不是偷懒）；③ 前导长度 >32 的行直接跳过（形状不认就不折成段）。
 fn lan_local_nets() -> Vec<bg_modules::lan::subnet::Range> {
     use bg_modules::lan::subnet::Range;
+    local_v4_ranges()
+        .into_iter()
+        .map(|(first, last)| Range { first, last })
+        .collect()
+}
+
+/// 同一份算法的**唯一**落点:网卡表每枚 IPv4 单播地址按 `prefix_len` 折一段 CIDR,返回
+/// `(首, 尾)`。lan 的范围红线与 portscan 的范围红线共用这一枚(`redline::Net` 与
+/// `subnet::Range` 是同一形状的两个方言侧别名)—— 分成两份写就是 §6.7"同一规则写两遍"
+/// 的现行案例:改一处、漏一处,屏上就是一家放行另一家拦。
+fn local_v4_ranges() -> Vec<(u32, u32)> {
     let adapters = match bg_win32::netif::adapters() {
         Ok(v) => v,
         Err(_) => return Vec::new(),
@@ -4040,14 +4051,20 @@ fn lan_local_nets() -> Vec<bg_modules::lan::subnet::Range> {
             } else {
                 u32::MAX << (32 - uc.prefix_len)
             };
-            out.push(Range {
-                first: v & mask,
-                last: v | !mask,
-            });
+            out.push((v & mask, v | !mask));
         }
     }
-    out.sort_by_key(|r| r.first);
+    out.sort_by_key(|r| r.0);
     out
+}
+
+/// portscan 的本机网段清单(范围红线放行依据,形状 = `portscan::redline::Net`)。
+fn portscan_local_nets() -> Vec<bg_modules::portscan::redline::Net> {
+    use bg_modules::portscan::redline::Net;
+    local_v4_ranges()
+        .into_iter()
+        .map(|(first, last)| Net { first, last })
+        .collect()
 }
 
 // ── envcheck 取数件适配（D57a ⑨ 的装配根半边）──────────────────────────
@@ -4376,6 +4393,14 @@ pub fn wire_native(state_root: &std::path::Path) -> usize {
         wired += 1;
     }
     if bg_modules::lan::set_local_nets(lan_local_nets()) {
+        wired += 1;
+    }
+    // portscan 两枚:闸目录 + 本机网段清单。**探测件不注入** —— 它的取数就是方言层内建的
+    // `std::net` 件(非 unsafe、非 WinAPI ⇒ 不触 D60 那条被闸禁止的边),缺的从来只是授权。
+    if bg_modules::portscan::set_gate_state_root(state_root.to_path_buf()) {
+        wired += 1;
+    }
+    if bg_modules::portscan::set_local_nets(portscan_local_nets()) {
         wired += 1;
     }
     if bg_modules::publicip::set_probe(Arc::new(PublicIpProbe)) {

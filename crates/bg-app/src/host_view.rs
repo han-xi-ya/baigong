@@ -2690,6 +2690,16 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
             // 还把参数键硬编成 `port`(pump.rs:1373-1383),给 wsl 用就是发错形状。
             // 账与前置见 DECISIONS D67;今天能用的路 = RPC(`wsl.start` 带发行版名)。
         }),
+        "portscan" => Some(NativePageDesc {
+            plan_method: "portscan.plan",
+            // 扫描是**动作档**(主动出网,必过 Capability::PortScan 闸)⇒ 查询钮走 scan;
+            // 目标与端口表达式走输入区(形制同 portkill:有参数就不做假空框)
+            query_method: "portscan.scan",
+            input_label: "目标 IP（仅本机/私有网段）+ 端口表达式（如 80,443,8000-8005）",
+            // Network 档默认关:打开页面就自动查只会把"没授权"当首屏(publicip 同口径)
+            auto_query: false,
+            refresh_label: "重新扫描",
+        }),
         "portkill" => Some(NativePageDesc {
             plan_method: "port.plan",
             query_method: "port.query",
@@ -3169,6 +3179,31 @@ mod nav_presentation_tests {
         // 登记在案的裁剪偏离(整句是旧仓全功能面,首片只批列表+启停;理由见 registry.rs 同处)
         description: "Windows Subsystem for Linux —— 本家仅列表与启停(首片)",
     };
+    const PORTSCAN: CatalogEntry = CatalogEntry {
+        id: "portscan",
+        // 与真 ENTRY 逐字同值(`bg-modules/src/portscan/spec.rs` 的 ENTRY;名字取 hanxi catalog.go:404)
+        name_cn: "网络测试",
+        kind: KindTag::Native,
+        wave: 1,
+        aliases: &[
+            "portscan",
+            "网络测试",
+            "端口扫描",
+            "扫描",
+            "banner",
+            "指纹",
+            "代理",
+            "连通性",
+            "出口",
+            "tcp",
+        ],
+        hidden: false,
+        // 分组证据:hanxi catalog.go:406 "network"(与 lan/publicip/portkill/wifi 同组)
+        category: "network",
+        // 整句照录(无「。/；/：」可裁,"不含 Nmap"是限定语不是尾部附注),理由见 registry.rs 同处
+        description:
+            "高并发多端口扫描与自研轻量 Banner / HTTP 服务指纹（不含 Nmap），另含代理连通性测试",
+    };
     const CROSSDESK: CatalogEntry = CatalogEntry {
         id: "crossdesk",
         // 与真 ENTRY 逐字同值(`bg-modules/src/crossdesk/spec.rs` 的 ENTRY)——由镜像闸钉着
@@ -3242,6 +3277,7 @@ mod nav_presentation_tests {
             &PUBLICIP,
             &ENVCHECK,
             &WSL,
+            &PORTSCAN,
             &HEUKMS,
             &TOYS,
         ]
@@ -3374,6 +3410,7 @@ mod nav_presentation_tests {
                 "frpc",
                 "lan",
                 "piik",
+                "portscan",
                 "publicip",
                 "wifi"
             ],

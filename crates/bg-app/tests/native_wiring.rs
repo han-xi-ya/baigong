@@ -67,10 +67,10 @@ fn assembly_root_injection_takes_effect_exactly_once() {
     let b = bootstrap::wire_native(&root);
     assert_eq!(
         (a, b),
-        (14, 0),
-        "十四枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举 / 环境探测 / \
+        (16, 0),
+        "十六枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举 / 环境探测 / \
          出口诊断 / 出口闸目录 / WSL 列表 / WSL 启停 / WSL 闸目录 / 局域网探测 / 局域网闸目录 / \
-         局域网本机网段),\
+         局域网本机网段 / 端口扫描闸目录 / 端口扫描本机网段),\
          拿到 {a}/{b} —— 第二次还回非零就是静默换引擎,第一次回不满就是有接缝没接上"
     );
     assert!(
@@ -100,6 +100,18 @@ fn assembly_root_injection_takes_effect_exactly_once() {
     assert!(
         bg_modules::wsl::has_source() && bg_modules::wsl::has_actions(),
         "wsl 两枚(列表件 + 启停件)必须同时接线:只接一枚 ⇒ 屏上列得出表但启停是假的缺件档"
+    );
+    assert!(
+        bg_modules::portscan::has_gate(),
+        "portscan 的闸目录必须接上:没接就恒回 `gate_unwired` fail-closed 档,\
+         屏上永远扫不动——那是缺件,不是拒绝"
+    );
+    // 探测件**刻意不注入**:portscan 的取数就是方言层内建的 `std::net` 件(非 unsafe、非 WinAPI,
+    // 不触 D60 那条被闸禁止的边)。这条断言钉的是"装配根没把内建件换成第二份实现";
+    // 真要换(例如改走 WinIcmp 或加代理中继),必须连这条一起改并说明理由。
+    assert!(
+        !bg_modules::portscan::has_probe(),
+        "portscan 的注入缝今天不许占用:内建 std::net 件恒在场,缺的只是授权"
     );
     assert!(
         bg_modules::lan::has_probe(),
