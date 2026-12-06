@@ -57,7 +57,7 @@ pub struct CatalogEntry {
 // Serialize 手写而非 derive:C13/N9 要在下发 JSON 里多带一枚计算键
 // `icon = icon_track(id)`(三轨口径,见下),而 **不许**把字段补进各模块
 // spec.rs 的 ENTRY 字面量(装配根文件由主会话收口,在册每家 +1 行会撞车:
-// 现为十七处 —— airsnip/bcu/ccswitch/flclash/frpc/mangodisk/nanazip/openidea/quicklook/rufus/termora/windterm/piik/translucenttb/papertodo/sysinfo/portkill。
+// 现为十八处 —— airsnip/bcu/ccswitch/flclash/frpc/mangodisk/nanazip/openidea/quicklook/rufus/termora/windterm/piik/translucenttb/papertodo/sysinfo/portkill。
 // 表住在 registry = 单源仍在目录侧;新增结构字段时 Wire 必须同步补键
 // (漏键 = 目录消费方拿到没有 icon 的旧形制,回归闸 catalog-serializes-icon 钉住)。
 impl serde::Serialize for CatalogEntry {
@@ -377,7 +377,7 @@ mod tests {
         let reg = Registry::from_inventory();
         let json = serde_json::to_value(reg.catalog()).unwrap();
         let arr = json.as_array().unwrap();
-        assert_eq!(arr.len(), 17);
+        assert_eq!(arr.len(), 18);
         for e in arr {
             let id = e["id"].as_str().unwrap();
             assert_eq!(
@@ -454,7 +454,10 @@ mod tests {
                                                                // (catalog.go:393)没有「。/；/：」可裁,而「，」后那半句是**执行档**子句 —— 本批只交查询档,
                                                                // 照抄原句就等于宣称"能安全结束进程"。执行面零声明高于裁剪口径,故成品串自造、
                                                                // 原句保留在 `portkill/spec.rs:187 DECL.description_full`(偏离的成文处在该文件头注)。
-        assert_eq!(desc("portkill"), "按端口定位占用进程 —— 查询档只读"); // catalog.go:393 的偏离,理由见上
+        assert_eq!(desc("portkill"), "按端口定位占用进程 —— 查询档只读"); // catalog.go:393
+                                                                          // piclite 按「：」裁剪口径取首句(原句「…PicLite 图轻：MSI 托管安装、JobObject 启停与窗口唤起」,
+                                                                          // 冒号后是子功能列举 ⇒ 丢弃);斜杠是原句里的并列,不是分隔符 ⇒ 保留。
+        assert_eq!(desc("piclite"), "本地优先图片/GIF 压缩工具 PicLite 图轻"); // catalog.go:369 的偏离,理由见上
         for e in reg.catalog() {
             // 形态闸(挡"拿名称/组题冒充一行"):mangodisk 那类裁完只剩六字,`!= name_cn` 挡不住,
             // 所以钉形态。**2026-12-07 取或放宽一次**:纯中文成品串按 D32 口径裁完没有 ASCII 空格
@@ -511,9 +514,10 @@ mod tests {
             "windterm",
             "sysinfo",
             "portkill",
+            "piclite",
         ] {
             assert!(reg.get(id).is_some(), "module {id} 未注册");
         }
-        assert_eq!(reg.len(), 17);
+        assert_eq!(reg.len(), 18);
     }
 }

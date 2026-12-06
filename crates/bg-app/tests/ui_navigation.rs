@@ -1688,7 +1688,7 @@ fn terminate_button_reaches_all_declaring_modules() {
     //  quicklook 11→12、piik 12→13、translucenttb 13→14、papertodo 14→15)
     assert_eq!(
         declaring + silent,
-        15,
+        16,
         "在册托管模块数变了(现判出 {declaring} 个有钮 + {silent} 个无钮):按边表核对新模块的分档"
     );
     assert!(
