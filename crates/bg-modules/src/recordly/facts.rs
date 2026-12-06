@@ -382,12 +382,19 @@ pub const MEASURED_ASSET_MATRIX: &[&str] = &[
 /// 实测样本 digest(hanxi 剥前缀判据吃的同一份;`sha256:b3b97bbe70cdde76255d113b25cc701d37e0f3cf62396585a1339793def0690a`)。
 pub const MEASURED_EXE_SHA256_V2BETA3: &str =
     "b3b97bbe70cdde76255d113b25cc701d37e0f3cf62396585a1339793def0690a";
-/// 许可与分发红线(hanxi `module.go:5-7` 原文:「不移植 Recordly 代码(**AGPL-3.0 +
-/// 品牌/署名附加条款**:只做官方原版二进制的下载托管,绝不内嵌进分发包」;
-/// `module.go:58` Nav 注「AGPL 品牌许可红线永不入仓」)。百工同口径:纯托管,
-/// 不 fork、不内嵌、图标只走运行期本机提取。
+/// 许可与分发红线 —— **两件事分开写**（2026-12-07 二次取证后改口径）：
+/// · hanxi `module.go:5-7` 的集成决策原文确实写着「不移植 Recordly 代码(**AGPL-3.0 +
+///   品牌/署名附加条款**:只做官方原版二进制的下载托管,绝不内嵌进分发包」，`module.go:58`
+///   Nav 注「AGPL 品牌许可红线永不入仓」；
+/// · 但**上游 LICENSE.md 实测里没有那半句附加条款**：
+///   `raw.githubusercontent.com/webadderallorg/Recordly/main/LICENSE.md` = 34,020 B、
+///   GitHub `license.spdx_id = AGPL-3.0`、逐字 GNU AGPL-3.0 原文、**全文 grep 不到一个
+///   "Recordly"**（116/138 行的 "Additional permissions" 是 AGPL 正文自带的条款解释）。
+/// ⇒ 结论不变（纯托管、不 fork、不内嵌、图标只走运行期本机提取），但**理由不能再算在上游头上**：
+///   那是 hanxi 侧的口径。百工这条是**自我约束，比上游要求更严** —— 档案 #28 同族
+///   （把旧仓的"模块描述"当"实现事实"）在这一格就差没踩上。
 pub const LICENSE_NOTE: &str =
-    "AGPL-3.0 + 品牌/署名附加条款(纯托管:只下载运行上游官方原版二进制,不链接、不内嵌、不分发其代码;厂商图标永不入库)";
+    "AGPL-3.0（上游 LICENSE.md 实测为逐字 AGPL-3.0 全文、无品牌/署名附加条款；「附加条款」一说出自 hanxi module.go:5-7 的集成决策注，未在上游文本中找到）。纯托管是百工自我约束、比上游要求更严：只下载运行上游官方原版二进制，不链接、不内嵌、不分发其代码；厂商图标永不入库";
 
 /// tag 是否落在 hanxi 托管形状内(逐字翻译 hanxi `version/remote.go:58` 的 `semverTag`,
 /// 零 regex 依赖:`v` + 三段数字 + 可选 `-prerelease` 段)。

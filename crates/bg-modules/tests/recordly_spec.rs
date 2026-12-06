@@ -541,3 +541,32 @@ fn measured_upstream_rows_are_arithmetically_closed() {
     assert_eq!(sha.len(), 64);
     assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()));
 }
+
+/// 许可口径必须把**上游文本**与**hanxi 的集成决策注**分开写（2026-12-07 二次取证）。
+/// 一手：`raw.githubusercontent.com/webadderallorg/Recordly/main/LICENSE.md` = 34,020 B、
+/// 逐字 GNU AGPL-3.0、全文 grep 不到一个 "Recordly" ⇒ 上游**没有**品牌/署名附加条款；
+/// 「附加条款」一说只出现在 hanxi `module.go:5-7`/`:58` 的注释里。
+/// 这条钉的是档案 #28 那一族（把旧仓的"模块描述"当"实现事实"）：改回旧口径 ⇒ 当场红。
+#[test]
+fn license_note_keeps_upstream_text_and_hanxi_claim_apart() {
+    let note = facts::LICENSE_NOTE;
+    assert!(note.contains("AGPL-3.0"), "许可档位必须点名：{note}");
+    assert!(
+        note.contains("无品牌/署名附加条款"),
+        "上游实测结论必须在场（不许只留 hanxi 的说法）：{note}"
+    );
+    assert!(
+        note.contains("hanxi") && note.contains("未在上游文本中找到"),
+        "「附加条款」必须归到 hanxi 的注，并说明上游文本里没有：{note}"
+    );
+    // 反例形状：老口径把附加条款直接算在上游头上
+    assert!(
+        !note.contains("AGPL-3.0 + 品牌/署名附加条款"),
+        "旧口径回潮（把 hanxi 的说法当上游事实）：{note}"
+    );
+    // 自我约束那半句不许漂（结论不变，只是理由归位）
+    assert!(
+        note.contains("不内嵌") && note.contains("图标永不入库"),
+        "纯托管约束必须还在：{note}"
+    );
+}
