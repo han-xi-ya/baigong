@@ -56,7 +56,9 @@ pub mod portkill;
 pub mod termora;
 // translucenttb = 包渠道形态第二家(D36/D52,2026-12-06):通用面四处仍按第一家形制硬编,装卸链今天全哑;
 // 形态取舍、逐字段取证与前置批表见 `translucenttb/spec.rs` 头注。两颗钮今天 Unwired。
+// wifi = 自建轨道第四家(D57a ③):已保存 WiFi 配置只读查询,密码默认遮罩、按需才给原文。
 pub mod translucenttb;
+pub mod wifi;
 pub mod windterm;
 
 // **上面八条 `pub mod <方言>;`(2026-12-06 批 B:rufus/bcu/ccswitch 进册,计数注释别再留化石) 就是"已注册骨架模块"的唯一真相**:

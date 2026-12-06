@@ -57,7 +57,7 @@ pub struct CatalogEntry {
 // Serialize 手写而非 derive:C13/N9 要在下发 JSON 里多带一枚计算键
 // `icon = icon_track(id)`(三轨口径,见下),而 **不许**把字段补进各模块
 // spec.rs 的 ENTRY 字面量(装配根文件由主会话收口,在册每家 +1 行会撞车:
-// 现为十九处 —— airsnip/bcu/ccswitch/flclash/frpc/mangodisk/nanazip/openidea/quicklook/rufus/termora/windterm/piik/translucenttb/papertodo/sysinfo/portkill。
+// 现为二十处 —— airsnip/bcu/ccswitch/flclash/frpc/mangodisk/nanazip/openidea/quicklook/rufus/termora/windterm/piik/translucenttb/papertodo/sysinfo/portkill。
 // 表住在 registry = 单源仍在目录侧;新增结构字段时 Wire 必须同步补键
 // (漏键 = 目录消费方拿到没有 icon 的旧形制,回归闸 catalog-serializes-icon 钉住)。
 impl serde::Serialize for CatalogEntry {
@@ -377,7 +377,7 @@ mod tests {
         let reg = Registry::from_inventory();
         let json = serde_json::to_value(reg.catalog()).unwrap();
         let arr = json.as_array().unwrap();
-        assert_eq!(arr.len(), 19);
+        assert_eq!(arr.len(), 20);
         for e in arr {
             let id = e["id"].as_str().unwrap();
             assert_eq!(
@@ -466,6 +466,8 @@ mod tests {
             desc("crossdesk"),
             "一款支持 Web 客户端访问的轻量级跨平台远程桌面软件"
         );
+        // wifi 按「：」口径裁完正好是 hanxi 原句的前半(`catalog.go` 的 Description 没有冒号后附注)
+        assert_eq!(desc("wifi"), "查看本机已保存的 Wi-Fi 网络明文密码");
         for e in reg.catalog() {
             // 形态闸(挡"拿名称/组题冒充一行"):mangodisk 那类裁完只剩六字,`!= name_cn` 挡不住,
             // 所以钉形态。**2026-12-07 取或放宽一次**:纯中文成品串按 D32 口径裁完没有 ASCII 空格
@@ -524,9 +526,10 @@ mod tests {
             "portkill",
             "piclite",
             "crossdesk",
+            "wifi",
         ] {
             assert!(reg.get(id).is_some(), "module {id} 未注册");
         }
-        assert_eq!(reg.len(), 19);
+        assert_eq!(reg.len(), 20);
     }
 }

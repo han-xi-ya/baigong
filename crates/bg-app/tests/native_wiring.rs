@@ -67,8 +67,8 @@ fn assembly_root_injection_takes_effect_exactly_once() {
     let b = bootstrap::wire_native(&root);
     assert_eq!(
         (a, b),
-        (4, 0),
-        "四枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集),拿到 {a}/{b} —— \
+        (5, 0),
+        "五枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举),拿到 {a}/{b} —— \
          第二次还回非零就是静默换引擎,第一次回不满就是有接缝没接上"
     );
     assert!(
@@ -83,6 +83,65 @@ fn assembly_root_injection_takes_effect_exactly_once() {
         bg_modules::sysinfo::has_source(),
         "sysinfo 的采集接缝也一样:set_source 与 has_source 必须读同一位"
     );
+    assert!(
+        bg_modules::wifi::has_probe(),
+        "wifi 的枚举接缝同理:set_probe 与 has_probe 必须读同一位"
+    );
+}
+
+/// wifi 取数件的真机判据(**只读**:只跑 `netsh wlan show ...`,零写、零改配置、零连路)。
+///
+/// 钉的是这一家最容易出事的那一条:**四态不许互折**。这台机器有没有无线网卡、
+/// 有没有保存过配置、netsh 读不读得出,是三种不同的答案,屏上必须是三句话。
+#[test]
+fn wifi_probe_answers_with_one_of_the_four_states() {
+    use bg_modules::wifi::{self, Engine};
+    let eng = Engine::with(Arc::new(bootstrap::WifiProbeView) as Arc<dyn wifi::WifiProbe>);
+    let v = wifi::reply(&eng, "wifi.query", &serde_json::json!({}))
+        .expect("wifi.query 的回执不该是错误(错误只留给整条链坏了那一档)");
+    let verdict = v["verdict"].as_str().unwrap_or("");
+    assert!(
+        matches!(verdict, "saved" | "vacant" | "no-interface" | "unreadable"),
+        "四态之外不许出现第三种说法,拿到:{verdict:?}"
+    );
+    assert!(
+        !v["says"].as_str().unwrap_or("").is_empty(),
+        "每一态都必须带一句人话(单源在 bg-win32):{v}"
+    );
+    if verdict == "saved" {
+        let rows = v["rows"].as_array().expect("saved 必须带行");
+        assert!(!rows.is_empty(), "saved 却没有行 = 档位与数据自相矛盾");
+        for r in rows {
+            let tier = r["keyTier"].as_str().unwrap_or("");
+            assert!(
+                matches!(
+                    tier,
+                    "present" | "absent" | "protected" | "unreadable" | "refused"
+                ),
+                "密钥档位五档之外不许有说法,拿到:{tier:?}"
+            );
+            // 只有 present 才许带明文;其余档位带明文就是把"读不出"演成"读出来了"
+            if tier != "present" {
+                assert!(r["password"].is_null(), "{tier} 档不许带出明文密码:{r}");
+            }
+        }
+    } else {
+        assert_eq!(
+            v["rows"].as_array().map(|a| a.len()).unwrap_or(0),
+            0,
+            "{verdict} 档还带行,就是把状态说错了"
+        );
+    }
+    // 未接线态仍然可达:本家的裁决是**把缺件当错误上抛**(与 portkill/sysinfo 的
+    // "Ok + 缺件回执"不同形制,是 wifi 方言层自己的选择,判据在 `wifi_spec.rs`)。
+    // 这里跟着它断言:错误串必须点名"未接线"与缺什么,不许是一句空泛的失败。
+    let e = wifi::reply(&Engine::detached(), "wifi.query", &serde_json::json!({}))
+        .expect_err("未接线必须走错误通道(本家口径)");
+    assert!(
+        e.contains("未接线") && e.contains("query_profiles"),
+        "拒语要说清缺的是哪件取数件,收到:{e}"
+    );
+    assert!(!e.contains(verdict), "缺件话术里不许混进真档位词:{e} vs {verdict}");
 }
 
 /// sysinfo 装配根取数件的真机判据（**只读**：读注册表与 WinAPI，零写、零出网、零起进程）。

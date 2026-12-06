@@ -3814,6 +3814,46 @@ fn network() -> Result<Vec<Row>, String> {
         .collect())
 }
 
+/// `bg_win32::wifi::query_profiles` → `wifi::ReportView` 的投影件（D57a ③）。
+///
+/// **只做搬运**：四态（`saved`/`vacant`/`no-interface`/`unreadable`）与五档密钥状态
+/// （present/absent/protected/unreadable/refused）的话术全部来自 `bg-win32` 单源
+/// （`Outcome::says` / `KeyState::says`），适配层一个字都不重写 —— 重写就是第二套话术（档案 #2）。
+/// 明文密码只在 `KeyState::Present` 那一档带出，且**只上屏不入日志**（日志走
+/// `Profile::safe_log_line`，那条只含 ssid/security/档位，判据在 `bg-win32/tests/wifi.rs`）。
+pub struct WifiProbeView;
+
+impl bg_modules::wifi::WifiProbe for WifiProbeView {
+    fn query(&self) -> Result<bg_modules::wifi::ReportView, String> {
+        use bg_win32::wifi::{KeyState, Outcome};
+        let outcome = bg_win32::wifi::query_profiles().map_err(|e| e.to_string())?;
+        let rows = outcome
+            .profiles()
+            .iter()
+            .map(|pr| bg_modules::wifi::ProfileView {
+                ssid: pr.ssid.clone(),
+                security: pr.security.clone(),
+                key_tier: pr.key.tier(),
+                password: match &pr.key {
+                    KeyState::Present(p) => Some(p.clone()),
+                    _ => None,
+                },
+                key_says: pr.key.says(),
+            })
+            .collect();
+        Ok(bg_modules::wifi::ReportView {
+            verdict: match outcome {
+                Outcome::Saved(_) => "saved",
+                Outcome::Vacant => "vacant",
+                Outcome::NoInterface => "no-interface",
+                Outcome::Unreadable(_) => "unreadable",
+            },
+            rows,
+            says: outcome.says(),
+        })
+    }
+}
+
 /// `bg_win32::terminate` → `portkill::kill::KillExec` 的适配件(第④档的杀伤半边)。
 ///
 /// 三指纹复核、能力总闸、令牌消费、拒杀名单再判**全在方言层做完**才走到这里
@@ -3954,6 +3994,9 @@ pub fn wire_native(state_root: &std::path::Path) -> usize {
         wired += 1;
     }
     if bg_modules::sysinfo::set_source(Arc::new(Win32Source)) {
+        wired += 1;
+    }
+    if bg_modules::wifi::set_probe(Arc::new(WifiProbeView)) {
         wired += 1;
     }
     wired

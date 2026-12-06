@@ -60,6 +60,8 @@ pub mod time;
 pub mod tray;
 /// 卷剩余空间探针(`GetDiskFreeSpaceExW`):下载/解包动手前的预检接缝。
 pub mod volume;
+// wifi = 已保存 WiFi 配置的只读取数件(D57a ③):netsh wlan 输出的纯函数解析层 + 子进程层。
+pub mod wifi;
 pub mod window;
 
 pub use error::{Error, Result};

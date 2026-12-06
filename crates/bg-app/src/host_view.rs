@@ -2638,6 +2638,15 @@ pub fn native_page(id: &str) -> Option<NativePageDesc> {
             auto_query: true,
             refresh_label: "重新采集",
         }),
+        "wifi" => Some(NativePageDesc {
+            plan_method: "wifi.plan",
+            query_method: "wifi.query",
+            // 无输入区:这一家一次就枚举全部已保存配置(hanxi 的按 SSID 查密码是同一趟的细化档,
+            // 屏上先给整表,细化档等结果表页有行内动作位再说 —— 不为了"看着功能多"加假输入框)
+            input_label: "",
+            auto_query: true,
+            refresh_label: "重新枚举",
+        }),
         "portkill" => Some(NativePageDesc {
             plan_method: "port.plan",
             query_method: "port.query",
@@ -3011,6 +3020,27 @@ mod nav_presentation_tests {
         // 登记在案的裁剪偏离(理由见 bg-modules/src/registry.rs 同处注释与 portkill/spec.rs 头注)
         description: "按端口定位占用进程 —— 查询档只读",
     };
+    const WIFI: CatalogEntry = CatalogEntry {
+        id: "wifi",
+        // 与真 ENTRY 逐字同值(`bg-modules/src/wifi/spec.rs` 的 ENTRY;名字与说明都取 hanxi 原句)
+        name_cn: "WiFi 密码",
+        kind: KindTag::Native,
+        wave: 1,
+        aliases: &[
+            "wifi",
+            "wlan",
+            "无线",
+            "无线网络",
+            "WiFi 密码",
+            "wifi密码",
+            "已保存网络",
+            "wlan密码",
+        ],
+        hidden: false,
+        // 分组两证:hanxi catalog.go 的 Category + navigation.ts 的组表(自建条目与托管条目同组混排)
+        category: "network",
+        description: "查看本机已保存的 Wi-Fi 网络明文密码",
+    };
     const CROSSDESK: CatalogEntry = CatalogEntry {
         id: "crossdesk",
         // 与真 ENTRY 逐字同值(`bg-modules/src/crossdesk/spec.rs` 的 ENTRY)——由镜像闸钉着
@@ -3079,6 +3109,7 @@ mod nav_presentation_tests {
             &PORTKILL,
             &PICLITE,
             &CROSSDESK,
+            &WIFI,
             &HEUKMS,
             &TOYS,
         ]
@@ -3205,7 +3236,7 @@ mod nav_presentation_tests {
         };
         assert_eq!(
             by("network"),
-            ["crossdesk", "flclash", "frpc", "piik"],
+            ["crossdesk", "flclash", "frpc", "piik", "wifi"],
             "同组按 id 字典序;piik 是 headless 服务但归网络组(catalog.go:382 单证)"
         );
         assert_eq!(
