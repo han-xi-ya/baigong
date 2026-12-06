@@ -14,11 +14,18 @@ import { Theme } from "../theme.slint";
 import { BtnGlyph } from "../components/button.slint";
 import { HostedConsole } from "../components/hosted-console.slint";
 import { LoadingState, ErrorState, EmptyState } from "../components/feedback.slint";
-import { HostedState } from "../state.slint";
+import { HostedState, NativeState } from "../state.slint";
+// 自建轨道页(D57a):这一家没有版本表,整件替换控制台;形状单源在组件里。
+import { NativeReport } from "../components/native-report.slint";
 
 export component HostedView inherits Rectangle {
     min-width: 0px;
     in property <string> module_name;
+
+    // 自建轨道页的三个出口(泵侧只发意图,不判定;见 pump::open_native / native_query)
+    callback native-section(index: int);
+    callback native-query(text: string);
+    callback native-copy(key: string, value: string);
 
     callback install(version: string);
     callback uninstall(version: string);
@@ -42,7 +49,10 @@ export component HostedView inherits Rectangle {
     callback terminate-external();
 
     // 三态判定(见文件头判据)
-    property <bool> no-data: HostedState.versions.length == 0
+    // `!NativeState.is-native` 这一挡是必需的:自建轨没有版本表,那三个条件天生全真,
+    // 不挡住就会把"这张结果表今天没内容"罩成"该模块没装" —— 后者是假话。
+    property <bool> no-data: !NativeState.is-native
+        && HostedState.versions.length == 0
         && HostedState.installed == "" && HostedState.status == "absent";
     property <bool> loading: root.no-data && HostedState.busy;
     property <bool> remote-bad: HostedState.remote_error != "";
@@ -50,7 +60,10 @@ export component HostedView inherits Rectangle {
     property <bool> errored: root.no-data && !HostedState.busy && (root.remote-bad || root.local-bad);
     property <bool> blank: root.no-data && !HostedState.busy && !root.errored;
 
-    console := HostedConsole {
+    // 托管形状(D34 那套版本表/字段带/控制台)与自建形状(D57a 结果表)整件互斥:
+    // 判据只有一处 = `NativeState.is-native`(装配根按目录条目的 `kind` 写下),
+    // 组件内不查名单、不猜形态 —— 两处各判一次就是档案 #2。
+    if !NativeState.is-native: console := HostedConsole {
         // 非布局子元素:显式铺满父(坑 #2)
         x: 0; y: 0;
         width: parent.width;
@@ -123,6 +136,30 @@ export component HostedView inherits Rectangle {
         open-url(url) => { root.open-url(url); }
         run-action(id, version) => { root.run-action(id, version); }
         terminate-external() => { root.terminate-external(); }
+    }
+
+    // ── 自建轨道页(D57a):分段 + 两列结果表 + 告警条 ──
+    // 与上面的控制台整件互斥(判据同一条),这里不重复任何判定:
+    // 每个属性都是装配根已经算好下发的事实(`pump::bind_native`)。
+    if NativeState.is-native: NativeReport {
+        x: 0; y: 0;
+        width: parent.width;
+        height: parent.height;
+        title: NativeState.title;
+        subtitle: NativeState.subtitle;
+        banner: NativeState.banner;
+        banner_tone: NativeState.banner-tone;
+        sections: NativeState.sections;
+        section_index: NativeState.section-index;
+        rows: NativeState.rows;
+        empty_text: NativeState.empty-text;
+        input_label: NativeState.input-label;
+        input_text: NativeState.input-text;
+        busy: NativeState.busy;
+        can_query: NativeState.can-query;
+        section_selected(i) => { root.native-section(i); }
+        query(t) => { root.native-query(t); }
+        copy_value(k, v) => { root.native-copy(k, v); }
     }
 
     // ── 整页三态遮罩(只在「没有任何可用操作」时出现)──

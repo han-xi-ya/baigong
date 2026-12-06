@@ -343,6 +343,358 @@ struct HostedPage {
     failed_version: Option<String>,
     /// 是否已拉过 Overview:再进页面不自动重拉(hanxi onActivated 双刷去重教训)
     seen: bool,
+    /// 自建轨道页仓(D57a)。为什么单独立一件而不是往上面那堆字段里塞:
+    /// 那些键全是**托管形状**(版本表/进度/仓库/字段带/快捷方式),自建一家都不成立 ——
+    /// 塞进去就等于用假值填真字段(档案 #17 那一族"看起来全绿其实填的是编的")。
+    native: NativePage,
+}
+
+/// 自建轨道的一页(分段 + 两列结果表 + 一条告警条)。
+///
+/// `plan`/`report` 存的是**回执原文**:分段切换要重排行,重算只能从原文再来一次 ——
+/// 在泵里折成中间结构再反推回去就是第二套事实(档案 #2)。
+#[derive(Default)]
+struct NativePage {
+    /// 这一页是不是自建轨(判据 = 注册表 `kind()`,不是 id 名单)。
+    is_native: bool,
+    /// 是自建轨但装配根没有页面形状 = **缺口**,必须上屏说清,不许演成"这页没东西"。
+    shape_missing: bool,
+    title: slint::SharedString,
+    subtitle: slint::SharedString,
+    banner: slint::SharedString,
+    /// 0=info 1=warn 2=error(与 `native-report.slint` 的 `banner_tone` 同档)
+    banner_tone: i32,
+    sections: Rc<VecModel<ui_lib::NativeSection>>,
+    section_index: usize,
+    rows: Rc<VecModel<ui_lib::NativeRow>>,
+    empty_text: slint::SharedString,
+    input_label: slint::SharedString,
+    input_text: slint::SharedString,
+    busy: bool,
+    can_query: bool,
+    plan: Option<serde_json::Value>,
+    report: Option<serde_json::Value>,
+}
+
+/// 结果表的一行(纯数据档,便于离线判据;上屏时才折成 `ui_lib::NativeRow`)。
+type NativeCell = (String, String, i32);
+/// 分段条的一项。`count = -1` 是"不知道",与 `0`(确实没有)必须分得开。
+type NativeTab = (String, i64, bool);
+
+/// sysinfo 回执 → 分段 + 某一格的行(纯函数:吃 plan/report 两份 JSON,不碰窗口)。
+///
+/// 表题一律取 `report.plan` 里的 `label`(hanxi `SysInfoView.vue` 的中文口径),
+/// 泵**不另写一份标签表**;plan 还没到时退回原始键名,并在告警条说"字段表未到"。
+fn project_sysinfo(
+    plan: Option<&serde_json::Value>,
+    report: &serde_json::Value,
+    section_index: usize,
+) -> (Vec<NativeTab>, Vec<NativeCell>, String, i32, String) {
+    use serde_json::Value as V;
+    let sections = report.get("sections").and_then(|v| v.as_object());
+    let plan_sections: Vec<&V> = plan
+        .and_then(|p| p.get("sections"))
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().collect())
+        .unwrap_or_default();
+    let mut tabs: Vec<NativeTab> = Vec::new();
+    let label_of = |key: &str| -> String {
+        plan_sections
+            .iter()
+            .find(|s| s.get("key").and_then(|k| k.as_str()) == Some(key))
+            .and_then(|s| s.get("title").and_then(|t| t.as_str()))
+            .unwrap_or(key)
+            .to_string()
+    };
+    // 分段顺序**以 plan 为准**(计划屏是声明面;回执少一段 = 那段整段失败,也要有 tab)
+    let order: Vec<String> = if plan_sections.is_empty() {
+        sections
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default()
+    } else {
+        plan_sections
+            .iter()
+            .filter_map(|s| s.get("key").and_then(|k| k.as_str()).map(String::from))
+            .collect()
+    };
+    for key in &order {
+        let Some(sec) = sections.and_then(|o| o.get(key)) else {
+            // 计划里有、回执里没有 ⇒ 这一段根本没交:count=-1(不知道),failed=true
+            tabs.push((label_of(key), -1, true));
+            continue;
+        };
+        if let Some(absent) = sec.get("absent").and_then(|v| v.as_str()) {
+            tabs.push((label_of(key), -1, true));
+            let _ = absent;
+            continue;
+        }
+        match sec {
+            V::Array(rows) => tabs.push((label_of(key), rows.len() as i64, false)),
+            V::Object(_) => tabs.push((label_of(key), 1, false)),
+            other => {
+                let _ = other;
+                tabs.push((label_of(key), -1, true));
+            }
+        }
+    }
+    let mut cells: Vec<NativeCell> = Vec::new();
+    let Some(key) = order.get(section_index) else {
+        return (
+            tabs,
+            cells,
+            String::new(),
+            0,
+            "（没有可显示的分段）".to_string(),
+        );
+    };
+    // 这一段的**声明序**字段表(计划屏里的顺序就是屏上顺序)。
+    // 为什么不能直接遍历回执对象:`serde_json::Map` 默认是 BTreeMap ⇒ 遍历出来是**字母序**,
+    // 机主看到的字段顺序就成了实现细节(实测第一版把「主频」排到了「型号」前面)。
+    let plan_fields = || -> Vec<(String, String)> {
+        plan_sections
+            .iter()
+            .find(|sec| sec.get("key").and_then(|v| v.as_str()) == Some(key))
+            .and_then(|sec| sec.get("fields"))
+            .and_then(|f| f.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|fd| {
+                        Some((
+                            fd.get("key")?.as_str()?.to_string(),
+                            fd.get("label")?.as_str()?.to_string(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // 一行按声明序展开。计划外多出来的格子**不丢**(采集器多交一格 = 声明面与事实不符,
+    // 那种事更要看得见),排在后面并退回原始键名。值按克隆交出:闭包不想跟调用方比谁活得久。
+    let ordered_cells =
+        |obj: &serde_json::Map<String, serde_json::Value>| -> Vec<(String, serde_json::Value)> {
+            let decl = plan_fields();
+            let mut out: Vec<(String, serde_json::Value)> = Vec::with_capacity(obj.len());
+            for (k, label) in &decl {
+                if let Some(v) = obj.get(k.as_str()) {
+                    out.push((label.clone(), v.clone()));
+                }
+            }
+            let mut extra: Vec<&String> = obj
+                .keys()
+                .filter(|k| !decl.iter().any(|(d, _)| d == k.as_str()))
+                .collect();
+            extra.sort();
+            for k in extra {
+                if let Some(v) = obj.get(k.as_str()) {
+                    out.push((k.clone(), v.clone()));
+                }
+            }
+            out
+        };
+
+    let sec = sections.and_then(|o| o.get(key));
+    let errors: Vec<&str> = report
+        .get("errors")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    let mut tone = 0i32;
+    let mut banner = String::new();
+    match sec {
+        None => {
+            tone = 2;
+            banner = format!("{key}：这一段没有回执");
+        }
+        Some(V::Object(o)) if o.contains_key("absent") => {
+            tone = 2;
+            banner = format!(
+                "{key} 整段失败：{}",
+                o["absent"].as_str().unwrap_or("原因未给出")
+            );
+        }
+        Some(V::Array(rows)) => {
+            if rows.is_empty() {
+                cells.push(("本段".to_string(), "这一段交回来 0 行".to_string(), 1));
+            }
+            for (i, row) in rows.iter().enumerate() {
+                let Some(obj) = row.as_object() else { continue };
+                let parts: Vec<String> = ordered_cells(obj)
+                    .into_iter()
+                    .map(|(label, v)| format!("{label}：{}", fact_text(&v)))
+                    .collect();
+                let head = obj
+                    .get("name")
+                    .or_else(|| obj.get("deviceID"))
+                    .map(fact_text)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("第 {} 条", i + 1));
+                // 有一格"采集不到" ⇒ 整行转黄,不许与看清了的行同一个颜色
+                let row_tone = if parts.iter().any(|p| p.contains("采集不到")) {
+                    1
+                } else {
+                    0
+                };
+                cells.push((head, parts.join(" · "), row_tone));
+            }
+        }
+        Some(V::Object(o)) => {
+            for (label, v) in ordered_cells(o) {
+                let (text, t) = fact_cell(&v);
+                cells.push((label, text, t));
+                if t > tone {
+                    tone = t;
+                }
+            }
+        }
+        _ => {}
+    }
+    if tone == 0 && !errors.is_empty() {
+        // 段级失败两档都透传(hanxi `tools_sysinfo.go:63`):别只把红字留在 errors 数组里
+        tone = 1;
+    }
+    if !errors.is_empty() && banner.is_empty() {
+        banner = errors.join("；");
+    } else if !errors.is_empty() {
+        banner = format!("{banner}；{}", errors.join("；"));
+    }
+    let empty = if plan.is_none() {
+        "（字段表未到，下面按原始键名显示）".to_string()
+    } else {
+        String::new()
+    };
+    (tabs, cells, banner, tone, empty)
+}
+
+/// 一格事实 → 文本 + 色档。`{"absent":"…"}` 是"拿不到",与空串、0 都不同档。
+fn fact_cell(v: &serde_json::Value) -> (String, i32) {
+    if let Some(a) = v.get("absent").and_then(|s| s.as_str()) {
+        return (a.to_string(), 1);
+    }
+    (fact_text(v), 0)
+}
+
+/// 值的原文呈现(泵**不加工数值、不换算单位** —— 那是方言层与 releaseinfo 的事)。
+fn fact_text(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// portkill 回执 → 分段 + 行(占用行一段、未能读取的路一段;两段都在同一张表里,
+/// 因为机主要的是"这一屏看完就知道谁占着、哪几路没读到")。
+fn project_portkill(
+    report: &serde_json::Value,
+) -> (Vec<NativeTab>, Vec<NativeCell>, String, i32, String) {
+    use serde_json::Value as V;
+    let verdict = report.get("verdict").and_then(|v| v.as_str()).unwrap_or("");
+    let says = report.get("says").and_then(|v| v.as_str()).unwrap_or("");
+    let mut cells: Vec<NativeCell> = Vec::new();
+    let mut tabs: Vec<NativeTab> = Vec::new();
+    let (banner, tone) = match verdict {
+        "unwired" => (
+            report
+                .get("unwired")
+                .and_then(|v| v.as_str())
+                .unwrap_or("查询引擎未接线")
+                .to_string(),
+            1,
+        ),
+        "partial" => (says.to_string(), 1),
+        "occupied" => (says.to_string(), 0),
+        "vacant" => (says.to_string(), 0),
+        "" => ("回执没有档位词，无法判断这屏该说什么".to_string(), 2),
+        other => (format!("未知档位「{other}」，按原文显示"), 2),
+    };
+    let rows = report.get("occupants").and_then(|v| v.as_array());
+    let n = rows.map(|a| a.len()).unwrap_or(0);
+    tabs.push(("占用进程".to_string(), n as i64, false));
+    if let Some(arr) = rows.as_ref() {
+        for o in arr.iter() {
+            let pid = o.get("pid").and_then(|v| v.as_u64()).unwrap_or(0);
+            let head = format!(
+                "pid {pid} · {}",
+                o.get("processName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("名字未取到")
+            );
+            let mut parts: Vec<String> = Vec::new();
+            for (k, label) in [
+                ("protocol", "协议"),
+                ("family", "族"),
+                ("state", "状态"),
+                ("localIp", "本机地址"),
+                ("remoteIp", "远端地址"),
+                ("remotePort", "远端端口"),
+                ("imagePath", "镜像路径"),
+                ("startedAtMs", "启动时刻"),
+            ] {
+                let (text, t) = match o.get(k) {
+                    None | Some(V::Null) => ("—".to_string(), 0),
+                    Some(v) => fact_cell(v),
+                };
+                if text == "—" || text.is_empty() {
+                    continue;
+                }
+                let _ = t;
+                parts.push(format!("{label} {text}"));
+            }
+            if let (Some(tier), Some(says)) = (
+                o.get("ownerTier").and_then(|v| v.as_str()),
+                o.get("ownerSays").and_then(|v| v.as_str()),
+            ) {
+                if !says.is_empty() {
+                    parts.push(format!("属主档位 {tier}：{says}"));
+                }
+            }
+            cells.push((
+                head,
+                parts.join(" · "),
+                if row_is_complete(o) { 0 } else { 1 },
+            ));
+        }
+    }
+    let failed = report.get("failedRoutes").and_then(|v| v.as_array());
+    let fn_ = failed.map(|a| a.len()).unwrap_or(0);
+    if fn_ > 0 {
+        tabs.push(("未能读取的表源".to_string(), fn_ as i64, true));
+        for f in failed.into_iter().flatten() {
+            cells.push((
+                format!(
+                    "未能读取 {}",
+                    f.get("route").and_then(|v| v.as_str()).unwrap_or("?")
+                ),
+                f.get("detail")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("未给出原因")
+                    .to_string(),
+                2,
+            ));
+        }
+    }
+    // 缺件清单(未接线那一档)也上屏:它是"差哪几步"的账,不是错误日志
+    if let Some(V::Array(missing)) = report.get("missing") {
+        if !missing.is_empty() {
+            tabs.push(("缺件清单".to_string(), missing.len() as i64, true));
+            for m in missing {
+                cells.push(("缺件".to_string(), fact_text(m), 1));
+            }
+        }
+    }
+    (tabs, cells, banner, tone, String::new())
+}
+
+/// 这一行是不是**完整事实**(档位 full 且镜像路径在场)。反过来用:凡是不完整
+/// (denied / reserved / gone / 读不到路径)⇒ 行色转黄 —— "读不到别人"不许画成与"看清了"同一颜色。
+fn row_is_complete(o: &serde_json::Value) -> bool {
+    let tier_full = o
+        .get("ownerTier")
+        .and_then(|v| v.as_str())
+        .is_some_and(|t| t == "full");
+    tier_full && o.get("imagePath").is_some_and(|v| !v.is_null())
 }
 
 impl HostedPage {
@@ -405,6 +757,7 @@ impl HostedPage {
             pending_action: None,
             failed_version: None,
             seen: false,
+            native: NativePage::default(),
         }
     }
 }
@@ -519,6 +872,234 @@ fn bind_page(win: &AppWindow, page: &HostedPage) {
     h.set_shortcut_target(page.shortcut_target.clone());
     h.set_data_dir_shared(page.data_dir_shared);
     h.set_data_dir_note(page.data_dir_note.clone());
+    bind_native(win, page);
+}
+
+/// 自建轨道的页仓 → `NativeState`。与 `bind_page` 同一个调用点、同一份判据:
+/// 回绑只搬运不重拉(N2 那条纪律对自建页同样成立)。
+fn bind_native(win: &AppWindow, page: &HostedPage) {
+    let n = win.global::<ui_lib::NativeState>();
+    let p = &page.native;
+    n.set_is_native(p.is_native);
+    n.set_title(p.title.clone());
+    n.set_subtitle(p.subtitle.clone());
+    n.set_banner(p.banner.clone());
+    n.set_banner_tone(p.banner_tone);
+    n.set_sections(ModelRc::from(p.sections.clone()));
+    n.set_section_index(p.section_index as i32);
+    n.set_rows(ModelRc::from(p.rows.clone()));
+    n.set_empty_text(p.empty_text.clone());
+    n.set_input_label(p.input_label.clone());
+    n.set_input_text(p.input_text.clone());
+    n.set_busy(p.busy);
+    n.set_can_query(p.can_query);
+}
+
+/// 装配根有没有给这一家页面形状(`host_view::native_page` 那张表的可测出口)。
+pub fn native_shape_known(id: &str) -> bool {
+    host_view::native_page(id).is_some()
+}
+
+/// 分段条整表替换(自建页每次回执都是整屏重算,没有增量语义)。
+fn set_sections(model: &Rc<VecModel<ui_lib::NativeSection>>, tabs: &[NativeTab]) {
+    model.clear();
+    for (label, count, failed) in tabs {
+        model.push(ui_lib::NativeSection {
+            label: label.clone().into(),
+            count: *count as i32,
+            failed: *failed,
+        });
+    }
+}
+
+fn set_rows(model: &Rc<VecModel<ui_lib::NativeRow>>, cells: &[NativeCell]) {
+    model.clear();
+    for (key, value, tone) in cells {
+        model.push(ui_lib::NativeRow {
+            key: key.clone().into(),
+            value: value.clone().into(),
+            tone: *tone,
+        });
+    }
+}
+
+/// 打开自建模块的一页:先定形状,再按计划屏/自动查询投递命令。
+///
+/// 三条判据在这一处合成,不分叉成两份名单:
+/// ① 是不是自建轨 = 注册表 `kind()`(模块自己声明的事实),不是 id 名单;
+/// ② 有没有形状 = `host_view::native_page`;
+/// ③ 自动不自动查 = 形状里的 `auto_query`(只读零副作用才自动)。
+fn open_native(registry: &Arc<bg_modules::Registry>, models: &UiModels, module: &str) -> bool {
+    // 判据取自**目录条目**(`kind` 与展示名、说明是同一份事实),不构造模块实例:
+    // `Registry::get` 每次都 `new` 一个 Box,为读一个 kind 去实例化就是白烧
+    // (托管模块的 ctor 以后带上 IO 时,那种写法会把"打开一页"变成"初始化一个模块")。
+    let Some(entry) = registry.catalog().into_iter().find(|e| e.id == module) else {
+        return false;
+    };
+    // 判据取目录条目的 `kind`(与注册表里模块的 `kind()` 同源:`KindTag::Native`)
+    let is_native = matches!(entry.kind, bg_modules::KindTag::Native);
+    let page = models.page(module);
+    {
+        let mut p = page.borrow_mut();
+        p.native.is_native = is_native;
+        p.native.title = entry.name_cn.into();
+        // 一句话说明取自同一条目录条目(D32 的文案单源),泵不另写一句
+        p.native.subtitle = entry.description.into();
+        p.native.shape_missing = is_native && !native_shape_known(module);
+    }
+    if !is_native {
+        return false;
+    }
+    if p_shape_missing(&page) {
+        // 缺口必须上屏:演成"这页没东西"就是把没做完说成没有(§0 不许谎报)
+        let mut p = page.borrow_mut();
+        p.native.banner =
+            format!("“{module}” 已按自建轨登记，但装配根还没有它的页面形状 —— 这是缺口，不是空页")
+                .into();
+        p.native.banner_tone = 2;
+        p.native.empty_text = "（本页没有可显示的内容）".into();
+        return true;
+    }
+    let desc = host_view::native_page(module).expect("上面已验过形状在场");
+    {
+        let mut p = page.borrow_mut();
+        p.native.input_label = desc.input_label.into();
+        p.native.can_query = true;
+        p.native.busy = true;
+    }
+    // 计划屏(纯数据,不取数)与首查两条命令各占一个通道,回执按通道分流(见 apply_event)
+    let send = |method: &str, args: serde_json::Value| {
+        let cmd = Command::Module {
+            module: module.to_string(),
+            method: method.to_string(),
+            args,
+        };
+        models
+            .tx
+            .try_send(cmd)
+            .map_err(|e| format!("命令提交失败，{e}"))
+    };
+    if let Err(e) = send(desc.plan_method, serde_json::json!({})) {
+        let mut p = page.borrow_mut();
+        p.native.busy = false;
+        p.native.banner = format!("计划屏投递失败：{e}").into();
+        p.native.banner_tone = 2;
+        return true;
+    }
+    if desc.auto_query {
+        if let Err(e) = send(
+            desc.query_method,
+            serde_json::json!({ "level": "overview" }),
+        ) {
+            let mut p = page.borrow_mut();
+            p.native.busy = false;
+            p.native.banner = format!("采集投递失败：{e}").into();
+            p.native.banner_tone = 2;
+        }
+    } else {
+        let mut p = page.borrow_mut();
+        p.native.busy = false;
+    }
+    true
+}
+
+fn p_shape_missing(page: &Rc<std::cell::RefCell<HostedPage>>) -> bool {
+    page.borrow().native.shape_missing
+}
+
+/// 自建页的一次查询投递(输入区送出 / 刷新钮)。
+fn native_query(win: &AppWindow, models: &UiModels, module: &str, text: &str) {
+    let Some(desc) = host_view::native_page(module) else {
+        return;
+    };
+    let page = models.page(module);
+    {
+        let mut p = page.borrow_mut();
+        p.native.input_text = text.into();
+        p.native.busy = true;
+    }
+    bind_native(win, &page.borrow());
+    let args = if desc.input_label.is_empty() {
+        // 无输入区 ⇒ 刷新就是按默认档重采一次
+        serde_json::json!({ "level": "overview" })
+    } else {
+        // 端口一类的参数**原样送**给方言层,由它判合法并给拒语(判据单源在 spec::parse_port_arg);
+        // 泵自己转数字就是把校验做两处,两边一旦漂了就是屏上与引擎各说一套。
+        serde_json::json!({ "port": text.trim() })
+    };
+    let cmd = Command::Module {
+        module: module.to_string(),
+        method: desc.query_method.to_string(),
+        args,
+    };
+    if let Err(e) = models.tx.try_send(cmd) {
+        let mut p = page.borrow_mut();
+        p.native.busy = false;
+        p.native.banner = format!("查询投递失败：{e}").into();
+        p.native.banner_tone = 2;
+        bind_native(win, &p);
+    }
+}
+
+/// 存回执:计划屏(数组形状)与结果表(对象/数组形状)分两位缓存,不互相覆写。
+fn stash_native_reply(models: &UiModels, module: &str, value: &serde_json::Value) {
+    let page = models.page(module);
+    let mut p = page.borrow_mut();
+    p.native.busy = false;
+    if value.get("sections").and_then(|v| v.as_array()).is_some() {
+        p.native.plan = Some(value.clone());
+    } else {
+        p.native.report = Some(value.clone());
+    }
+}
+
+/// 自建页的重投影(回执到了要投、机主换分段也要投 —— 同一个出口,不分叉两份算法)。
+fn reproject_native(win: &AppWindow, models: &UiModels, module: &str) {
+    let page = models.page(module);
+    if host_view::native_page(module).is_none() {
+        bind_native(win, &page.borrow());
+        return;
+    }
+    let (tabs, cells, banner, tone, empty) = match module {
+        "sysinfo" => {
+            // 投影只吃**缓存的回执原文**(`stash_native_reply` 那一步存下的),
+            // 不吃"当前这条 JSON" —— 计划屏与结果表两条回执谁先到都可能,
+            // 从缓存重算才不会因为到达顺序给出两张不同的屏(判据见下方两条测试)。
+            let guard = page.borrow();
+            let report = guard.native.report.clone().unwrap_or_default();
+            match report.get("unwired").and_then(|v| v.as_str()) {
+                // 缺件回执:分段条不建(一段都没有)、表空、告警条说差哪几步
+                Some(text) => (
+                    Vec::new(),
+                    Vec::new(),
+                    text.to_string(),
+                    1,
+                    "（未接线，本页没有数据）".to_string(),
+                ),
+                None => project_sysinfo(
+                    guard.native.plan.as_ref(),
+                    &report,
+                    guard.native.section_index,
+                ),
+            }
+        }
+        _ => {
+            let guard = page.borrow();
+            let report = guard.native.report.clone().unwrap_or_default();
+            project_portkill(&report)
+        }
+    };
+    {
+        let mut p = page.borrow_mut();
+        set_sections(&p.native.sections, &tabs);
+        set_rows(&p.native.rows, &cells);
+        if !banner.is_empty() || module == "portkill" {
+            p.native.banner = banner.into();
+            p.native.banner_tone = tone;
+        }
+        p.native.empty_text = empty.into();
+    }
+    bind_native(win, &page.borrow());
 }
 
 #[derive(Default)]
@@ -631,6 +1212,9 @@ pub fn wire_commands(win: &AppWindow, core: &Core, models: &UiModels) {
     // 目录条目克隆进来给「常用与最近」重建用(&'static 内容,克隆的只是引用表)。
     // 每次 open 整体重建而不是增量插一行:名单是持久偏好,≤6 行,换整表没有中间态。
     let catalog_entries = core.registry.catalog();
+    // 自建轨道的分流要按注册表 `kind()` 判(判据是模块自己声明的事实,不是 id 名单),
+    // 闭包是 'static 的,拿不到 `&Core` ⇒ 把注册表这一份 Arc 克隆进来。
+    let registry = Arc::clone(&core.registry);
     let models = models.clone();
     win.on_command(move |name, module, arg, ctx| {
         let Some(win) = weak.upgrade() else { return };
@@ -757,6 +1341,29 @@ pub fn wire_commands(win: &AppWindow, core: &Core, models: &UiModels) {
             _ if win.get_confirm_kind() != 0 => return,
 
             // ── 纯 UI 动作:剪贴板(不经后端,无命令可谎报) ──
+            // ── 自建轨道页(D57a):分段切换 / 查询投递 / 重采 ──
+            // 三条都只发意图,不判定任何事:档位、字段表、拒语全在方言层与回执里。
+            "native-section" => {
+                let Ok(idx) = arg.as_str().parse::<usize>() else {
+                    return;
+                };
+                models
+                    .page(module.as_str())
+                    .borrow_mut()
+                    .native
+                    .section_index = idx;
+                // 换分段不重取数:从缓存的回执原文重投影(两次 RPC 之间机主不该看到新数)
+                reproject_native(&win, &models, module.as_str());
+                return;
+            }
+            "native-query" => {
+                native_query(&win, &models, module.as_str(), arg.as_str());
+                return;
+            }
+            "native-refresh" => {
+                native_query(&win, &models, module.as_str(), "");
+                return;
+            }
             "copy" => {
                 let text = arg.to_string();
                 let module = win.get_current_module();
@@ -933,6 +1540,12 @@ pub fn wire_commands(win: &AppWindow, core: &Core, models: &UiModels) {
                 // 名单变了 → 分区立刻跟上(不等下一次进首页/重启):
                 // 机主刚点过的模块该马上出现在「常用与最近」里,这是这个分区的唯一用途。
                 host_view::paint_recents(&win, &catalog_entries, &models.state_root);
+                // 自建轨道(D57a):这一家没有版本面,`HostedCommand::Overview` 对它不成立
+                // (引擎的接管判据就是 spec 在场)。走自己的计划屏 + 查询投递。
+                if open_native(&registry, &models, module.as_str()) {
+                    bind_page(&win, &models.page(&module).borrow());
+                    return;
+                }
                 // N2:回绑该页仓,不清空不重拉;在途操作恢复忙态,首进才拉 Overview
                 let page = models.page(&module);
                 bind_page(&win, &page.borrow());
@@ -2274,6 +2887,18 @@ fn apply_event(win: &AppWindow, ev: Event, models: &UiModels) {
                     apply_terminate_reply(win, models, module, &value);
                     return;
                 }
+                // 自建轨道(D57a):这一页的回执是**结果表**(计划屏/报告/查询快照),
+                // 不是"某动作成/未成"的一句话 —— 落到通用分支就会把一张表折成"操作已完成"。
+                {
+                    let page = models.page(module);
+                    let native = page.borrow().native.is_native;
+                    drop(page);
+                    if native {
+                        stash_native_reply(models, module, &value);
+                        reproject_native(win, models, module);
+                        return;
+                    }
+                }
                 // **改过事实的回执落屏后立即重拉总览**(红/绿两档同一个判据出口):
                 // 不重拉的后果是界面停在动作前的旧值(快捷方式仍"未创建"、体积仍是上一个
                 // 版本的数、刚被冷启动的实例还写着"已停止")。两条判据**共用一个出口**,
@@ -3332,5 +3957,186 @@ mod tests {
         assert_eq!(late.next_due_ms(), 25_000, "迟到不得变成突发补扫");
         assert!(!late.due(24_999));
         assert!(late.due(25_000));
+    }
+
+    // ── 自建轨道投影件(D57a):纯函数吃 JSON,不碰窗口 ────────────────────
+
+    fn v(json: &str) -> serde_json::Value {
+        serde_json::from_str(json).expect("测试里的 JSON 写坏了")
+    }
+
+    /// 计划屏一份:两段(cpu 单值、disk 列表),字段带中文表题。
+    fn plan2() -> serde_json::Value {
+        v(r#"{"sections":[
+            {"key":"cpu","title":"CPU","list":false,"fields":[{"key":"name","label":"型号"},{"key":"mhz","label":"主频"}]},
+            {"key":"disk","title":"磁盘","list":true,"fields":[{"key":"name","label":"盘符"},{"key":"fs","label":"文件系统"}]}
+        ]}"#)
+    }
+
+    #[test]
+    fn sysinfo_absent_section_counts_unknown_not_zero() {
+        // §2 的那一挡:`-1`(不知道)与 `0`(确实没有)必须是两个值,不是两种写法同一个数
+        let report = v(r#"{"level":"overview","sections":{
+            "cpu":{"absent":"采集器没交这一段"},"disk":[]},"errors":["cpu 段失败"]}"#);
+        let (tabs, _, banner, tone, _) = project_sysinfo(Some(&plan2()), &report, 1);
+        assert_eq!(
+            tabs[0],
+            ("CPU".to_string(), -1, true),
+            "整段失败的分段必须是「不知道 + 现形」,不许标成 0 行"
+        );
+        assert_eq!(tabs[1].1, 0, "空列表是真的 0 行,与上面必须分得开");
+        assert!(!tabs[1].2, "空列表这一段不许现形(失败与没有是两件事)");
+        // 段级失败两档都透传(hanxi `tools_sysinfo.go:63`):errors 非空 ⇒ 告警条要说、色档转黄
+        assert!(banner.contains("cpu 段失败"), "段失败没进告警条:{banner}");
+        assert_eq!(tone, 1);
+    }
+
+    #[test]
+    fn sysinfo_rows_use_plan_labels_and_call_out_missing_cells() {
+        // 单值段:一格拿到、一格拿不到 ⇒ 两行都必须在,拿不到那行是黄档 + 原因原文
+        let report = v(r#"{"level":"overview","sections":{
+            "cpu":{"name":"Intel X","mhz":{"absent":"采集不到"}},"disk":[]},"errors":[]}"#);
+        let (tabs, cells, _, _, _) = project_sysinfo(Some(&plan2()), &report, 0);
+        assert_eq!(tabs[0].1, 1, "单值段有一行就是 1");
+        let by_key: Vec<&str> = cells.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(
+            by_key,
+            ["型号", "主频"],
+            "表题必须取计划屏的 label,泵不另写一份"
+        );
+        assert_eq!(cells[0].1, "Intel X");
+        assert_eq!(cells[0].2, 0);
+        assert_eq!(
+            cells[1],
+            ("主频".to_string(), "采集不到".to_string(), 1),
+            "缺格必须出声:值位带原因、色档转黄(档案 #17)"
+        );
+    }
+
+    #[test]
+    fn sysinfo_list_section_joins_fields_with_labels() {
+        let report = v(r#"{"level":"overview","sections":{"cpu":{},"disk":[
+            {"name":"C:","fs":"NTFS"},{"name":"D:","fs":{"absent":"采集不到"}}]},"errors":[]}"#);
+        let (_, cells, _, _, _) = project_sysinfo(Some(&plan2()), &report, 1);
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0].0, "C:", "行首要拿得到对象自己的名字");
+        assert_eq!(cells[0].1, "盘符：C: · 文件系统：NTFS");
+        assert_eq!(cells[0].2, 0);
+        assert_eq!(cells[1].2, 1, "行里有一格没采到 ⇒ 整行转黄,不许装绿");
+    }
+
+    #[test]
+    fn sysinfo_without_plan_falls_back_to_raw_keys_and_says_so() {
+        // 计划屏还没到(两条 RPC 并行,回执可能先到):退回原始键名 **必须同时上屏说这一条**
+        let report = v(
+            r#"{"level":"overview","sections":{"cpu":{"name":"Intel X"},"disk":[]},"errors":[]}"#,
+        );
+        let (tabs, cells, _, _, empty) = project_sysinfo(None, &report, 0);
+        assert_eq!(tabs[0].0, "cpu", "没有计划屏时用原始键,不许瞎猜中文");
+        assert_eq!(cells[0].0, "name");
+        assert!(
+            empty.contains("字段表未到"),
+            "退回原始键名这件事必须让机主看见:{empty}"
+        );
+    }
+
+    #[test]
+    fn portkill_partial_keeps_occupants_and_lists_failed_routes() {
+        // 尽力清单:一路失败不许把已拿到的行丢掉,也不许把"空"说成"没人占用"
+        let r = v(
+            r#"{"ok":true,"port":443,"verdict":"partial","says":"尽力清单 1 条;未能读取:UDP/IPv6 —— 空清单也不代表没人占用",
+            "occupants":[{"port":443,"protocol":"TCP","family":"IPv4","localIp":"0.0.0.0","state":"LISTEN",
+              "remoteIp":null,"remotePort":null,"pid":4321,"processName":"svc.exe",
+              "imagePath":"C:\\x.exe","startedAtMs":1700000000123,"ownerTier":"full","ownerSays":""}],
+            "failedRoutes":[{"route":"UDP/IPv6","detail":"拒绝访问(5)"}]}"#,
+        );
+        let (tabs, cells, banner, tone, _) = project_portkill(&r);
+        assert_eq!(tabs[0], ("占用进程".to_string(), 1, false));
+        assert_eq!(
+            tabs[1],
+            ("未能读取的表源".to_string(), 1, true),
+            "失败路要单独成段并在分段条上现形"
+        );
+        assert_eq!(cells[0].0, "pid 4321 · svc.exe");
+        assert!(
+            cells[0].1.contains("镜像路径 C:\\x.exe"),
+            "值原文要能复制:{:?}",
+            cells[0].1
+        );
+        assert_eq!(cells[1].2, 2, "失败路是红档,不是黄档");
+        assert!(
+            banner.contains("尽力清单"),
+            "话术逐字来自回执 says:{banner}"
+        );
+        assert_eq!(tone, 1);
+    }
+
+    #[test]
+    fn portkill_unwired_and_denied_tiers_stay_distinct() {
+        // 未接线(缺件)与 denied(读不到别人)是两种事实,屏上必须两样
+        let unwired = v(
+            r#"{"ok":false,"port":443,"verdict":"unwired","unwired":"查询引擎未接线：缺两件",
+            "missing":["装配根注入 PortProbe"],"says":"","occupants":[],"failedRoutes":[]}"#,
+        );
+        let (tabs, cells, banner, tone, empty) = project_portkill(&unwired);
+        assert_eq!(banner, "查询引擎未接线：缺两件");
+        assert_eq!(tone, 1);
+        assert_eq!(tabs[0].1, 0, "未接线时占用段是真的 0 行");
+        assert_eq!(tabs[1].0, "缺件清单");
+        assert_eq!(
+            cells[cells.len() - 1].1,
+            "装配根注入 PortProbe",
+            "缺什么要逐条上屏"
+        );
+        assert!(empty.is_empty() || !empty.contains("成功"));
+
+        let denied = v(
+            r#"{"ok":true,"port":443,"verdict":"occupied","says":"1 条占用记录",
+            "occupants":[{"port":443,"protocol":"TCP","family":"IPv4","localIp":"0.0.0.0","state":"LISTEN",
+              "remoteIp":null,"remotePort":null,"pid":7,"processName":"other.exe",
+              "imagePath":null,"startedAtMs":null,"ownerTier":"denied","ownerSays":"普通权限读不到"}],
+            "failedRoutes":[]}"#,
+        );
+        let (_, cells, _, _, _) = project_portkill(&denied);
+        assert_eq!(cells[0].2, 1, "档位不是 full ⇒ 行转黄,不许装成完整事实");
+        assert!(
+            cells[0].1.contains("普通权限读不到"),
+            "档位话术整句带上屏:{:?}",
+            cells[0].1
+        );
+        assert!(
+            !cells[0].1.contains("镜像路径"),
+            "读不到的格子不许被折成一句空串冒充:{:?}",
+            cells[0].1
+        );
+    }
+
+    #[test]
+    fn native_shape_table_covers_every_registered_native_module() {
+        // 形状表是 id 名单 ⇒ 必须有一条闸钉它**不与注册表漂字**:
+        // 新加一家自建模块而忘了给形状,屏上就是"缺口现形"而不是静默空页。
+        let reg = bg_modules::Registry::from_inventory();
+        let mut natives: Vec<&str> = Vec::new();
+        for e in reg.catalog() {
+            let m = reg.get(e.id).expect("目录条目必能取到模块");
+            if matches!(m.kind(), bg_modules::ModuleKind::Native) {
+                natives.push(e.id);
+            }
+        }
+        natives.sort();
+        assert!(
+            !natives.is_empty(),
+            "注册表里一家自建都没有 = 这条闸空转,先判它自己"
+        );
+        for id in &natives {
+            assert!(
+                host_view::native_page(id).is_some(),
+                "自建模块 {id} 没有页面形状(缺口) —— 要么补形状表,要么如实记账"
+            );
+            let d = host_view::native_page(id).unwrap();
+            assert!(!d.plan_method.is_empty(), "{id} 没有计划屏方法");
+            assert!(!d.query_method.is_empty(), "{id} 没有查询方法");
+            assert!(!d.refresh_label.is_empty(), "{id} 刷新钮没有话术");
+        }
     }
 }

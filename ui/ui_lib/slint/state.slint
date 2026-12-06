@@ -4,6 +4,9 @@
 // VersionRow / ActionItem 契约自 docs/refactor/TASKS-RELEASE-TABLE.md §2.2,单源在本文件
 // (hosted-console.slint 再导出 VersionRow 兼容 main.slint 的既有 import,勿删)。
 import { LogLine } from "components/logstream.slint";
+// 自建轨道结果表的入件形状单源在组件里(与 Tab 的口径一致:形状跟着渲染件走,
+// state.slint 只引用不复制 —— 复制一份就是两个地方各自改,档案 #2)。
+import { NativeRow, NativeSection } from "components/native-report.slint";
 
 // ── 路由:页面枚举单源;Rust 侧 set_page 即切页 ──
 export enum Page { home, hosted, settings }
@@ -230,4 +233,32 @@ export global SettingsState {
     // 当前自启指向哪个 exe(空 = 没配)。这一行必须来自注册表回读:
     // 只报"已开启"而不说开机会跑哪一份,机主没法判断是不是他想要的那份(档案 #32 同族)。
     in property <string> autostart-target: "";
+}
+
+// ── 自建轨道页(D57a):sysinfo/portkill 这类没有版本表的模块的结果屏状态 ──
+//
+// 为什么不复用 HostedState:那 40 多个键全是托管形状(版本/进度/仓库/字段带/快捷方式),
+// 自建一家都不成立 —— 复用就等于用假值填真字段,屏上"看着有"而事实是空的(档案 #17)。
+// 消费点:`pump::bind_native` 写入,`views/hosted-view.slint` 在自建轨时整件替换控制台。
+export global NativeState {
+    // 这一页是不是自建轨(判据 = 目录条目的 `kind`,装配根单源)
+    in property <bool> is-native: false;
+    // "是自建轨但装配根没有页面形状"这一档**不另开一个键**:它的屏上表现就是
+    // banner(tone=2)那句缺口话术,由 `pump::open_native` 写进 banner ——
+    // 开第二个键就是两处各说一遍(档案 #2),而组件那边没有对应的口。
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> banner;
+    in property <int> banner-tone: 0;
+    in property <[NativeSection]> sections;
+    in-out property <int> section-index: 0;
+    in property <[NativeRow]> rows;
+    in property <string> empty-text;
+    in property <string> input-label;
+    in-out property <string> input-text;
+    in property <bool> busy: false;
+    in property <bool> can-query: false;
+    callback section-selected(index: int);
+    callback query(text: string);
+    callback copy-value(key: string, value: string);
 }

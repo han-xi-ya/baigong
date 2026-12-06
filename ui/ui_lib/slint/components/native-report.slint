@@ -1,0 +1,660 @@
+// NativeReport —— 自建轨道模块(sysinfo/portkill 这一类,`Module::spec()` == None)的结果表页。
+//
+// 为什么单独一件:托管轨有 Spec + 版本表,页面形状由 hosted-console 那套 spec 驱动;
+// 自建轨没有 Spec(无 Spec = 接管裁决本身),目录里有行、点进去没形状。本件给它们形状:
+// 页头 + 告警条(可空)+ 分段条(可空)+ 查询输入区(可空)+ 两列结果表。
+// 单源纪律:组件内不出现任何模块名/字段名;所有文案(标题、话术、分段名、键名)来自下发。
+//
+// 呈现纪律(每条对应 tests/native_report.rs 的一处判据):
+//   · 空 ≠ 读不到:`rows` 空显 `empty_text` 的话术,话术为空显中性占位「(无内容)」,
+//     不发明结论句(档案 #17/#2 那一族);`count == -1` 显「?」(不知道),`count == 0`
+//     显「0」(确实没有),两种样子(§1/§2)。
+//   · failed 段在分段条上现形(琥珀?不 —— danger 底 + alert 图柄),不靠会滚出屏幕的
+//     顶部告警条兜底(§3)。
+//   · tone 四档 = 前景色 × 左端条 × 值原文/遮罩 三轴的四种组合;tone==3 的屏显是定长
+//     遮罩点串(原文不进任何可被读屏/截屏的呈现,连 a11y 名也是遮罩),但 copy_value
+//     送原文(机主要真值)(§4)。
+//   · 键盘:输入区 Enter = submit;`can_query == false` 或 `busy` 时回车与钮点击都不
+//     发号(钮同时判灰);分段条 ←/→ 环移、Home/End、Enter/Space 四条契约照 tab-strip,
+//     不发明新键,修饰键组合一律让位祖先(§5)。
+//   · `section_selected` 下标恒等于当帧 `section_index`(pick 一处写,同 TabStrip 账本
+//     纪律,档案 #2)(§6)。
+//   · 越界 `section_index`:呈现不假选(shown=-1),组件不自动改数据(自愈是消费方泵侧
+//     的事);识别键按下时才把账本拉回合法位(用户动作,不是自愈)(§7)。
+//
+// 语法坑照抄备案(tab-strip.slint 文件头,1.19 实测):一元负号接 kebab 成员要加括号;
+// 无 `%` 走 Math.mod;`changed` 只认自有裸名;元素体内不给他元素声明绑定。
+// 颜色全档 Theme(token 单源 theme.slint),零写死色值、零 Image、零新依赖;
+// 图标一律 IconLookup(查找规则单源 button.slint,不许写第二遍)。
+import { Theme } from "../theme.slint";
+import { BaigongButton, BtnTone, BtnGlyph, IconLookup } from "button.slint";
+import { LineEdit } from "std-widgets.slint";
+
+// 左列字段名 + 右列值原文 + 档位。字段名来自下发数据,组件内不硬编码任何模块的字段。
+export struct NativeRow {
+    key: string,
+    value: string,
+    tone: int,   // 0=正常 1=缺件/未采到 2=段失败/读不到 3=隐私遮罩(默认打码)
+}
+
+// 分段(label + 行数 + 整段失败位)。
+export struct NativeSection {
+    label: string,
+    count: int,    // -1 = 未知(段还没采/整段失败);0 = 确实没有 —— 两种呈现(§2)
+    failed: bool,  // 整段失败:分段条上要现形(§3)
+}
+
+// 尺度全部由 Theme 阶梯派生,不写设计数。
+global NrMetrics {
+    out property <length> pad: Theme.gap_lg;              // 面板内衬 16
+    out property <length> row-h: Theme.btn_h_row + 2 * Theme.gap_xs;  // 32(行内钮档 + 呼吸)
+    out property <length> key-gap: Theme.gap_md;          // 左右列间距 12
+    out property <length> copy-w: 44px;                   // 行内「复制」钮宽:2 CJK × 13 + 内衬 8×2 + 描边余 4(下限钮,超宽钮内 elide)
+    out property <length> stripe-w: 2px;                  // 行左端 tone 条(全站 2px 档,同焦点环)
+    out property <length> pill-h: Theme.control_h_sm;     // 分段胶囊 24(同 TabStrip 胶囊档)
+    out property <length> ring-w: 2px;                    // 焦点环描边(全站同档)
+    out property <length> head-h: Theme.font_xl + Theme.gap_xs;
+}
+
+// 呈现算式的单源:遮罩、count 文案、空态话术 —— 组件与 Probe 读回共用一处,不留第二份账。
+global NrView {
+    // 遮罩 = 定长点串:不泄漏长度(长度也是隐私),空值仍是空(没有可遮的原文)。
+    public pure function mask(s: string) -> string {
+        return s == "" ? "" : "●●●●●●●●●●";
+    }
+    // 屏显值:tone==3 走遮罩,其余原样直显(组件不改写值、不补「未知」字样)。
+    public pure function shown(r: NativeRow) -> string {
+        return r.tone == 3 ? NrView.mask(r.value) : r.value;
+    }
+    // 分段计数:-1 = 不知道(「?」),0 = 确实没有(「0」)—— §2 的两种样子。
+    public pure function count-shown(c: int) -> string {
+        return c < 0 ? "?" : "" + c;
+    }
+    // 空态话术:消费方给的优先;话术为空给中性占位,不发明结论(§1)。
+    public pure function empty-shown(t: string) -> string {
+        return t == "" ? "(无内容)" : t;
+    }
+    public pure function tone-fg(t: int) -> color {
+        return t == 1 ? Theme.text_2
+            : t == 2 ? Theme.danger
+            : t == 3 ? Theme.text_2
+            : Theme.text_1;
+    }
+    public pure function tone-stripe(t: int) -> color {
+        return t == 1 ? Theme.warn
+            : t == 2 ? Theme.danger
+            : t == 3 ? Theme.text_3
+            : transparent;
+    }
+}
+
+// 焦点环配色:与 RailRow/BaigongButton/TabStrip 同一档(hanxi tokens.css --focus-ring)。
+global NrFocus {
+    out property <color> ring: Theme.teal.with-alpha(Theme.is-dark ? 0.65 : 0.8);
+}
+
+export component NativeReport inherits Rectangle {
+    /// 模块展示名(与目录同源)
+    in property <string> title;
+    /// 一句话说明(与目录 description 同源)
+    in property <string> subtitle;
+    /// 告警条文案;空串 = 整条不渲染
+    in property <string> banner;
+    /// 0=info 1=warn 2=error
+    in property <int> banner_tone: 0;
+    /// 分段集;空数组 = 不渲染分段条
+    in property <[NativeSection]> sections;
+    /// 唯一选中账(与 TabStrip.current 同形制:按一下就生效,没有两张状态)
+    in-out property <int> section_index: 0;
+    /// 当前段的行
+    in property <[NativeRow]> rows;
+    /// rows 为空时的一句话(话术由消费方给,组件不发明;空串 = 中性占位)
+    in property <string> empty_text;
+    /// 输入区标签;空串 = 不渲染输入区
+    in property <string> input_label;
+    in-out property <string> input_text;
+    /// 查询中:钮判灰 + 不发号(重复投递 pump 那边防,组件先把入口关严)
+    in property <bool> busy: false;
+    /// 未接线/不适用 ⇒ false(判据来自下发,不在组件里猜)
+    in property <bool> can_query: true;
+
+    callback section_selected(index: int);   // 下标恒等于当帧 section_index(§6)
+    callback query(text: string);            // 送出 input_text 原文(不 trim 语义由消费方定)
+    callback copy_value(key: string, value: string);  // (key, 值原文);tone==3 也送原文(§4)
+
+    // ── 呈现账(渲染只读这些;Probe 读回这些;不留第二份) ──
+    property <int> shown: section_index >= 0 && section_index < sections.length ? section_index : -1;
+    out property <int> shown-index: shown;
+    out property <bool> focused: fs.has-focus;
+    // 输入区在 `if` 里(空 label 整区不实例化),焦点读回靠区内镜像位回写(坑 #2 同族:
+    // 条件元素体外不可引用);label 翻空时显式清账,不留「属性真、区不在」的第三态。
+    out property <bool> input-focused: false;
+    changed input_label => {
+        if (root.input_label == "") {
+            root.input-focused = false;
+        }
+    }
+    out property <length> row-height: NrMetrics.row-h;
+    out property <bool> query-live: can_query && !busy;
+
+    // 空态/遮罩/count 的屏显文本(判据读回用,算式单源 NrView)
+    out property <string> empty-shown: NrView.empty-shown(empty_text);
+    // 复制钮点击位(行布局等高定距;rowsbox 在 `if` 里,根级不可引其 id —— 横向由
+    // 内衬算式给出(单源 NrMetrics),纵向靠 rowsbox 的 changed y 镜像位回写,
+    // 与 tab-strip `changed x` 同款手法)。
+    // 内衬算式给出(单源 NrMetrics),纵向靠行元素的翻位/位移自报(见 row 处;
+    // tab-strip `changed is-sel`/`changed x` 同款 —— absolute-position 在绑定里不可靠
+    // 通知(navrail 头注口径:只在事件当帧读),changed 处理器里读才是布局真值)。
+    // (点击位机制已删,换成 Probe 的 `probe-submit`/`probe-copy` 两个判据入口:
+    //  实测 `changed` 对**初值不通知** ⇒ 自报/镜像位恒 0 ⇒ 像素点击落空,那条闸是空转的。
+    //  留下的 `query-live` 才是那颗钮真正的可见判据,§5 用它 + 直接调出口,两头都不虚。)
+
+    // 探针位:第几行/第几段的读回(测试注一个下标,读回那一格的呈现;不改变渲染)
+    in property <int> probe-row: 0;
+    in property <int> probe-section: 0;
+    out property <string> probe-shown-value:
+        probe-row >= 0 && probe-row < rows.length ? NrView.shown(rows[probe-row]) : "";
+    out property <color> probe-tone-fg:
+        probe-row >= 0 && probe-row < rows.length ? NrView.tone-fg(rows[probe-row].tone) : Theme.text_1;
+    out property <color> probe-tone-stripe:
+        probe-row >= 0 && probe-row < rows.length ? NrView.tone-stripe(rows[probe-row].tone) : transparent;
+    out property <string> probe-count-shown:
+        probe-section >= 0 && probe-section < sections.length ? NrView.count-shown(sections[probe-section].count) : "";
+    out property <color> probe-pill-bg:
+        probe-section >= 0 && probe-section < sections.length ? pill-bg(sections[probe-section], probe-section) : pill-normal-bg;
+    out property <color> probe-pill-fg:
+        probe-section >= 0 && probe-section < sections.length ? pill-fg(sections[probe-section], probe-section) : pill-normal-fg;
+    out property <string> probe-pill-alert:
+        probe-section >= 0 && probe-section < sections.length && sections[probe-section].failed
+            ? IconLookup.commands("alert") : "";
+
+    // 颜色档(呈现与读回同一处绑定,无第二份)
+    out property <color> tone-fg-0: NrView.tone-fg(0);
+    out property <color> tone-fg-1: NrView.tone-fg(1);
+    out property <color> tone-fg-2: NrView.tone-fg(2);
+    out property <color> tone-fg-3: NrView.tone-fg(3);
+    out property <color> stripe-fg-0: NrView.tone-stripe(0);
+    out property <color> stripe-fg-1: NrView.tone-stripe(1);
+    out property <color> stripe-fg-2: NrView.tone-stripe(2);
+    out property <color> stripe-fg-3: NrView.tone-stripe(3);
+    out property <color> key-fg: Theme.text_2;
+    // info 档字色走 teal_strong:#2563eb over #e7effd 实测 4.47 < AA(浅档唯一掉队处);
+    // teal_strong over info_soft 浅 4.75 / 深 7.83,色相仍是「信息青」,与 warn/danger 两档区分不丢。
+    out property <color> banner-fg-0: Theme.teal_strong;
+    out property <color> banner-bg-0: Theme.info_soft;
+    out property <color> banner-fg-1: Theme.warn;
+    out property <color> banner-bg-1: Theme.warn_soft;
+    out property <color> banner-fg-2: Theme.danger;
+    out property <color> banner-bg-2: Theme.danger_soft;
+    out property <color> pill-normal-bg: Theme.soft;
+    out property <color> pill-normal-fg: Theme.text_1;
+    out property <color> pill-sel-bg: Theme.teal;
+    out property <color> pill-sel-fg: Theme.on_accent;
+    out property <color> pill-fail-bg: Theme.danger_soft;
+    out property <color> pill-fail-fg: Theme.danger;
+    out property <color> panel-bg: Theme.panel;
+    out property <color> panel-edge: Theme.border;
+    out property <color> ring-color: NrFocus.ring;
+
+    function pick(i: int) {
+        root.section_index = i;
+        root.section_selected(i);
+    }
+    function clamp-cur() -> int {
+        let n = root.sections.length;
+        return root.shown >= 0 ? root.shown : 0;
+    }
+    // 发号闸:未接线/查询中一律不出口(§5;判据来自下发,不在组件里猜)。
+    // `public` 的理由:Probe 的判据入口直接调这两个出口(见文件尾 `probe-submit`/`probe-copy`),
+    // 与屏上那颗钮走**同一个函数** —— 判据验的就是那颗钮真正会做的事,不是另一条平行路。
+    public function submit() {
+        if (root.can_query && !root.busy) {
+            root.query(root.input_text);
+        }
+    }
+    // 一格的原样复制(按钮与判据走同一个出口;屏显遮罩不进这条链,§4)
+    public function copy-row(i: int) {
+        if (i >= 0 && i < root.rows.length) {
+            root.copy_value(root.rows[i].key, root.rows[i].value);
+        }
+    }
+
+    preferred-height: vlay.preferred-height;
+    min-width: 0px;
+
+    container := Rectangle {
+        x: 0px; y: 0px;
+        width: parent.width; height: parent.height;
+        border-radius: Theme.radius_element;
+        background: root.panel-bg;
+        border-width: 1px;
+        border-color: root.panel-edge;
+
+        vlay := VerticalLayout {
+            x: 0px; y: 0px;
+            width: parent.width; height: parent.height;
+            spacing: Theme.gap_md;
+            padding: NrMetrics.pad;
+
+            // ── 页头 ──
+            head := Rectangle {
+                vertical-stretch: 0;
+                height: hl.preferred-height;
+                hl := VerticalLayout {
+                    x: 0px; y: 0px;
+                    width: parent.width;
+                    spacing: Theme.gap_xs;
+                    title := Text {
+                        vertical-stretch: 0;
+                        text: root.title;
+                        color: Theme.text_1;
+                        font-size: Theme.font_xl;
+                        overflow: elide;
+                    }
+                    if root.subtitle != "": Text {
+                        vertical-stretch: 0;
+                        text: root.subtitle;
+                        color: Theme.text_2;
+                        font-size: Theme.font_xs;
+                        overflow: elide;
+                        accessible-label: root.subtitle;
+                    }
+                }
+            }
+
+            // ── 告警条:空串不渲染(§纪律表 banner 位);tone 三档 info/warn/error ──
+            if root.banner != "": banner := Rectangle {
+                vertical-stretch: 0;
+                height: Theme.gap_sm + Math.max(Theme.btn_icon_size, blab.preferred-height);
+                border-radius: Theme.radius;
+                background: root.banner-bg-of();
+                blay := HorizontalLayout {
+                    x: 0px; y: Theme.gap_sm / 2;
+                    width: parent.width;
+                    height: parent.height - Theme.gap_sm;
+                    spacing: Theme.gap_sm;
+                    sicon := Rectangle {
+                        vertical-stretch: 0;
+                        width: Theme.btn_icon_size;
+                        height: parent.height;
+                        Path {
+                            x: 0px; y: (parent.height - self.height) / 2;
+                            width: Theme.btn_icon_size;
+                            height: Theme.btn_icon_size;
+                            viewbox-x: 0; viewbox-y: 0;
+                            viewbox-width: 16; viewbox-height: 16;
+                            commands: IconLookup.commands(root.banner-glyph-name());
+                            stroke: root.banner-fg-of();
+                            stroke-width: Theme.btn_icon_stroke;
+                            stroke-line-cap: round;
+                            stroke-line-join: round;
+                        }
+                    }
+                    blab := Text {
+                        vertical-stretch: 0;
+                        text: root.banner;
+                        color: root.banner-fg-of();
+                        font-size: Theme.font_sm;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // ── 分段条:空数组不渲染;failed 在条上现形(图柄 + 底色),§3 ──
+            if root.sections.length > 0: secbar := Rectangle {
+                vertical-stretch: 0;
+                height: NrMetrics.pill-h + 2 * NrMetrics.ring-w;
+                HorizontalLayout {
+                    x: 0px; y: NrMetrics.ring-w;
+                    width: parent.width;
+                    height: parent.height - 2 * NrMetrics.ring-w;
+                    spacing: Theme.gap_xs;
+                    for sec[i] in root.sections: pill := Rectangle {
+                        horizontal-stretch: 0;
+                        height: NrMetrics.pill-h;
+                        width: plab.preferred-width + 2 * Theme.gap_md;
+                        border-radius: Theme.radius_pill;
+                        background: pill-bg(sec, i);
+                        accessible-role: tab;
+                        accessible-label: sec.label + " " + NrView.count-shown(sec.count)
+                            + (sec.failed ? " 段失败" : "");
+                        accessible-item-selectable: true;
+                        accessible-item-selected: i == root.shown;
+                        accessible-action-default => { root.pick(i); }
+                        pta := TouchArea {
+                            clicked => {
+                                fs.focus();
+                                root.pick(i);
+                            }
+                        }
+                        plab := HorizontalLayout {
+                            x: Theme.gap_md; y: 0px;
+                            width: parent.width - 2 * Theme.gap_md;
+                            height: parent.height;
+                            spacing: Theme.gap_xs;
+                            if sec.failed: failbox := Rectangle {
+                                vertical-stretch: 0;
+                                width: Theme.font_md;
+                                height: parent.height;
+                                Path {
+                                    x: 0px; y: (parent.height - self.height) / 2;
+                                    width: Theme.font_md;
+                                    height: Theme.font_md;
+                                    viewbox-x: 0; viewbox-y: 0;
+                                    viewbox-width: 16; viewbox-height: 16;
+                                    commands: IconLookup.commands("alert");
+                                    stroke: pill-fg(sec, i);
+                                    stroke-width: Theme.btn_icon_stroke;
+                                    stroke-line-cap: round;
+                                    stroke-line-join: round;
+                                }
+                            }
+                            Text {
+                                vertical-stretch: 0;
+                                text: sec.label;
+                                color: pill-fg(sec, i);
+                                font-size: Theme.font_sm;
+                                overflow: elide;
+                            }
+                            Text {
+                                vertical-stretch: 0;
+                                text: NrView.count-shown(sec.count);
+                                color: pill-fg(sec, i);
+                                font-size: Theme.font_xs;
+                            }
+                        }
+                        if i == root.shown: ring := Rectangle {
+                            visible: fs.has-focus;
+                            x: -(NrMetrics.ring-w);
+                            y: -(NrMetrics.ring-w);
+                            width: parent.width + 2 * NrMetrics.ring-w;
+                            height: parent.height + 2 * NrMetrics.ring-w;
+                            border-width: NrMetrics.ring-w;
+                            border-color: root.ring-color;
+                            border-radius: Theme.radius_pill;
+                        }
+                    }
+                }
+            }
+
+            // ── 查询输入区:input_label 空串不渲染 ──
+            if root.input_label != "": inputrow := Rectangle {
+                vertical-stretch: 0;
+                height: Theme.control_h_lg;
+                ilay := HorizontalLayout {
+                    x: 0px; y: 0px;
+                    width: parent.width; height: parent.height;
+                    spacing: Theme.gap_sm;
+                    Text {
+                        vertical-stretch: 0;
+                        text: root.input_label;
+                        color: Theme.text_2;
+                        font-size: Theme.font_sm;
+                        overflow: elide;
+                    }
+                    edit := LineEdit {
+                        placeholder-text: root.input_label;
+                        text <=> root.input_text;
+                        enabled: !root.busy;
+                        accessible-label: root.input_label;
+                        accepted => { root.submit(); }   // 回车 = 触发查询(过闸,§5)
+                        property <bool> hf: self.has-focus;
+                        changed hf => { root.input-focused = hf; }
+                    }
+                    qbtn := BaigongButton {
+                        text: "查询";
+                        tone: BtnTone.primary;
+                        glyph: BtnGlyph.search;
+                        height: Theme.control_h_lg;
+                        enabled-state: root.query-live;
+                        clicked => { root.submit(); }
+                    }
+                }
+            }
+
+            // ── 两列结果表 / 空态 ──
+            if root.rows.length > 0: rowsbox := Rectangle {
+                vertical-stretch: 0;
+                height: root.rows.length * NrMetrics.row-h;
+                VerticalLayout {
+                    x: 0px; y: 0px;
+                    width: parent.width; height: parent.height;
+                    spacing: 0px;
+                    for r[i] in root.rows: row := Rectangle {
+                        vertical-stretch: 0;
+                        height: NrMetrics.row-h;
+                        background: trh.has-hover ? Theme.hover : transparent;
+                        animate background { duration: 100ms; }
+                        trh := TouchArea {}
+                        accessible-role: list-item;
+                        // a11y 名走屏显值:tone==3 的原文连屏读都不给(§4「不进任何呈现」)
+                        accessible-label: r.key + ": " + NrView.shown(r);
+                        rlay := HorizontalLayout {
+                            x: 0px; y: 0px;
+                            width: parent.width; height: parent.height;
+                            spacing: NrMetrics.key-gap;
+                            // 左端 tone 条(0 档透明 = 无条;1 warn 2 danger 3 灰)
+                            Rectangle {
+                                horizontal-stretch: 0;
+                                width: NrMetrics.stripe-w;
+                                height: parent.height;
+                                background: NrView.tone-stripe(r.tone);
+                            }
+                            // 左列:字段名,宽=首选宽(不裁左列;撑破行的责任全在右列)
+                            keycell := Rectangle {
+                                horizontal-stretch: 0;
+                                width: kl.preferred-width + 2px;
+                                height: parent.height;
+                                kl := Text {
+                                    x: 0px; y: 0px;
+                                    width: parent.width; height: parent.height;
+                                    vertical-alignment: center;
+                                    text: r.key;
+                                    color: root.key-fg;
+                                    font-size: Theme.font_sm;
+                                }
+                            }
+                            // 右列:值原文,唯一伸缩列;超宽省略号,完整值可复制;行高恒定
+                            valcell := Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                height: parent.height;
+                                clip: true;
+                                vtl := Text {
+                                    x: 0px; y: 0px;
+                                    width: parent.width; height: parent.height;
+                                    vertical-alignment: center;
+                                    text: NrView.shown(r);
+                                    color: NrView.tone-fg(r.tone);
+                                    font-size: Theme.font_sm;
+                                    font-family: Theme.mono_font;
+                                    overflow: elide;
+                                }
+                            }
+                            copybtn := BaigongButton {
+                                text: "复制";
+                                tone: BtnTone.secondary;
+                                btn-min-w: NrMetrics.copy-w;
+                                height: Theme.btn_h_row;
+                                vertical-stretch: 0;
+                                clicked => { root.copy-row(i); }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.rows.length == 0: emptyrow := Rectangle {
+                vertical-stretch: 0;
+                height: NrMetrics.row-h + Theme.gap_sm;
+                Text {
+                    x: 0px; y: 0px;
+                    width: parent.width; height: parent.height;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    text: root.rows.length == 0 ? NrView.empty-shown(root.empty_text) : "";
+                    color: Theme.text_2;
+                    font-size: Theme.font_sm;
+                }
+            }
+            Rectangle { vertical-stretch: 1; }   // 吃余量,行贴顶
+        }
+    }
+
+    // banner 三档色(0=info 1=warn 2=error;越界按 0 处理,不猜)
+    function banner-fg-of() -> color {
+        return root.banner_tone == 1 ? root.banner-fg-1
+            : root.banner_tone == 2 ? root.banner-fg-2 : root.banner-fg-0;
+    }
+    function banner-bg-of() -> color {
+        return root.banner_tone == 1 ? root.banner-bg-1
+            : root.banner_tone == 2 ? root.banner-bg-2 : root.banner-bg-0;
+    }
+    function banner-glyph-name() -> string {
+        return root.banner_tone == 1 || root.banner_tone == 2 ? "alert" : "about";
+    }
+    // 胶囊色三态(选中 > 失败 > 正常;与 for 循环内的调用同式)。
+    // failed 的「现形」不依赖底色独占:选中+failed 时 alert 图柄仍在条上(§3)。
+    function pill-bg(sec: NativeSection, i: int) -> color {
+        return i == root.shown ? root.pill-sel-bg
+            : sec.failed ? root.pill-fail-bg : root.pill-normal-bg;
+    }
+    function pill-fg(sec: NativeSection, i: int) -> color {
+        return i == root.shown ? root.pill-sel-fg
+            : sec.failed ? root.pill-fail-fg : root.pill-normal-fg;
+    }
+
+    // 零尺寸焦点域(同 TabStrip:整条一个焦点域、单停靠点;不吃点击)。
+    forward-focus: fs;
+    fs := FocusScope {
+        x: 0px; y: 0px;
+        width: 0px; height: 0px;
+        key-pressed(event) => {
+            let n = root.sections.length;
+            if (n == 0) { return EventResult.reject; }
+            if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
+                return EventResult.reject;   // 组合键让位祖先(D32 红线同族)
+            }
+            let c = clamp-cur();
+            if (event.text == Key.LeftArrow) {
+                pick(Math.mod(c - 1 + n, n));
+                return EventResult.accept;
+            }
+            if (event.text == Key.RightArrow) {
+                pick(Math.mod(c + 1, n));
+                return EventResult.accept;
+            }
+            if (event.text == Key.Home) {
+                pick(0);
+                return EventResult.accept;
+            }
+            if (event.text == Key.End) {
+                pick(n - 1);
+                return EventResult.accept;
+            }
+            if (event.text == Key.Return || event.text == Key.Space) {
+                pick(c);
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+}
+
+// ── 测试壳件(TabStripProbe 同理由,见 tab-strip.slint 尾部注:Rust 侧只为
+// 「导出且根是 Window」的件生成类型;裸 NativeReport 导了会触发 warning = 闸门红。
+// 产品路径由 host_view 挂 NativeReport 本体,无人实例化本壳件。) ──
+export component NativeReportProbe inherits Window {
+    preferred-width: 720px;
+    preferred-height: 640px;
+    background: Theme.surface;
+    default-font-family: Theme.ui_font;
+
+    // Window 根自带 `title`(窗口标题),页头展示名在壳件上让位改名(组件本体仍逐字
+    // 叫 title;这是 Probe 私有的接线名,不进公共 API)。
+    in property <string> report-title;
+    in property <string> subtitle;
+    in property <string> banner;
+    in property <int> banner_tone: 0;
+    in property <[NativeSection]> sections;
+    in-out property <int> section_index: 0;
+    in property <[NativeRow]> rows;
+    in property <string> empty_text;
+    in property <string> input_label;
+    in-out property <string> input_text;
+    in property <bool> busy: false;
+    in property <bool> can_query: true;
+    callback section_selected(index: int);
+    callback query(text: string);
+    callback copy_value(key: string, value: string);
+
+    in property <int> probe-row: 0;
+    in property <int> probe-section: 0;
+
+    out property <int> shown-index: s.shown-index;
+    out property <bool> focused: s.focused;
+    out property <bool> input-focused: s.input-focused;
+    out property <length> row-height: s.row-height;
+    out property <bool> query-live: s.query-live;
+    out property <string> empty-shown: s.empty-shown;
+    out property <string> probe-shown-value: s.probe-shown-value;
+    out property <color> probe-tone-fg: s.probe-tone-fg;
+    out property <color> probe-tone-stripe: s.probe-tone-stripe;
+    out property <string> probe-count-shown: s.probe-count-shown;
+    out property <color> probe-pill-bg: s.probe-pill-bg;
+    out property <color> probe-pill-fg: s.probe-pill-fg;
+    out property <string> probe-pill-alert: s.probe-pill-alert;
+    out property <color> tone-fg-0: s.tone-fg-0;
+    out property <color> tone-fg-1: s.tone-fg-1;
+    out property <color> tone-fg-2: s.tone-fg-2;
+    out property <color> tone-fg-3: s.tone-fg-3;
+    out property <color> stripe-fg-0: s.stripe-fg-0;
+    out property <color> stripe-fg-1: s.stripe-fg-1;
+    out property <color> stripe-fg-2: s.stripe-fg-2;
+    out property <color> stripe-fg-3: s.stripe-fg-3;
+    out property <color> key-fg: s.key-fg;
+    out property <color> banner-fg-0: s.banner-fg-0;
+    out property <color> banner-bg-0: s.banner-bg-0;
+    out property <color> banner-fg-1: s.banner-fg-1;
+    out property <color> banner-bg-1: s.banner-bg-1;
+    out property <color> banner-fg-2: s.banner-fg-2;
+    out property <color> banner-bg-2: s.banner-bg-2;
+    out property <color> pill-normal-bg: s.pill-normal-bg;
+    out property <color> pill-normal-fg: s.pill-normal-fg;
+    out property <color> pill-sel-bg: s.pill-sel-bg;
+    out property <color> pill-sel-fg: s.pill-sel-fg;
+    out property <color> pill-fail-bg: s.pill-fail-bg;
+    out property <color> pill-fail-fg: s.pill-fail-fg;
+    out property <color> panel-bg: s.panel-bg;
+    out property <color> panel-edge: s.panel-edge;
+    out property <color> ring-color: s.ring-color;
+
+    s := NativeReport {
+        x: 0px; y: 0px;
+        width: parent.width; height: parent.height;
+        title: root.report-title;
+        subtitle: root.subtitle;
+        banner: root.banner;
+        banner_tone: root.banner_tone;
+        sections: root.sections;
+        section_index <=> root.section_index;
+        rows: root.rows;
+        empty_text: root.empty_text;
+        input_label: root.input_label;
+        input_text <=> root.input_text;
+        busy: root.busy;
+        can_query: root.can_query;
+        probe-row: root.probe-row;
+        probe-section: root.probe-section;
+        section_selected(i) => { root.section_selected(i); }
+        query(t) => { root.query(t); }
+        copy_value(k, v) => { root.copy_value(k, v); }
+    }
+
+    // 判据入口:**直接调组件里那颗钮真正调的同一个函数**。
+    // 为什么不用像素点击:`changed` 对初值不通知(实测自报位恒 0),点击会落在空白上,
+    // 于是"§4 复制送原文""§5 未接线不发号"两条闸变成空转 —— 看着在测,其实什么都没测。
+    callback probe-submit();
+    callback probe-copy(index: int);
+    probe-submit() => { s.submit(); }
+    probe-copy(i) => { s.copy-row(i); }
+}

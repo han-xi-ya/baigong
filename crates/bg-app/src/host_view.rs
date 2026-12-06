@@ -2600,9 +2600,55 @@ pub fn nav_ids(win: &AppWindow) -> Vec<String> {
         .collect()
 }
 
-/// 模块是否在栏上(设置页「关闭设置回哪页」的存在性判据:平铺下标没了,查 id)。
+/// 模块是否在栏上(设置页「关闭设置回哪页」的存在性判据:平铺下标没了,查
 pub fn nav_contains(win: &AppWindow, module: &str) -> bool {
     nav_name(win, module).is_some()
+}
+
+// ── 自建轨道(D57a):页面形状描述 ────────────────────────────────────────
+
+/// 自建模块的**页面描述**:泵与视图只读这一份,不在别处抄第二张表(档案 #2)。
+///
+/// 为什么在装配根而不是方言层:方言层交的是判据与数据形状(`report.plan` 里那份字段表),
+/// "这一页要不要输入区、点了钮发哪条方法"是**屏上的形状**,归呈现装配面。
+pub struct NativePageDesc {
+    /// 打开这一页时先拉一次的计划屏(纯数据,不取数)。
+    pub plan_method: &'static str,
+    /// 输入区送出去时调的方法(无输入区时 = 刷新钮调的方法)。
+    pub query_method: &'static str,
+    /// 输入区表题;**空串 = 这一页没有输入区**(整件不实例化,不是灰掉一颗假钮)。
+    pub input_label: &'static str,
+    /// 打开页面就自动跑一次查询(sysinfo:只读、零副作用 ⇒ 自动;
+    /// portkill:要机主先给端口 ⇒ 不自动,免得屏上凭空出现"别人进程"的清单)。
+    pub auto_query: bool,
+    /// 刷新钮的话术(单源在此,泵与 UI 都不另写)。
+    pub refresh_label: &'static str,
+}
+
+/// 在册自建模块的页面描述。**判据 = 注册表里的 `kind`**,不是 id 名单:
+/// 名单会漂(新加一家忘了登记就静默没有页面),而 `kind()` 是模块自己声明的事实。
+/// 返回 `None` 的两种情况必须可区分:① 这模块不是自建轨;② 是自建轨但**还没给它形状**
+/// —— 后者是缺口,泵要把它如实上屏(见 `pump::open_native`),不许演成"这页没东西"。
+pub fn native_page(id: &str) -> Option<NativePageDesc> {
+    match id {
+        "sysinfo" => Some(NativePageDesc {
+            plan_method: "report.plan",
+            query_method: "report.collect",
+            input_label: "",
+            auto_query: true,
+            refresh_label: "重新采集",
+        }),
+        "portkill" => Some(NativePageDesc {
+            plan_method: "port.plan",
+            query_method: "port.query",
+            // 百工新增文案(hanxi 那页的表题在 Vue 模板里,不是后端事实)⇒ 单源在这一行,
+            // 别处再出现"端口"两个字就是第二套话术。
+            input_label: "端口号（1-65535）",
+            auto_query: false,
+            refresh_label: "重新查询",
+        }),
+        _ => None,
+    }
 }
 
 /// 折叠记忆回归的纯函数替身:settings 读到的名单 → 组的开合序列
@@ -2838,6 +2884,20 @@ mod nav_presentation_tests {
         // 登记在案的裁剪偏离(理由见 bg-modules/src/registry.rs 同处注释与 portkill/spec.rs 头注)
         description: "按端口定位占用进程 —— 查询档只读",
     };
+    const PICLITE: CatalogEntry = CatalogEntry {
+        id: "piclite",
+        // 与真 ENTRY 逐字同值(bg-modules/src/piclite/spec.rs 的 ENTRY)
+        name_cn: "PicLite 图轻",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &["piclite", "图轻", "压图", "图片压缩", "gif"],
+        hidden: false,
+        // 分组三证:hanxi catalog.go:370 + navigation.ts:229 + piclite/module.go 的 Nav Group;
+        // 本家是 media 组**首家**(此前该组空,组位在 GROUP_META 早就备好)
+        category: "media",
+        // 单源 = hanxi catalog.go:369 按 registry 的裁剪口径预裁(「：」后丢弃;斜杠并列留)
+        description: "本地优先图片/GIF 压缩工具 PicLite 图轻",
+    };
     const HEUKMS: CatalogEntry = CatalogEntry {
         id: "heukms",
         name_cn: "HEU KMS",
@@ -2877,6 +2937,7 @@ mod nav_presentation_tests {
             &PAPERTODO,
             &SYSINFO,
             &PORTKILL,
+            &PICLITE,
             &HEUKMS,
             &TOYS,
         ]
@@ -3030,6 +3091,11 @@ mod nav_presentation_tests {
             by("efficiency"),
             ["papertodo"],
             "效率办公组首家(catalog.go:346);此前这里是空组 —— 空组仍须在场且计数 0,那条判据不变"
+        );
+        assert_eq!(
+            by("media"),
+            ["piclite"],
+            "媒体影音组首家(catalog.go:370 三证);此前这里是空组,组位在 GROUP_META 早就备好"
         );
         let mut other = by("other");
         other.sort();

@@ -15,11 +15,11 @@ import { HomeView } from "views/home-view.slint";
 import { HostedView } from "views/hosted-view.slint";
 import { SettingsView } from "views/settings-view.slint";
 
-import { Page, HostedState, SettingsState, NavTip } from "state.slint";
+import { Page, HostedState, SettingsState, NavTip, NativeState } from "state.slint";
 
 // 再导出:global/enum 只有经入口 .slint export 才会生成 Rust 侧类型(tokens.rs / pump.rs 用)
 export { Theme } from "theme.slint";
-export { Page, ThemeChoice, HostedState, SettingsState, NavTip } from "state.slint";
+export { Page, ThemeChoice, HostedState, SettingsState, NavTip, NativeState } from "state.slint";
 // NavWords 再导出理由:回归闸要直接调 hover_text/state_word 纯函数(ui_lib tests);
 // 悬停/屏读的词表单源在 navrail,Rust 侧不再镜像第二份(档案 #2)。
 export { NavWords } from "components/navrail.slint";
@@ -37,6 +37,9 @@ export { GroupGlyphs, IconLookup } from "components/button.slint";
 // "doesn't inherit Window" warning = 闸门红,见 tab-strip.slint 尾部注);Tab 是它的入件形状。
 // 产品路径暂不挂页签(首个消费者 frpc 未获准 —— UI-NAV §四 N6),export 只生成类型、不渲染。
 export { TabStripProbe, Tab } from "components/tab-strip.slint";
+// NativeReport 验收闸件:自建轨道结果表页的回归闸直接构造 Probe 跑键盘/空态/遮罩/主题两档
+// 断言(tests/native_report.rs);NativeRow/NativeSection 是它的入件形状(同 Tab 的口径)。
+export { NativeReportProbe, NativeRow, NativeSection } from "components/native-report.slint";
 // S1/S2 spike 件(判据用;产品件波 1 另立)
 export { WheelWindow, ImeProbe } from "spike.slint";
 
@@ -280,6 +283,10 @@ export component AppWindow inherits Window {
             terminate-external() => {
                 root.command("terminate", root.current_module, HostedState.terminate, "");
             }
+            // 自建轨道页(D57a):三个出口都只发意图,泵侧不判定任何事
+            native-section(i) => { root.command("native-section", root.current_module, i + "", ""); }
+            native-query(t) => { root.command("native-query", root.current_module, t, ""); }
+            native-copy(k, v) => { root.command("copy", "", v, ""); }
         }
         settings := SettingsView {
             visible: root.page == Page.settings;
