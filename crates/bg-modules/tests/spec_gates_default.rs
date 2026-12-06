@@ -19,11 +19,19 @@ use bg_modules::Registry;
 
 /// 已声明收紧的模块 → 收紧的是哪一枚 + 为什么（**当前为空**：在册各家全走默认档）。
 /// 已新增第一行 = crossdesk(2026-12-07)。要再新增就往这里加一行,并在对应 `spec.rs` 里写清出处(crossdesk 建批时第一个用 `tag_glob`）。
-const TIGHTENED: &[(&str, &str)] = &[(
+const TIGHTENED: &[(&str, &str)] = &[
+    (
+        "recordly",
+        "require_official_digest:hanxi 列表闸「无官方摘要不入列表」口径(recordly/version/remote.go:221-224),\
+         且实测 49/49 枚同名 exe 全带 sha256(2026-12-07 API)⇒ 开闸今天零代价;\
+         tag_glob **必须留 None**——填了会杀光 beta 通道,目录册「双通道版本管理」当场作废",
+    ),
+    (
     "crossdesk",
     "tag_glob + require_official_digest:上游有一条挂 528 枚资产的滚动 `latest`(必须出局、拒因点名),\
      且实测 891/891 资产带官方摘要 ⇒ 开摘要闸今天零代价(D59 / MODULES §6.7 第 8、9 条)",
-)];
+    ),
+];
 
 fn gates_of(spec: &Spec) -> (bool, bool) {
     (spec.tag_glob.is_some(), spec.require_official_digest)

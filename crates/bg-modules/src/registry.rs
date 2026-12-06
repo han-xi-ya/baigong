@@ -210,6 +210,10 @@ pub fn icon_track(id: &str) -> &'static str {
         "nanazip" => "app:nanazip",
         // 红线三族之一:rt: 轨,**永不入库**;`|` 后是提取不可用时的声明回落矢量
         "openidea" => "rt:openidea|i:code",
+        // recordly 同走运行期提取轨(hanxi `module.go:60` Nav Icon 逐字):厂商图标按 D31
+        // **永不入库**,本机装了就从 PE 取像素;`video` 不在矢量池与放行名单 ⇒ 提取不可用
+        // 时解析落 generic box(与 openidea 的 `i:code` 不同,那一枚在册,这一枚今天不骗人)
+        "recordly" => "rt:recordly|i:video",
         // 自建轨道首家:两证同词(hanxi module.go:48 与 navigation.ts:310 都是 `i:cpu`),
         // `cpu` 已在矢量在册名单内 ⇒ 零 UI 改动就能出真图(不是"缺图回 box"那种静默兜底)。
         "sysinfo" => "i:cpu",
@@ -387,7 +391,7 @@ mod tests {
         let reg = Registry::from_inventory();
         let json = serde_json::to_value(reg.catalog()).unwrap();
         let arr = json.as_array().unwrap();
-        assert_eq!(arr.len(), 25);
+        assert_eq!(arr.len(), 26);
         for e in arr {
             let id = e["id"].as_str().unwrap();
             assert_eq!(
@@ -500,6 +504,9 @@ mod tests {
             desc("wsl"),
             "Windows Subsystem for Linux —— 本家仅列表与启停(首片)"
         );
+        // recordly 按「：」裁到前段(catalog.go:465):其后「双通道版本管理、NSIS 静默安装、
+        // JobObject 启停与窗口唤起」是子功能列举,整段丢弃(rufus/piik 同口径)
+        assert_eq!(desc("recordly"), "托管开源录屏工具 Recordly");
         // portscan **整句照录**(catalog.go:405):全句没有「。/；/：」可裁,句中括号是限定语
         // ("不含 Nmap")不是尾部附注 ⇒ 裁了就等于把"不含 Nmap"这条边界抹掉。裁剪口径逐条
         // 对过,登记**无偏离**(口径本体见本文件 :33-51)
@@ -571,9 +578,10 @@ mod tests {
             "publicip",
             "wsl",
             "portscan",
+            "recordly",
         ] {
             assert!(reg.get(id).is_some(), "module {id} 未注册");
         }
-        assert_eq!(reg.len(), 25);
+        assert_eq!(reg.len(), 26);
     }
 }

@@ -514,3 +514,33 @@ network 组名单）、`dispatch_offline` 24→25、`wire_native` 注两枚（�
 出口端点明文 HTTP 的真实响应形态未真机验；域名/IPv6 目标不支持（要先发 DNS 才知公私，红线会形同虚设）；
 公网代理地址体检受范围红线拦下；**屏上第一帧没看过**（要等真屏，档案 #47 同族：属性面绿≠屏上绿）；
 与 hanxi 屏面逐格对账未做。
+
+**批 G-2a recordly 入库 + 引擎补上 NSIS 裸名档（04:5x 主会话；在册 26 家）**
+子任务交付 `bg-modules/src/recordly/{facts,spec,mod}.rs` + `tests/recordly_spec.rs`（19 条判据，含
+反例突变实测：改 `/q /D=` 与 idle 180 都当场变红）；主会话代做注册（`lib.rs` / `registry.rs` 两处
+25→26 + id 名单 + description 抽样「托管开源录屏工具 Recordly」按「：」裁前段 +
+`icon_track("recordly") = "rt:recordly|i:video"`）与四处联动（`spec_gates_default` 的 `TIGHTENED`
+加行 = `require_official_digest` 开闸且 `tag_glob` **必须留 None**（填了会杀光 beta 通道，目录册
+「双通道版本管理」当场作废）、`dispatch_offline` 25→26、`ui_navigation` 17→18 + 注释名单、
+`host_view` 假目录 `RECORDLY` + media 组名单 `["piclite","recordly"]`）。
+
+**引擎侧办结 §6.7 第 10 条的 NSIS 半边**：新增 `AssetRule::NsisBareName { pattern }`，纪律与
+`PortableZipBareName` **逐条相同**（第一遍硬门一位不松；第二遍只在无通配符精确名上走）。
+一手实证：上游 49/49 个 release 的安装器同名 `Recordly-windows-x64.exe`、名字里没有版本段
+⇒ 单遍时代远程链恒回「无匹配资产」，只有本地导入装得上。recordly 的 pattern 是精确名 ⇒ 落在允许兜底那一侧。
+判据三处：引擎 `spec.rs::tests::bare_name_variant_falls_back_only_after_a_strict_first_pass`
+补 NSIS 三段（兜底命中 / 带 `*` 不许兜底 / **默认档 `Nsis` 零差**）；方言侧
+`recordly_spec.rs::bare_asset_name_defeats_pick_but_not_the_glob` 按子任务预留的口径翻档
+（它原来钉"恒 `is_none()` = 拦路石"，并写明"若引擎补裸名档这里翻成 Some 当场变红，逼 spec 头注与汇报同步"
+—— 本轮就是按它这句话同步的），并新增"默认档反向零差"与"通配符边界"两段。
+
+实测：`cargo test -q -p bg-artifact --lib` **138 绿**、`-p bg-modules --lib` 30 绿、
+`--test recordly_spec` **19 绿**、`--test spec_gates_default` 2 绿、`--test terminate_action` 11 绿；
+`-p bg-app --lib` 121 绿、`--test dispatch_offline` 5 绿、`--test ui_navigation` exit=0；
+clippy bg-artifact/bg-modules/bg-app（scoped）**0 条**；`gate` **ALL OK**。
+
+**recordly 待机主裁的点**（详见 DECISIONS D70）：① 上游 AGPL-3.0 + 品牌署名附加条款，百工今天
+= 纯托管（只下载运行官方原版，不链接、不内嵌、不分发；厂商图标只走运行期本机提取，永不入库）——
+**若分发物要携带任何 Recordly 资产需另行批准**；② 实测 v2.0.0-beta 线起上游提供官方便携 zip
+（278 MB 级），改吃 zip 可绕开 NSIS 的注册表/快捷方式副作用，但会换掉"覆盖式单目录"语义——
+今天维持 NSIS（同 hanxi），翻不翻由机主定；③ 文件关联/录屏操作一概不接管（全程在 Recordly 自有窗口）。

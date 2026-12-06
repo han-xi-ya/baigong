@@ -138,6 +138,18 @@ pub enum AssetRule {
     Nsis {
         pattern: String,
     },
+    /// **裸名恒定的 NSIS 安装器**（recordly 实测形制）：与 [`AssetRule::PortableZipBareName`]
+    /// 同一族、同一纪律 —— 第一遍仍是"glob ∧ 名字含版本段"的**硬门一位不松**，落空才走
+    /// 纯 glob 第二遍，且第二遍**只在无通配符的精确名上走**。
+    ///
+    /// 为什么单开一档而不是改 `Nsis` 的语义：同 `PortableZipBareName` 那条理由（默认档的
+    /// "版本必须在名里"是防错版硬门；加字段又会红整棵树）。
+    /// 一手实证（recordly `version/remote.go:202-236` + 2026-12-07 API 实测）：上游 49/49 个
+    /// release 的安装器**同名** `Recordly-windows-x64.exe`，名字里**没有版本段** ⇒ 单遍时代
+    /// 远程下载链恒回「无匹配资产」，只有本地导入链能把东西装上。
+    NsisBareName {
+        pattern: String,
+    },
     /// MSIX:nanazip(D5)。**第一家的实证形制**:tag 四段数字 + 资产名里**带版本号**
     /// (`NanaZip_<tag>.msixbundle`,hanxi `remote.go:172`)。
     Msix {
@@ -181,6 +193,7 @@ impl AssetRule {
             | AssetRule::PortableRar5 { pattern }
             | AssetRule::Msi { pattern }
             | AssetRule::Nsis { pattern }
+            | AssetRule::NsisBareName { pattern }
             | AssetRule::Msix { pattern }
             | AssetRule::MsixConstAsset { pattern, .. }
             | AssetRule::InstallerOnly { pattern } => pattern,
@@ -207,7 +220,10 @@ impl AssetRule {
         let pat = self.pattern();
         let const_asset = matches!(self, AssetRule::MsixConstAsset { .. });
         // 裸名那一档:版本段从硬门降成优先(理由与**边界**见 `PortableZipBareName` 的注释)。
-        let bare_name = matches!(self, AssetRule::PortableZipBareName { .. });
+        let bare_name = matches!(
+            self,
+            AssetRule::PortableZipBareName { .. } | AssetRule::NsisBareName { .. }
+        );
         let ver = version.trim_start_matches('v').to_lowercase();
         // 第一遍的判据**一位都不许松**:它就是把"版本必须在名里"当防错版硬门的那一遍。
         // `bare_name` 只允许打开第二遍(下面),绝不允许在第一遍里短路掉版本段——
@@ -1708,6 +1724,33 @@ mod tests {
         assert!(
             strict.pick(&only_bare, "2.9.0").is_none(),
             "默认档不许被放宽"
+        );
+        // NSIS 同族一档（recordly 的实测形制）：纪律与上面**逐条相同**，不许只给 zip 开兜底
+        let nsis_bare = AssetRule::NsisBareName {
+            pattern: "Setup.exe".to_string(),
+        };
+        assert_eq!(
+            nsis_bare
+                .pick(&[asset_a("Setup.exe")], "2.0.0")
+                .map(|x| x.name.clone()),
+            Some("Setup.exe".to_string()),
+            "裸名安装器的正路就是第二遍（单遍时代远程链恒回「无匹配资产」）"
+        );
+        let nsis_loose = AssetRule::NsisBareName {
+            pattern: "Setup-*.exe".to_string(),
+        };
+        assert!(
+            nsis_loose
+                .pick(&[asset_a("Setup-2.0.0-beta.exe")], "3.0.0")
+                .is_none(),
+            "带通配符的 NSIS pattern 不许走兜底（同 zip 那一档的边界）"
+        );
+        let nsis_strict = AssetRule::Nsis {
+            pattern: "Setup.exe".to_string(),
+        };
+        assert!(
+            nsis_strict.pick(&[asset_a("Setup.exe")], "2.0.0").is_none(),
+            "Nsis 默认档零差：不许被新档连带放宽"
         );
     }
 

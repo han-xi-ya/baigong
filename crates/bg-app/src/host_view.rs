@@ -3231,6 +3231,27 @@ mod nav_presentation_tests {
         // 单源 = hanxi catalog.go:369 按 registry 的裁剪口径预裁(「：」后丢弃;斜杠并列留)
         description: "本地优先图片/GIF 压缩工具 PicLite 图轻",
     };
+    const RECORDLY: CatalogEntry = CatalogEntry {
+        id: "recordly",
+        // 与真 ENTRY 逐字同值(bg-modules/src/recordly/spec.rs 的 ENTRY;名字两证
+        // hanxi catalog.go:464 与 module.go:42 同值「Recordly」,Nav Title「Recordly 录屏」是导航面另一档)
+        name_cn: "Recordly",
+        kind: KindTag::Hosted,
+        wave: 1,
+        aliases: &[
+            "recordly",
+            "录屏",
+            "luping",
+            "录制",
+            "screen record",
+            "screencast",
+        ],
+        hidden: false,
+        // 分组两证:hanxi catalog.go:467 "media" + module.go:60 Nav GroupMedia(在册第二家)
+        category: "media",
+        // 按「：」裁到前段(其后是子功能列举,整段丢弃;口径见 registry.rs 同处)
+        description: "托管开源录屏工具 Recordly",
+    };
     const HEUKMS: CatalogEntry = CatalogEntry {
         id: "heukms",
         name_cn: "HEU KMS",
@@ -3278,6 +3299,7 @@ mod nav_presentation_tests {
             &ENVCHECK,
             &WSL,
             &PORTSCAN,
+            &RECORDLY,
             &HEUKMS,
             &TOYS,
         ]
@@ -3443,8 +3465,8 @@ mod nav_presentation_tests {
         );
         assert_eq!(
             by("media"),
-            ["piclite"],
-            "媒体影音组首家(catalog.go:370 三证);此前这里是空组,组位在 GROUP_META 早就备好"
+            ["piclite", "recordly"],
+            "同组按 id 字典序;piclite 是首家(此前空组),recordly 第二家(catalog.go:467 + module.go:60 两证)"
         );
         let mut other = by("other");
         other.sort();

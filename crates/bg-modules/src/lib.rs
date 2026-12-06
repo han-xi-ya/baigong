@@ -45,7 +45,11 @@ pub mod papertodo;
 // piclite = MSI 管理提取首家(D56 批 G-1a,2026-12-07):托管改图工具,
 // 声明面**零个图片操作动词**(压缩在 PicLite 自有窗口里跑,百工不代跑用户原图)。
 pub mod piclite;
+// recordly = NSIS 在线安装器首家(D52 批 G-2a,2026-12-07):`/S /D=` 静默装 + 覆盖式单目录 +
+// 信使唤窗(不 Wait、不进 Job);裸名资产今天走 `AssetRule::NsisBareName` 两遍档,
+// 逐字段取证与拦路石见 `recordly/spec.rs` 头注。
 pub mod piik;
+pub mod recordly;
 // quicklook = 命名管道首家(D52 批 C 首件,2026-12-06):预览由机主按空格发起,百工不代发;
 // 管道原语已实装但装配根零消费点 ⇒ reload 钮今天 Unwired,逐条判据见 `quicklook/spec.rs` 头注。
 pub mod quicklook;
