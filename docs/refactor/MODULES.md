@@ -812,6 +812,13 @@ guoheview（G-2b）、markeron（G-1c）、bili23（G-3a）；另办结/新落�
   → exit=0（3m28s，含 slint 重编），产物 **13.47 MiB** ⇒ 比 29 家那发 **+0.04 MiB**，预算 15 MiB **余量 1.53**；
   `target/relchk4` 测完即删。⇒ "加一家方言层值多少体积"这一格现在有数了：**约 0.04 MiB**（facts 840 行 +
   spec 432 行 + 方言 193 行全是常量与声明，无新依赖）。
+- **官网对照接线之后再测（06:3x，含 `EnvUpstream` + `http_get_text_pinned` + 六家解析层）**：
+  `CARGO_TARGET_DIR=target/relchk5 cargo build --release -p bg-app` → exit=0，**13.56 MiB**
+  （比 30 家那发 13.47 **+0.09 MiB**，预算 15 MiB **余量 1.44**）；`target/relchk5` 测完即删。
+  全量闸同批复跑：`cargo xtask check` → **exit=0 / 108 组 `test result: ok`**。
+  **注意**：上一发全量 check（06:2x）曾报 `portscan_spec::fingerprint_reserved_field…` 红，
+  单跑 58 绿、并行跑 release 构建时红 ⇒ 判为**负载敏感**（踩坑档案 #43），不是代码坏了；
+  这一发是**独占机器**跑的，红点没有复现 ⇒ 结论按 #43 记。
 - **内存：今晚三次都 SKIP**（04:2x 与 05:1x 各一次），原文一致 ——
   `perf: SKIP —— 进程起来 1.5 秒就退了（退出码 Some(1)）… 机主自己开着百工：release 档共用同一个互斥体，
   第二个实例必须退出`（06:09 第三次原文同）。**⇒ 今晚没有新的内存读数**，上一个实测值是 12-06 收口那次 max 工作集 28.9 MiB
