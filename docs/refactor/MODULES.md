@@ -829,3 +829,46 @@ release 档共用同一个互斥体，第二个实例必须退出。`
 `cargo clippy -q -p bg-app --lib --tests` 0 条；fmt 干净；`gate` → `gate: ALL OK`。
 **未证实**：真机 `disk.usage` 那一屏没跑过（判据全是离线的三档形状与预算口径；机主退出旧实例后
 `cargo xtask perf` 与屏面同批看）。
+
+**markeron 的信使件落地（04:4x 主会话；那颗钮从"哑"变"能按"，`served` 翻 Wired 而 `proof` 不翻）**
+缺的那一枚引擎件按子任务 R7 的建议签名落地，**没有按 id 点名**：
+
+1. **新文件 `crates/bg-process/src/messenger.rs`** —— `spawn_untracked(exe) -> crate::Result<u32>`：
+   `suspend_for_job: false`（不挂起 ⇒ 不走 `Job::assign → resume` 那条 S4 流程）、`new_group: true`、
+   `env` 空、`hide_window: false`（hanxi 原注写明 GUI 子系统程序**不设窗口干预**，保留原版行为）、
+   `with_stdio: false`，返回后 **`drop(spawned)`** 把进程/线程句柄立即交回
+   （= hanxi `cmd.Process.Release()`）。只回 pid，**接口上没有任何可等待的东西** ——
+   hanxi `messenger.go:12-18` 的原注警告「请勿好心改成 Wait，否则冷启动链路将被拖慢」，
+   这条由判据 `the_signature_hands_out_only_a_pid` 用函数指针签名在**编译期**钉住。
+   另两条判据：不存在的路径必须 `Err` 且原因非空（不演成 Ok(0)、不 panic）；
+   缺省工作目录 = exe 同级（hanxi `cmd.Dir = filepath.Dir(exe)`），根路径没有父目录 ⇒ None（不拿 "." 冒充）。
+2. **装配根补 args 是通用的，不点名模块**：`Command::Module` 那一支在引擎面没接管时，
+   把 `Tree::current_exe()` 得到的**当前版本可执行路径**塞进 `args.exe`（已有 `exe` 字符串时**不覆盖**，
+   显式值赢过装配根默认值）。安全性实测过：在册方言**没有一家**按"未知参数键"整体拒
+   （只有 lan/portscan 两家扫 args 的键，且都在自建轨、不走这一支）。
+   ⇒ markeron 的 `toggle` 拿到 exe，其余家忽略这个键。
+3. **注入**：`bootstrap::MarkerMessengerView` 实现方言层 trait（只搬运错误原文，不加话术、不重试），
+   `wire_native` 注 `markeron::set_messenger`，计数 **19 → 20**；`native_wiring` 加
+   `has_messenger()` 正面断言。
+4. **声明面翻位只翻该翻的那一枚**：`served: Unwired → Wired`（引擎有 handler 了），
+   `proof_class` **保持 Unprovable** —— 拉起信使 ≠ 确知标注切换成功（上游主实例自己翻态，
+   用户按快捷键还会让推算位脱同步，`instance.go:81` 原注）。
+   判据 `toggle_action_is_unwired_not_fake_green` 改名成
+   `toggle_action_is_wired_but_still_unprovable`，注释写明本闸的重点就是防"翻 served 时顺手翻 proof"；
+   缺件档那条判据（11）与"已接档只说投递"那条（12）**一字未动**，仍绿。
+5. 台账叙事同步：`facts::MESSENGER_MISSING`/`WIRING_ITEMS`/`mod.rs` 头注/`spec.rs` 头注里
+   "引擎今天没有这一枚"的说法改成"已接；缺件档留给启动路径没跑到/非 Windows 的真路"，
+   `WIRING_ITEMS` 第三条（drawing 奇偶账的持有者）**仍是未做的账**，没跟着吹。
+
+实测（最后一次编辑后）：`cargo test -q -p bg-process` **6 组全 ok**（新模块 3 条判据在内）；
+`-p bg-modules --lib` 30 绿、`--test markeron_spec` **38 绿**、`terminate_action` 11 绿、`spec_gates_default` 2 绿；
+`-p bg-app --lib` 125 绿、`--test native_wiring` 6 绿（含 20 枚计数与 `has_messenger()`）、
+`--test dispatch_offline` 5 绿、`--test settings_caps` 5 绿、`--test ui_navigation` exit=0；
+`clippy` bg-app（lib+tests）/ bg-process（all-targets）/ bg-modules（lib+markeron_spec）**0 条**；
+fmt 三包干净；`cargo run -q -p xtask -- gate` → `gate: ALL OK`。
+
+**没做也不吹的**：① drawing 奇偶账与 outcome 三档的装配根持有者（R8 的③，方言层不持账，
+接线后屏上仍只说"已拉起信使"）；② `settleDelay` 800ms（hanxi `service.go:355-358`：刚冷启动就点钮时
+补足消息窗注册缓冲）—— 没接是因为它要挂在 `hosted_action` 的启动档判断上，而那条判断需要实例状态机
+在场，本轮没做就**不做半截**；③ 真机验证：本机没装 MarkerOn，整条链只在判据面绿，
+屏上按一次会真起一个二次实例这件事**没实测过**。

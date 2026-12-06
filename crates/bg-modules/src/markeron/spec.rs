@@ -13,9 +13,11 @@
 //!    `toggle_without_seam_never_claims_completion`）:声明位
 //!    [`Messenger::SecondInstance`]，**不声明** `Messenger::CopyData` ——
 //!    hanxi 一行 WM_COPYDATA 都没写（`instance/messenger.go:19-27` 只拉进程），
-//!    直投帧是路线裁决（未裁），而引擎今天既没有"一次性拉起"的执行件、
-//!    `send_copydata` 也仍是 `NotWired` ⇒ 这颗钮 `served: Unwired`，
-//!    缺件档话术点名缺哪一枚（`facts::MESSENGER_MISSING`）。
+//!    直投帧是路线裁决（仍未裁：`send_copydata` 今天还是 `NotWired`、零调用者）；
+//!    本家走的二次拉起路线**已接线**（`bg_process::messenger::spawn_untracked` +
+//!    `set_messenger` 注入 ⇒ `served: Wired`，2026-12-07 04:5x 主会话）；
+//!    启动路径没跑到/非 Windows 时回执仍走缺件档，话术点名缺哪一枚
+//!    （`facts::MESSENGER_MISSING`）——**这条档留着不是装样子，是留给真会走到的路**。
 //! 3. **外部实例只甄别不接管**（`external_stop_never_kills_and_never_claims_a_kill` +
 //!    `stopped_flag_is_not_a_kill_receipt`）:hanxi `service.go:400-403` 的 external 档
 //!    「不越权强杀（互斥体探测拿不到 PID）：仅返回人性化指引」+
@@ -162,13 +164,17 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
         // 奇偶推算充当回执（`models.go:3-4` 明说"不对外承诺精确状态"）。
         // 拿"无法确认送达"当默认档，正是这条红线的正确形状（`ProofClass::phrase` 五条
         // 都不含"成功"二字）。
-        // **served = Unwired**:引擎缺"不受治理的一次性拉起"这一枚（见 facts::MESSENGER_MISSING），
-        // 接线那天翻 Wired，UI 零改动 —— 与 rufus/bcu 提权位、ccswitch 唤窗位同一纪律。
+        // **served = Wired**（2026-12-07 主会话接线）：引擎件 = `bg_process::messenger::spawn_untracked`
+        // （不挂起、不进 Job、句柄立即 drop），接缝由 `bootstrap::wire_native` 注入，
+        // exe 由 `Command::Module` 那一支补进 args（当前版本路径只有装配根拿得到）。
+        // `proof_class` **仍是 Unprovable**：拉起信使 ≠ 确知标注切换成功（上游主实例自己翻态，
+        // 用户按快捷键还会让推算位脱同步，`instance.go:81` 原注）——接线只买到"发得出"，
+        // 没买到"确得知"，这一位不许跟着翻（与 rufus/bcu 提权位、ccswitch 唤窗位同一纪律）。
         ToolAction {
             id: "toggle_annotate".into(),
             label: facts::TRAY_COMMAND_LABEL.into(),
             proof_class: ProofClass::Unprovable,
-            served: ActionSupport::Unwired,
+            served: ActionSupport::Wired,
             // 百工的 `title_for` 只能按**实例状态**给话术，画不出 hanxi 那种
             // `state × drawing` 的六态钮（`markeron.ts:6-8` 原注正是这条形状不匹配:
             // hanxi 因此把钮走 `#primary-action` 槽）。⇒ 这里刻意**不写**

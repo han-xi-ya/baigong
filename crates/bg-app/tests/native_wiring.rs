@@ -67,11 +67,11 @@ fn assembly_root_injection_takes_effect_exactly_once() {
     let b = bootstrap::wire_native(&root);
     assert_eq!(
         (a, b),
-        (19, 0),
-        "十九枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举 / 环境探测 / \
+        (20, 0),
+        "二十枚接缝必须恰好各生效一次(查询 / 杀伤 / 闸目录 / 系统档案采集 / WiFi 枚举 / 环境探测 / \
          出口诊断 / 出口闸目录 / WSL 列表 / WSL 启停 / WSL 闸目录 / 局域网探测 / 局域网闸目录 / \
          局域网本机网段 / 端口扫描闸目录 / 端口扫描本机网段 / npm 执行件 / 执行闸目录 / \
-         空间家底件),\
+         空间家底件 / markeron 信使件),\
          拿到 {a}/{b} —— 第二次还回非零就是静默换引擎,第一次回不满就是有接缝没接上"
     );
     assert!(
@@ -113,6 +113,11 @@ fn assembly_root_injection_takes_effect_exactly_once() {
     assert!(
         !bg_modules::portscan::has_probe(),
         "portscan 的注入缝今天不许占用:内建 std::net 件恒在场,缺的只是授权"
+    );
+    assert!(
+        bg_modules::markeron::has_messenger(),
+        "markeron 的信使接缝必须真接上:没接上 `toggle_annotate` 就是缺件档,\
+         接上了才轮到上游单实例协议去说话"
     );
     assert!(
         bg_modules::lan::has_probe(),

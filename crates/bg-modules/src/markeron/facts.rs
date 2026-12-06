@@ -50,8 +50,8 @@ pub const HANXI_DESCRIPTION: &str =
     "收纳屏幕标注工具 MarkerOn：版本管理、JobObject 托管启停与标注开关";
 /// ENTRY 成品串:按 `registry.rs:26-45` 的「：」裁剪口径取首段
 /// （「：」后是子功能列举，同先例 rufus `catalog.go:477`、mangodisk :273、termora :573）。
-/// **裁的是描述文案，不是能力**:三件事里「标注开关」今天引擎未接线，那笔账由动作位
-/// `served: Unwired` 与 [`MESSENGER_MISSING`] 承担，不靠改写描述遮羞。
+/// **裁的是描述文案，不是能力**:三件事里「标注开关」在接线之前(2026-12-07 04:5x 前)，那笔账由动作位
+/// 由 `served` 位（今天 Wired）与缺件档回执承担，不靠改写描述遮羞。
 pub const ENTRY_DESCRIPTION: &str = "收纳屏幕标注工具 MarkerOn";
 /// hanxi `catalog.go:286` `Category: "desktop"`（`navigation.ts:210` 同词，两证）。
 pub const HANXI_CATEGORY: &str = "desktop";
@@ -240,6 +240,10 @@ pub const NO_WINDOW_INTERVENTION_PROOF: &str =
 /// `grep -rn "SecondInstance" crates/bg-app/src crates/bg-process/src` **零命中**，
 /// `Guard::start` 恒建 Job（`bg-process/src/guard.rs:361-372`）且 `bg-win32::process::spawn`
 /// 的调用点只有 Guard 一处。
+/// **接线三件清单**（2026-12-07 全部落地：① `bg_process::messenger::spawn_untracked`；
+/// ② `bootstrap::MarkerMessengerView` + `wire_native` 注入；③ drawing 奇偶账仍在装配根一侧待接，
+/// 方言层不持账）。本清单今天只出现在**缺件档**里 —— 那条路指"装配根没跑到这一枚"
+/// （非 Windows、或启动路径被改动后漏注入），不再是"引擎没有这件"的账。
 pub const MESSENGER_MISSING: &[&str] = &[
     "引擎件 `Messenger::SecondInstance` 的执行消费点（声明位在 bg-artifact/src/spec.rs:508，bg-app/bg-process 零消费点=实测 2026-12-07）：需新增一枚不受治理的一次性拉起，建议签名 bg_process::messenger::spawn_untracked(exe: &Path, working_dir: &Path) -> bg_win32::Result<u32>，落点 crates/bg-process/src，本体=bg_win32::process::spawn(suspend_for_job=false) + drop(Spawned)，判据是「绝不 assign Job、绝不 wait」两条", 
     "消费点：bg-app::bootstrap::hosted_action 的 `toggle_annotate` 分支（照 win_command_flow 形制，落点与话术见本文件 TOGGLE_UNWIRED_MESSAGE）",

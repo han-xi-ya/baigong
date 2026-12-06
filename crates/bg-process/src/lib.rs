@@ -3,6 +3,7 @@
 
 pub mod guard;
 pub mod logpump;
+pub mod messenger;
 pub mod msghost;
 pub mod ports;
 pub mod ready;

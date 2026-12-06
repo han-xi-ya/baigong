@@ -5,9 +5,11 @@
 //!
 //! # 本文件唯一的"活逻辑":信使接缝（红线 2）
 //! 切换标注的执行件是「**不受治理的一次性拉起**」（不 Wait / 不进 Job / 立即 Release，
-//! hanxi `instance/messenger.go:12-18`），引擎今天**没有**这一枚:声明位
-//! `Messenger::SecondInstance` 在 bg-app/bg-process 零消费点（实测见
-//! `facts::WIRING_MEASURED_CMD`）。所以本层按 wsl/portkill 的形制留接缝:
+//! hanxi `instance/messenger.go:12-18`）。**2026-12-07 04:5x 主会话已接**：引擎件 =
+//! `bg_process::messenger::spawn_untracked`（不挂起、不进 Job、句柄立即 drop），
+//! 装配根 `bootstrap::MarkerMessengerView` + `wire_native` 注入，exe 由 `Command::Module`
+//! 补进 args。接线之前这里是实测的零消费点（见 `facts::WIRING_MEASURED_CMD` 留档），
+//! 接缝形状没改过一行 —— 本层按 wsl/portkill 的形制留接缝:
 //! - [`MarkerMessenger`] = 装配根实现的注入位（[`set_messenger`] / [`has_messenger`]）;
 //! - 未注入 ⇒ [`Engine::reply`] 走**缺件档**，话术点名缺哪一枚、且全文不出现任何
 //!   完成断言（判据 `toggle_without_seam_never_claims_completion`）;
@@ -61,7 +63,8 @@ pub fn set_messenger(m: Arc<dyn MarkerMessenger>) -> bool {
     MESSENGER.set(m).is_ok()
 }
 
-/// 信使接缝是否已接线（UI 判灰这颗钮;未接 = 声明面 `served: Unwired` 的实况位）。
+/// 信使接缝是否已接线（UI 判灰这颗钮的实况位；启动路径注上即为 true，
+/// 非 Windows 或漏注入时回执走缺件档，声明面 `served` 不跟着抖位）。
 pub fn has_messenger() -> bool {
     MESSENGER.get().is_some()
 }

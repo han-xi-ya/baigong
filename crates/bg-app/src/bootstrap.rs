@@ -259,20 +259,38 @@ pub async fn dispatch(core: &Arc<Core>, cmd: Command) {
         Command::Module {
             module,
             method,
-            args,
+            mut args,
         } => match core.registry.get(&module) {
             Some(m) => {
                 // 引擎面动作优先(TASKS-STORAGE §2 C/D):「装在哪、数据在哪、快捷方式怎么建」
                 // 这些事实只有装配根拿得到 —— bg-modules 不依赖 bg-win32(依赖方向纪律),
                 // 方言层天生做不了目录揭示与 .lnk 落盘。None = 不归引擎管,原样落方言。
-                let engine = match m.spec() {
-                    Some(spec) => {
-                        let tree = Tree::open(core.versions_root.clone(), spec);
-                        hosted_action(core, &tree, spec, &method, &args).await
+                let mut served = None;
+                if let Some(spec) = m.spec() {
+                    let tree = Tree::open(core.versions_root.clone(), spec);
+                    served = hosted_action(core, &tree, spec, &method, &args).await;
+                    // 引擎面没接管 ⇒ 落方言层。落之前把**只有装配根拿得到的那份事实**
+                    // 补进 args：当前版本的可执行文件路径(`exe`)。
+                    // · 为什么放 args 而不是新开一条通道：方言层的接缝契约就是
+                    //   `spawn_second_instance(exe)`（markeron `mod.rs:52-54`），它要的只是路径;
+                    // · 为什么安全：实测在册方言**没有一家**按"未知参数键"整体拒
+                    //   （只有 lan/portscan 两家扫 args 的键，且都是自建轨、不走这一支）;
+                    // · 为什么不硬编模块名：这是"装配根有、方言层没有"的通用一件事实,
+                    //   按 id 点名就是 §6.7 那一族要防的写法。
+                    // 调用方已经给了 `exe`(例如脚本面自己指了路径)⇒ **不覆盖它**:
+                    // 装配根的默认值不该赢过显式值
+                    if served.is_none()
+                        && !matches!(args.get("exe"), Some(serde_json::Value::String(_)))
+                    {
+                        if let Some(mut obj) = args.as_object().cloned() {
+                            if let Ok(Some(p)) = tree.current_exe() {
+                                obj.insert("exe".into(), serde_json::json!(p.to_string_lossy()));
+                                args = serde_json::Value::Object(obj);
+                            }
+                        }
                     }
-                    None => None,
-                };
-                match engine {
+                }
+                match served {
                     Some(r) => r,
                     None => match m.rpc(&method, args).await {
                         Ok(v) => Reply::ok(&v),
@@ -3920,6 +3938,23 @@ fn receipt_view(r: bg_win32::wsl::ActionReceipt) -> bg_modules::wsl::ReceiptView
     }
 }
 
+// ── markeron 信使件适配（批 G-1c 的装配根半边）────────────────
+//
+// 方言层只声明"要再拉起一次"，路径由 `Command::Module` 那一支补进 args（见该处注释）；
+// 真正的"不受治理的一次性拉起"住在 `bg_process::messenger::spawn_untracked`。
+// 这一层**只做搬运**：把 `bg_artifact`/`bg_win32` 的错误原文转成 `String`，
+// 不加话术、不吞态、不重试（hanxi `messenger.go:22-26` 也是"起不来就报错，别的什么都不做"）。
+
+pub struct MarkerMessengerView;
+
+impl bg_modules::markeron::MarkerMessenger for MarkerMessengerView {
+    fn spawn_second_instance(&self, exe: &std::path::Path) -> Result<(), String> {
+        bg_process::messenger::spawn_untracked(exe)
+            .map(|_pid| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
 // ── lan 取数件适配（D57a ⑥ 的装配根半边）────────────────
 //
 // 方言层**永不直接发包**（D60 的边表裁决：`bg-modules ↛ bg-win32`），四态映射在这层做完整搬运：
@@ -4865,6 +4900,12 @@ pub fn wire_native(state_root: &std::path::Path) -> usize {
         wired += 1;
     }
     if bg_modules::envcheck::set_disk(Arc::new(EnvDiskProbe)) {
+        wired += 1;
+    }
+    // markeron 的信使接缝（批 G-1c）：`bg_process::messenger::spawn_untracked` 落地后才有这一枚。
+    // 注意它**不属于自建轨道**（markeron 是托管家），放这里只因为 `wire_native` 是启动路径上
+    // 唯一的"装配根接线口"；计数由 `native_wiring` 的判据钉住，不许悄悄少注一枚。
+    if bg_modules::markeron::set_messenger(Arc::new(MarkerMessengerView)) {
         wired += 1;
     }
     wired

@@ -1013,14 +1013,21 @@ fn actions_are_only_the_evidenced_verbs() {
     assert!(ids.contains(&"open_dir"));
 }
 
-/// 那颗特有钮今天是**真的哑**（served=Unwired），且判据档如实取 Unprovable。
+/// 那颗特有钮**已接线**（2026-12-07 主会话：`bg_process::messenger::spawn_untracked` +
+/// `bootstrap::wire_native` 注入 + `Command::Module` 补 exe），所以 `served` 必须是 Wired；
+/// 但 **`proof_class` 仍须是 Unprovable** —— 这条才是本闸的重点：
+/// 接线只买到"发得出信使"，没买到"确知标注切换成功"（上游主实例自己翻态，
+/// 用户按快捷键还会让推算位脱同步，`instance.go:81` 原注）。
+/// 钉住的失败模式很具体：后人把 served 翻成 Wired 时**顺手**把 proof 也翻成 StateFlip，
+/// 屏上就会出现"点了就说已切换"的谎 —— 那正是判据 11（缺件档不发完成断言）
+/// 与判据 12（已接档只说投递）合起来拦的东西。
 #[test]
-fn toggle_action_is_unwired_not_fake_green() {
+fn toggle_action_is_wired_but_still_unprovable() {
     let a = action("toggle_annotate");
     assert_eq!(
         a.served,
-        ActionSupport::Unwired,
-        "引擎件未接线 ⇒ 不下发、不渲染假入口"
+        ActionSupport::Wired,
+        "引擎件已接线 ⇒ served 必须如实翻成 Wired（翻回 Unwired 就是屏上少一颗真能用的钮）"
     );
     assert_eq!(
         a.proof_class,
