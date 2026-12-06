@@ -505,3 +505,258 @@ mod real {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// ④ 执行档·真机自靶实测(任务书红线 5:靶子只许**本用例自己 spawn 的测试进程**;
+// 浏览器/编辑器/系统进程/百工自身一律不碰。Drop 兜底清理,断言中途炸也不留残留)。
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+mod real_kill {
+    use bg_win32::nettab::{query_port, Outcome};
+    use bg_win32::terminate::{
+        probe_target, terminate_target, Presence, TargetInfo, TerminateError, TerminateMode,
+    };
+    use std::io::Read as _;
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    /// 子靶 = 本测试二进制自举:带 `BG_NETTAB_CHILD` 环境变量时,`child_stub` 绑一枚
+    /// 回环 TCP 监听并把端口写进 `BG_NETTAB_PORTFILE`,然后长睡(等父用例处置)。
+    #[test]
+    fn child_stub() {
+        if std::env::var_os("BG_NETTAB_CHILD").is_none() {
+            // 常规套件里它只是一枚空转占位(真身被父用例远程点亮)。
+            return;
+        }
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("子靶绑端口");
+        let port = l.local_addr().unwrap().port();
+        let file = std::env::var("BG_NETTAB_PORTFILE").expect("portfile");
+        std::fs::write(&file, port.to_string()).expect("写端口");
+        // 保持监听句柄在场,睡到被结束(上限 120s 自防僵尸)。
+        let _guard = l;
+        std::thread::sleep(Duration::from_secs(120));
+    }
+
+    struct Child {
+        child: std::process::Child,
+        portfile: PathBuf,
+        copy: PathBuf,
+    }
+
+    impl Child {
+        /// 靶子必须是**改名副本**:与在跑的测试进程同镜像时,引擎的
+        /// `DenyReason::BaigongInstance`(与百工自身同镜像)会当场拒杀 —— 那是正确行为,
+        /// 不是挡路。形制同 `terminate_engine.rs` 的改名靶(`probe_path`):复制本测试
+        /// exe 到 OS 临时目录、唯一名,副本绑端口后即为可杀目标。
+        fn spawn(tag: &str) -> (Self, u16) {
+            let portfile = std::env::temp_dir().join(format!(
+                "baigong-nettab-{tag}-{}-{}.port",
+                std::process::id(),
+                randish()
+            ));
+            let src = std::env::current_exe().expect("current_exe");
+            let dst = std::env::temp_dir().join(format!(
+                "bg_{tag}_{}_{}.exe",
+                std::process::id(),
+                randish()
+            ));
+            std::fs::copy(&src, &dst).expect("复制改名靶子");
+            let child = std::process::Command::new(&dst)
+                .args(["--exact", "real_kill::child_stub"])
+                .env("BG_NETTAB_CHILD", "1")
+                .env("BG_NETTAB_PORTFILE", &portfile)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn 子靶");
+            let port = Self::wait_port(&portfile);
+            (
+                Self {
+                    child,
+                    portfile,
+                    copy: dst,
+                },
+                port,
+            )
+        }
+
+        fn wait_port(portfile: &PathBuf) -> u16 {
+            let until = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < until {
+                if let Ok(mut s) = std::fs::File::open(portfile) {
+                    let mut buf = String::new();
+                    if s.read_to_string(&mut buf).is_ok() {
+                        if let Ok(p) = buf.trim().parse::<u16>() {
+                            return p;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            panic!("15s 内子靶没报端口");
+        }
+
+        fn pid(&self) -> u32 {
+            self.child.id()
+        }
+
+        /// 兜底清理:无论用例走到哪一步,子靶、改名副本与端口档都被收掉(仓库零残留,
+        /// 临时物只进 OS 临时目录)。副本被占用时退避重试(进程刚退,句柄回收有毫秒级窗口)。
+        fn tidy(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = std::fs::remove_file(&self.portfile);
+            for _ in 0..20 {
+                match std::fs::remove_file(&self.copy) {
+                    Ok(()) => break,
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+                }
+            }
+        }
+    }
+
+    impl Drop for Child {
+        fn drop(&mut self) {
+            self.tidy();
+        }
+    }
+
+    fn randish() -> u64 {
+        use std::hash::BuildHasher;
+        std::collections::hash_map::RandomState::new()
+            .hash_one((std::time::SystemTime::now(), std::process::id()))
+    }
+
+    /// 真机三条之一(连同查询档实证构成完整链):**指纹不符即拒** —— 拿真子靶的真身份,
+    /// 故意把镜像路径改错一项,引擎必须按实况复核拒手,且**目标必须还活着**(没误杀)。
+    #[test]
+    fn real_fingerprint_mismatch_is_refused_and_child_survives() {
+        let (mut child, port) = Child::spawn("fp");
+        // 先经查询档确认它确实在占用这个端口(②→④ 同一条数据链)。
+        let occ = match query_port(port).expect("表源可读") {
+            Outcome::Occupied(v) | Outcome::Partial { occupants: v, .. } => v
+                .into_iter()
+                .find(|o| o.owner.pid == child.pid())
+                .expect("子靶行在场"),
+            other => panic!("子靶端口落成 {other:?}"),
+        };
+        let info = probe_target(child.pid()).expect("子靶身份可探");
+        assert_eq!(occ.owner.tier, bg_win32::nettab::OwnerTier::Full);
+        // 篡改指纹(路径这项换成不相干的真存在文件以外的值)→ 引擎复核必须拒。
+        let mut forged = info.clone();
+        forged.image_path = Some("C:\\baigong-forged\\not-the-child.exe".to_string());
+        let err = terminate_target(&forged, TerminateMode::Immediate, "baigong:portkill-test")
+            .expect_err("指纹不符必须拒手");
+        println!("真机实测·三指纹不符即拒 → {err}");
+        assert!(matches!(err, TerminateError::IdentityMismatch { .. }));
+        // 拒手 = 零动作:子靶仍在场(在场档 + 端口仍占用)。
+        let live = probe_target(child.pid()).expect("拒手后子靶仍在");
+        assert!(
+            matches!(live.presence, Presence::Alive),
+            "拒手把目标杀了?presence={:?}",
+            live.presence
+        );
+        assert!(
+            matches!(query_port(port).unwrap(), Outcome::Occupied(_)),
+            "拒手后端口应仍被占用"
+        );
+        child.tidy();
+    }
+
+    /// 真机三条之二(执行面):**DenyReason 命中关键进程即拒** —— 合成一枚指向 pid 4
+    /// (System)的令牌调 `terminate_target`:引擎第一道闸在**开任何句柄之前**就按名单拒,
+    /// 本用例不会以任何方式触碰系统进程(形制同 `terminate_engine.rs` 的公开入口闸判据,
+    /// 这里是把它接进 portkill 数据链的证据位)。
+    #[test]
+    fn real_critical_denial_refuses_before_any_handle() {
+        let token = TargetInfo {
+            pid: 4,
+            name: "System".to_string(),
+            image_path: None,
+            started_at: None,
+            parent_pid: None,
+            siblings_with_same_name: vec![],
+            descendants: vec![],
+            presence: Presence::Alive,
+            top_windows: 0,
+            denied: None,
+            identity_notes: vec![],
+        };
+        let err = terminate_target(&token, TerminateMode::Immediate, "baigong:portkill-test")
+            .expect_err("pid 4 必须吃名单闸");
+        println!("真机实测·关键进程命中即拒 → {err}");
+        match err {
+            TerminateError::Protected { pid, ref reason } => {
+                assert_eq!(pid, 4);
+                assert!(
+                    matches!(reason, bg_win32::terminate::DenyReason::ReservedPid { .. }),
+                    "拒因档位不对:{reason:?}"
+                );
+            }
+            other => panic!("pid 4 应落 Protected,实收 {other:?}"),
+        }
+    }
+
+    /// 真机三条之三:**自靶全环** —— 查询档查到 → 身份探测 → 引擎结束(默认先礼后兵档,
+    /// 无窗子靶落 forced 通道)→ 端口回查落 vacant → 进程确认退场。
+    /// 令牌"用后即废"的库面判据在 `bg-modules/tests/portkill_spec.rs`(假接缝零真杀);
+    /// "过期即废"另有一条 1s-TTL 真钟实测,三条合起来构成执行档真机验收。
+    #[test]
+    fn real_self_child_full_cycle_kill_then_vacant() {
+        let (mut child, port) = Child::spawn("cycle");
+        let before = query_port(port).expect("可读");
+        assert!(
+            matches!(before, Outcome::Occupied(_)),
+            "绑上就该查到占用: {before:?}"
+        );
+        let info = probe_target(child.pid()).expect("身份可探");
+        assert!(
+            info.killable(),
+            "自造子靶必须可结束:denied={:?}",
+            info.denied
+        );
+        let report = terminate_target(
+            &info,
+            TerminateMode::GracefulThenForce { grace_ms: 300 },
+            "baigong:portkill-test",
+        )
+        .expect("自靶应被处置");
+        assert!(
+            report.stage.forced(),
+            "无窗子靶应落强杀通道,实收 {:?}",
+            report.stage
+        );
+        assert!(report.ended.contains(&child.pid()));
+        println!(
+            "真机实测·自靶全环 → stage={} ended={:?}",
+            report.stage.label(),
+            report.ended
+        );
+        // 回查:端口应落到**确证的 Vacant**(四路全绿的"没人占用",不是"查不到")。
+        let after = loop_break(query_port(port), port);
+        println!("真机实测·结束后回查 :{port} → {}", after.says());
+        assert!(
+            matches!(after, Outcome::Vacant),
+            "杀完回查必须确证空闲,实收 {after:?}"
+        );
+        let st = child.child.wait().expect("wait");
+        assert!(!st.success(), "被强杀的靶子退出码不该是成功档");
+        child.tidy();
+    }
+
+    /// 结束与表回收之间有毫秒级窗口:退避轮询 ≤3s,超窗按失败处理(不放宽判据)。
+    fn loop_break(first: Result<Outcome, bg_win32::nettab::NettabError>, port: u16) -> Outcome {
+        // 首查 Err = 表源四路全灭:那是"查不到",直接失败,不兜底成空闲。
+        let mut last = first.expect("回查表源必须可读");
+        for _ in 0..30 {
+            if matches!(last, Outcome::Vacant) {
+                return last;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            last = query_port(port).expect("回查表源失败");
+        }
+        last
+    }
+}

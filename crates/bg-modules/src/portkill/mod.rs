@@ -13,21 +13,22 @@
 //!   `tests/portkill_spec.rs::no_execute_phrase_anywhere`)。第④档进来时要带着
 //!   批准原文改这个文件,不是绕过去。
 //!
-//! # 接线点清单(2026-12-07 实测,逐条原文进交付汇报)
-//! 1. `pub mod portkill;`(lib.rs 归他人)+ registry.rs 计数/名单 + host_view 假目录 +
-//!    `dispatch_offline.rs` 计数 + `terminate_action.rs` 基座(自建家族**永远不该有**
-//!    强杀钮,注册当天那条不改就红 —— sysinfo 汇报同款预告);
-//! 2. `bg-modules/Cargo.toml` 加 `bg-win32` 依赖(与 sysinfo 待裁的是**同一条边**,
-//!    gate.rs:20-23 边表已允许,一次加两家共用);
-//! 3. 装配根适配器:`bg_win32::nettab::query_port` 的 `Outcome/Owner/Occupant` →
-//!    本文件 [`ReportView`/`OwnerView`] 的投影(字段键表单源 [`spec::QUERY_FIELDS`] 经
-//!    `facts`,档位话术走 `OwnerTier::says`,日志面走 `Occupant::safe_log_line` ——
-//!    投影函数写在 bootstrap 侧,**不进**本方言,否则测试 crate 编不动)。
+//! # 接线状态(2026-12-07,逐条原文见交付汇报)
+//! 1. 注册面**已落地**(主会话代改):`pub mod portkill;`、registry 16→17 + description
+//!    抽样、host_view SYSINFO/PORTKILL 假目录 + `full()`、dispatch_offline 17、
+//!    `terminate_action.rs` 的 `all_compiled()` 按 `spec()` 在场过滤(T1 一条修两家,11 绿);
+//! 2. **依赖边不存在,也不再会有**:主会话把 `bg-modules → bg-win32` 从 gate 边表删掉
+//!    (裁决:方言层只交判据与形状,取数件住装配根经 [`PortProbe`] 接缝注入)——本文件的
+//!    [`set_probe`] 就是唯一接线面,未注入时查询回**缺件清单**;
+//! 3. 装配根适配器 + 日志面只喂 `safe_log_line` + 图标字形缺口裁决:原文在
+//!    `facts::WIRING_ITEMS`。
 
 pub mod facts;
+pub mod kill;
 pub mod spec;
 
-use std::sync::{Arc, OnceLock};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -93,25 +94,75 @@ pub fn has_probe() -> bool {
     PROBE.get().is_some()
 }
 
-/// 显式持有探针,判据同时测"已接/未接"两条路(全局状态会让测试互踩;sysinfo::Engine 同式)。
+/// 显式持有接缝/令牌库,判据同时测"已接/未接"两条路(全局状态会让测试互踩;sysinfo::Engine 同式)。
+/// 执行档三枚新位(④):`killer` 杀伤接缝、`state_root` 能力开关目录、`book` 一次性令牌库。
 pub struct Engine {
     pub probe: Option<Arc<dyn PortProbe>>,
+    pub killer: Option<Arc<dyn kill::KillExec>>,
+    pub state_root: Option<PathBuf>,
+    pub book: Arc<kill::Book>,
 }
 
 impl Engine {
-    /// 未接线态(今天的真状态:依赖行与注册行都归主会话代改)。
+    /// 未接线态(今天的真状态:装配根还没注入任何接缝)。
     pub fn detached() -> Self {
-        Self { probe: None }
+        Self {
+            probe: None,
+            killer: None,
+            state_root: None,
+            book: Arc::new(kill::Book::production()),
+        }
     }
     pub fn with(probe: Arc<dyn PortProbe>) -> Self {
-        Self { probe: Some(probe) }
+        Self {
+            probe: Some(probe),
+            killer: None,
+            state_root: None,
+            book: Arc::new(kill::Book::production()),
+        }
+    }
+    /// 判据构造器:查询接缝 + 杀伤接缝 + 闸目录 + 自带时钟的令牌库一次配齐。
+    pub fn with_kill(
+        probe: Arc<dyn PortProbe>,
+        killer: Arc<dyn kill::KillExec>,
+        state_root: PathBuf,
+        book: kill::Book,
+    ) -> Self {
+        Self {
+            probe: Some(probe),
+            killer: Some(killer),
+            state_root: Some(state_root),
+            book: Arc::new(book),
+        }
     }
 }
 
+/// 生产接缝的静态注入位(装配根 bootstrap 各注一次;OnceLock 语义同 PROBE/SOURCE 轨形:
+/// 重复注入返回 false,悄悄换引擎是禁止的)。
+static KILLER: OnceLock<Arc<dyn kill::KillExec>> = OnceLock::new();
+static STATE_ROOT: OnceLock<PathBuf> = OnceLock::new();
+/// 生产令牌库(单本;进程重启全体作废,不落盘 —— kill.rs 头注)。
+static BOOK: LazyLock<Arc<kill::Book>> = LazyLock::new(|| Arc::new(kill::Book::production()));
+
+/// 装配根注入杀伤接缝(`true` = 本次生效)。
+pub fn set_killer(k: Arc<dyn kill::KillExec>) -> bool {
+    KILLER.set(k).is_ok()
+}
+/// 装配根注入能力开关的 state 目录(`bg_kernel::capswitch` 的两份授权档所在)。
+pub fn set_gate_state_root(root: PathBuf) -> bool {
+    STATE_ROOT.set(root).is_ok()
+}
+/// 杀伤接缝是否已接线(UI 据此把"结束占用"那颗钮判灰,而不是点了才吃错误)。
+pub fn has_killer() -> bool {
+    KILLER.get().is_some()
+}
+
 fn engine() -> Engine {
-    match PROBE.get() {
-        Some(p) => Engine::with(p.clone()),
-        None => Engine::detached(),
+    Engine {
+        probe: PROBE.get().cloned(),
+        killer: KILLER.get().cloned(),
+        state_root: STATE_ROOT.get().cloned(),
+        book: BOOK.clone(),
     }
 }
 
@@ -165,6 +216,14 @@ pub fn plan() -> Value {
         "reservedPids": facts::RESERVED_PIDS.iter().map(|(p, n)| json!({"pid": p, "name": n})).collect::<Vec<_>>(),
         "wired": has_probe(),
         "engine": facts::ENGINE_READY,
+        // 执行档投影(④):动词/双闸态/令牌参数/豁免红线 —— UI 判灰与确认框数据源同一份。
+        "killVerbs": spec::EXEC_VERBS,
+        "killWired": has_killer(),
+        "gateRootSet": STATE_ROOT.get().is_some(),
+        "token": { "ttlSeconds": kill::TOKEN_TTL_MS / 1000, "max": kill::MAX_TOKENS, "auditWindowSeconds": kill::AUDIT_WINDOW_MS / 1000 },
+        "modes": kill::MODES,
+        "graceDefaultMs": kill::GRACE_MS_DEFAULT,
+        "exemptionRefusal": kill::EXEMPTION_REFUSAL,
         "executeReserved": spec::decl().execute_reserved,
     })
 }
@@ -188,7 +247,7 @@ pub fn reply(eng: &Engine, method: &str, args: &Value) -> Result<Value, String> 
                     "ok": false,
                     "port": port,
                     "verdict": VERDICT_UNWIRED,
-                    "unwired": "portkill 查询引擎未接线：取数件在 bg_win32::nettab（已实装，离线与真机只读判据在案），本 crate 尚无该依赖",
+                    "unwired": "portkill 查询引擎未接线：取数件在 bg_win32::nettab（已实装，离线与真机只读判据在案），装配根适配器尚未 set_probe 注入",
                     "missing": facts::WIRING_ITEMS,
                     "plan": plan()["fields"].clone(),
                 })),
@@ -201,6 +260,9 @@ pub fn reply(eng: &Engine, method: &str, args: &Value) -> Result<Value, String> 
         }
         "port.plan" => Ok(plan()),
         "port.sensitivity" => Ok(sensitivity()),
+        // 执行档命名空间(kill.*):序与红线全在 kill.rs,这里只路由;
+        // 裸 "kill"/"terminate" 一类落不进任何臂 —— 只有二段式动词存在。
+        m if m.starts_with("kill.") => kill::reply_kill(eng, m, args),
         other => Err(format!("unknown portkill dialect method: {other}")),
     }
 }

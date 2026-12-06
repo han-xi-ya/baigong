@@ -252,6 +252,16 @@ pub fn format_ipv6(octets: &[u8]) -> String {
     std::net::Ipv6Addr::from(raw).to_string()
 }
 
+/// `SystemTime` → UNIX 毫秒(取不到的时刻档如实 None,不拿 0 冒充一个时刻)。
+/// **执行档补充件**(D57a ④):装配根的适配器拿它把 `Owner::started_at` 定格成
+/// 令牌指纹里的 `startedAtMs` —— 时刻跨接缝只以 u64 走,`SystemTime` 不出 bg-win32
+/// (口径同 `terminate.rs:1106-1119` 的复核:两侧都有值才比,容差 1000ms)。
+pub fn unix_ms(t: SystemTime) -> Option<u64> {
+    t.duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
+}
+
 fn u32_at(buf: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([buf[at], buf[at + 1], buf[at + 2], buf[at + 3]])
 }

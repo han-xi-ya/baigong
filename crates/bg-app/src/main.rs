@@ -51,6 +51,12 @@ fn main() -> Result<()> {
         "registry collected"
     );
 
+    // 5.5 自建轨道取数通道注入(D57a):sysinfo/portkill 没有 Spec,引擎不会替它们取数,
+    // 由装配根把 bg-win32 的引擎件包成方言层的注入面。接线态进日志 —— 屏上"没接"与"接了"
+    // 必须是可观测事实,不是读代码猜的。
+    let native_wired = bootstrap::wire_native(&boot.root.state());
+    tracing::info!(native_wired, "自建轨道取数通道注入完成");
+
     // 6. RPC:命令通道 + 事件总线;dispatch 循环挂到 tokio
     let (router, cmd_rx) = Router::new(256);
     // 行级脱敏装钩(B10 单源收口)。规则集住在 bg_kernel::logging(比 bg-rpc 更底层,

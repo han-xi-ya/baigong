@@ -16,7 +16,12 @@
 //! 4. **非管理员部分档**:denied 档行 = 名字在场 + 路径缺 + 话术说"占用在场、权限不够",
 //!    绝不塌成"没人占用";
 //! 5. **隐私**:下发 JSON 的字段表只含 imagePath 一个可带路径的键,而日志投影件
-//!    (`safe_log_line`)不在方言的投影面里(路径"只上屏不入日志"的两通道分家声明在场)。
+//!    (`safe_log_line`)不在方言的投影面里(路径"只上屏不入日志"的两通道分家声明在场);
+//! 6. **(④ 档新增)执行二段式**:双闸先行且**关闸不发票不烧票**、令牌四态
+//!    (ok/used/expired/unknown + 一经尝试不复还)、三指纹复核逐项点名、名单按实况再判、
+//!    豁免参数当场拒、每次 execute 至多一个 pid、回执话术无谎报 —— 全表驱动,
+//!    杀伤动作只经假接缝,判据零真杀(真机自靶三条实测在 `bg-win32/tests/nettab.rs`
+//!    与本文件的 1s-TTL 真钟过期)。
 #![allow(dead_code)] // facts.rs 若干常量是给装配根/后续波用的,今天没消费点不等于死码
 
 use bg_modules::trait_::Module;
@@ -193,7 +198,12 @@ fn port_arg_metacharacters_are_refused_and_never_echoed() {
 // 2. 执行面零声明:动词表 + 分派面 + 下发全文,三层各钉一刀
 // ---------------------------------------------------------------------------
 
-/// 执行话术词表(谎报族 + 执行档动词族;"已结束/可以杀"是任务书点名档)。
+/// 执行话术词表(谎报族;"已结束/可以杀"是任务书点名档)。
+/// **④ 档注**:裸 "kill"/"terminate" 已从本表移出 —— 二段式动词(kill.prepare/execute)
+/// 是获批的正式命名空间;"存在 kill.* 通路"不等于"任何一档谎报结果"。
+/// 谎报判据改钉在**回执话术层**(下方 kill 段的 says 表),而**查询通道**仍按最严口径:
+/// port.query/port.sensitivity 的 payload 连 "kill" 字样都不许出现(见
+/// `query_channel_stays_kill_free`)。
 const EXEC_PHRASES: &[&str] = &[
     "已结束",
     "都结束了",
@@ -209,9 +219,7 @@ const EXEC_PHRASES: &[&str] = &[
     "needElevate",
     "isProtected",
     "KillProcess",
-    "terminate",
-    "Terminate",
-    "kill",
+    "success",
 ];
 
 fn walk_strings(v: &Value, out: &mut Vec<String>) {
@@ -247,6 +255,24 @@ fn declared_verbs_contain_no_execute_or_hosted_action() {
         assert!(
             spec::QUERY_VERBS.contains(&required),
             "缺声明动词 {required}"
+        );
+    }
+    // ④ 执行档:kill 命名空间恰好三颗二段式动词;裸杀伤动词永远不是方法名。
+    assert_eq!(
+        spec::EXEC_VERBS,
+        &["kill.prepare", "kill.execute", "kill.cancel"],
+        "kill 命名空间只许二段式三动词(prepare 无杀伤 / execute 消费票 / cancel 作废)"
+    );
+    for bare in [
+        "kill",
+        "terminate",
+        "kill_elevated",
+        "kill_all",
+        "port.kill",
+    ] {
+        assert!(
+            !spec::EXEC_VERBS.contains(&bare) && !spec::QUERY_VERBS.contains(&bare),
+            "{bare} 不许成为方法名(单步旁路在方法表层面就不存在)"
         );
     }
     // 字段表同样零执行键(hanxi PortOccupant 九字段,isProtected 红线位被本档裁剪,
@@ -502,4 +528,809 @@ fn report_projection_keys_match_the_declared_field_table() {
     // UDP 行状态落 "—"(hanxi service.go:128 同值,经引擎透传)。
     assert_eq!(row["state"], facts::UDP_STATE_DASH);
     assert_eq!(row["port"], json!(8080));
+}
+
+// ===========================================================================
+// ④ 执行档:二段式协议判据(双闸 / 令牌 / 三指纹 / 名单 / 回执话术)
+// —— 杀伤只打【假接缝】,本文件零真杀;真机自靶三条在 bg-win32/tests/nettab.rs,
+//    令牌过期另有一条 1s-TTL 真钟实测兜底(见 real_clock_token_expires)。
+// ===========================================================================
+
+use portkill::kill::{
+    self, Book, Consume, FpVerdict, KillExec, KillReceipt, KillRequest, LiveProbe,
+};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+thread_local! {
+    static NOW_MS: AtomicU64 = const { AtomicU64::new(1000) };
+}
+fn fake_now() -> u64 {
+    NOW_MS.with(|n| n.load(Ordering::SeqCst))
+}
+fn set_now(v: u64) {
+    NOW_MS.with(|n| n.store(v, Ordering::SeqCst));
+}
+
+/// 假杀伤接缝:probe 一律回预设实况,kill 记账并回预设回执。
+struct FakeKiller {
+    live: LiveProbe,
+    receipt: KillReceipt,
+    kills: Mutex<Vec<KillRequest>>,
+}
+
+impl FakeKiller {
+    fn new(live: LiveProbe, receipt: KillReceipt) -> Arc<Self> {
+        Arc::new(Self {
+            live,
+            receipt,
+            kills: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+impl KillExec for FakeKiller {
+    fn probe(&self, _pid: u32) -> LiveProbe {
+        self.live.clone()
+    }
+    fn kill(&self, req: &KillRequest) -> KillReceipt {
+        self.kills.lock().unwrap().push(req.clone());
+        self.receipt.clone()
+    }
+}
+
+fn live_child(pid: u32) -> LiveProbe {
+    LiveProbe {
+        present: true,
+        visible: true,
+        name: Some(format!("child-{pid}.exe")),
+        image_path: Some(format!("C:\\apps\\child-{pid}.exe")),
+        started_at_ms: Some(1_700_000_000_000),
+        deny: None,
+        probe_error: None,
+    }
+}
+
+fn receipt_ended(pid: u32) -> KillReceipt {
+    KillReceipt {
+        acted: true,
+        stage: "forced_no_window".into(),
+        posted_windows: 0,
+        waited_ms: 0,
+        ended: vec![pid],
+        forced: vec![pid],
+        survivors: vec![],
+        failures: vec![],
+        why: None,
+    }
+}
+
+/// 闸目录夹具:OS 临时目录里的 state_root(规则②:临时物零仓库残留,测尾删净)。
+fn gate_dir(tag: &str, grants: Option<&str>, master: Option<&str>) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("baigong-portkill-gate-{tag}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    if let Some(g) = grants {
+        std::fs::write(dir.join("capabilities.json"), g).unwrap();
+    }
+    if let Some(m) = master {
+        std::fs::write(dir.join("destructive.json"), m).unwrap();
+    }
+    dir
+}
+
+const CAP_ON: &str = r#"{"version":1,"grants":{"portkill":true}}"#;
+const MASTER_ON: &str = r#"{"version":1,"enabled":true}"#;
+const MASTER_OFF: &str = r#"{"version":1,"enabled":false}"#;
+
+/// 全开闸 + 单占用者的运行引擎(occupant pid 默认 4242)。
+fn kill_engine(
+    tag: &str,
+    grants: Option<&str>,
+    master: Option<&str>,
+    live: LiveProbe,
+    receipt: KillReceipt,
+) -> (Engine, Arc<FakeKiller>, PathBuf) {
+    let dir = gate_dir(tag, grants, master);
+    let killer = FakeKiller::new(live, receipt);
+    let prober = Arc::new(FixedProbe {
+        outcome: Ok(view(
+            "occupied",
+            vec![occ(
+                "TCP",
+                owner_full(4242, "child-4242.exe", "C:\\apps\\child-4242.exe"),
+            )],
+            vec![],
+        )),
+    });
+    let eng = Engine {
+        probe: Some(prober),
+        killer: Some(killer.clone()),
+        state_root: Some(dir.clone()),
+        book: Arc::new(Book::with_clock(fake_now, kill::TOKEN_TTL_MS)),
+    };
+    set_now(1000);
+    (eng, killer, dir)
+}
+
+fn prepare(eng: &Engine) -> Value {
+    portkill::reply(eng, "kill.prepare", &json!({ "port": 8090 })).unwrap()
+}
+fn execute(eng: &Engine, token: &str, extra: Option<(&str, Value)>) -> Value {
+    let mut args = json!({ "token": token });
+    if let Some((k, v)) = extra {
+        args.as_object_mut().unwrap().insert(k.into(), v);
+    }
+    portkill::reply(eng, "kill.execute", &args).unwrap()
+}
+
+fn issued_token(v: &Value) -> String {
+    v["rows"][0]["confirmToken"]
+        .as_str()
+        .expect("开闸 prepare 应发票")
+        .to_string()
+}
+
+#[test]
+fn dual_gate_blocks_prepare_without_issuing_and_execute_without_burning() {
+    // 档一:授权档整个缺席 → prepare 拒、decision = Display 原文(验收红线 1:不折叠)。
+    let (eng, _k, dir) = kill_engine("closed", None, None, live_child(4242), receipt_ended(4242));
+    let p = prepare(&eng);
+    assert_eq!(p["stage"], "gate");
+    assert_eq!(p["tokenIssued"], json!(false));
+    let expect =
+        bg_kernel::capswitch::check(&dir, bg_kernel::capswitch::Capability::Portkill).to_string();
+    assert_eq!(
+        p["decision"].as_str().unwrap(),
+        expect,
+        "拒因必须逐字 = Decision Display"
+    );
+    assert!(!expect.is_empty());
+    // execute 同闸同判:没票也一样拒,并且**闸关路径不烧任何状态**。
+    let e = execute(&eng, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", None);
+    assert_eq!(e["stage"], "gate");
+    assert_eq!(e["tokenConsumed"], json!(false));
+
+    // 档二:grants 开了、总闸缺 → MasterGateClosed 档(与 NotGranted 分开,坏态/关闭各说各的)。
+    let (eng2, _, dir2) = kill_engine(
+        "nogate",
+        Some(CAP_ON),
+        None,
+        live_child(4242),
+        receipt_ended(4242),
+    );
+    let p2 = prepare(&eng2);
+    assert_eq!(p2["stage"], "gate");
+    assert!(p2["decision"].as_str().unwrap().contains("总闸"));
+    // 档三:enabled=false 的合法关闭态也要现形(不是静默 NotGranted)。
+    let (eng3, _, dir3) = kill_engine(
+        "gateoff",
+        Some(CAP_ON),
+        Some(MASTER_OFF),
+        live_child(4242),
+        receipt_ended(4242),
+    );
+    let p3 = prepare(&eng3);
+    assert!(p3["decision"].as_str().unwrap().contains("enabled=false"));
+
+    // 全开:发票;**中途撤闸的 execute 不烧票**(撤闸是机主即时权利,零副作用),
+    // 复闸后同一枚票仍能正常消费(证明关闸路径真的没动令牌库)。
+    let (eng4, killer4, dir4) = kill_engine(
+        "revocable",
+        Some(CAP_ON),
+        Some(MASTER_ON),
+        live_child(4242),
+        receipt_ended(4242),
+    );
+    let tok = issued_token(&prepare(&eng4));
+    std::fs::write(dir4.join("destructive.json"), MASTER_OFF).unwrap();
+    let blocked = execute(&eng4, &tok, None);
+    assert_eq!(blocked["stage"], "gate");
+    assert_eq!(blocked["tokenConsumed"], json!(false));
+    std::fs::write(dir4.join("destructive.json"), MASTER_ON).unwrap();
+    let go = execute(&eng4, &tok, None);
+    assert_eq!(go["ok"], json!(true), "复闸后同票应可用: {go}");
+    assert_eq!(killer4.kills.lock().unwrap().len(), 1);
+    for d in [dir, dir2, dir3, dir4] {
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+#[test]
+fn token_book_four_states_and_one_shot_hard_use() {
+    set_now(1000);
+    let book = Book::with_clock(fake_now, kill::TOKEN_TTL_MS);
+    let t = book
+        .issue(
+            8090,
+            4242,
+            Some("c.exe".into()),
+            Some("C:\\a.exe".into()),
+            Some(777),
+        )
+        .expect("issue");
+    // 面 1:同刻边界不算过期(`>` 严格,hanxi Consume 同口径);消费成功即置 used。
+    set_now(1000 + kill::TOKEN_TTL_MS);
+    assert!(
+        matches!(book.consume(&t.id), Consume::Ok(_)),
+        "TTL 整点不该算过期"
+    );
+    // 面 2:一经使用再消费 = used(不可复用,拒语点名"已被使用")。
+    match book.consume(&t.id) {
+        Consume::Used => {}
+        other => panic!("二次消费落成了 {other:?}"),
+    }
+    // 面 3:过期即废 + 首次归因 expired(先归因后清扫),清扫后退化 unknown。
+    let t2 = book
+        .issue(8090, 99, None, Some("C:\\b.exe".into()), Some(1))
+        .unwrap();
+    set_now(t2.issued_ms + kill::TOKEN_TTL_MS + 1);
+    assert_eq!(book.consume(&t2.id), Consume::Expired);
+    assert_eq!(book.consume(&t2.id), Consume::Unknown);
+    // 面 4:unknown —— 编造的十六进制串与取消后的票同档;cancel 只作废在场票。
+    assert_eq!(book.consume("deadbeefdeadbeef"), Consume::Unknown);
+    let t3 = book
+        .issue(80, 7, None, Some("C:\\c.exe".into()), None)
+        .unwrap();
+    assert!(book.cancel(&t3.id));
+    assert!(!book.cancel(&t3.id));
+    assert_eq!(book.consume(&t3.id), Consume::Unknown);
+    // 四态拒语各归各的且互不混(审计归因谱)。
+    assert!(Consume::Used.why().contains("已被使用"));
+    assert!(Consume::Expired.why().contains("过期"));
+    assert!(Consume::Unknown.why().contains("不存在"));
+    assert_eq!(Consume::Expired.outcome_key(), "expired");
+    assert_eq!(Consume::Used.outcome_key(), "used");
+}
+
+#[test]
+fn real_clock_token_expires() {
+    // **真钟实测**:TTL 压到 1s,真等 1.15s 再消费 —— 过期即废在真实时间轴上成立
+    // (交付汇报引用的"令牌过期即废"真机一行就出自这里;系统时钟是真实的,只是 TTL 短)。
+    let book = Book::with_clock(kill::real_now_ms, 1_000);
+    let t = book
+        .issue(8090, 1, None, Some("C:\\x.exe".into()), Some(1))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1_150));
+    assert_eq!(book.consume(&t.id), Consume::Expired);
+}
+
+#[test]
+fn fingerprint_check_names_every_mismatching_field() {
+    set_now(1000);
+    let book = Book::with_clock(fake_now, kill::TOKEN_TTL_MS);
+    let tok = book
+        .issue(
+            8090,
+            4242,
+            Some("c.exe".into()),
+            Some("C:\\apps\\child-4242.exe".into()),
+            Some(1_700_000_000_000),
+        )
+        .unwrap();
+    // 全等 → Match。
+    assert_eq!(
+        fingerprint_of(&book, &tok, &live_child(4242)),
+        FpVerdict::Match
+    );
+    // 路径变 → 点名 imagePath(大小写不敏感全等:换大小写仍 Match)。
+    let mut upper = live_child(4242);
+    upper.image_path = Some("c:\\APPS\\CHILD-4242.EXE".into());
+    assert_eq!(fingerprint_of(&book, &tok, &upper), FpVerdict::Match);
+    let mut swapped = live_child(4242);
+    swapped.image_path = Some("C:\\evil\\c.exe".into());
+    match fingerprint_of(&book, &tok, &swapped) {
+        FpVerdict::Mismatch(items) => {
+            assert_eq!(
+                items.iter().map(|(f, _)| *f).collect::<Vec<_>>(),
+                vec!["imagePath"]
+            );
+        }
+        other => panic!("路径不符落成 {other:?}"),
+    }
+    // 时刻超容差 → 点名 startedAtMs;两项都错 → 两项都点名(任务书:说清哪一项不符)。
+    let mut drifted = live_child(4242);
+    drifted.started_at_ms = Some(1_700_000_000_000 + 2_000);
+    match fingerprint_of(&book, &tok, &drifted) {
+        FpVerdict::Mismatch(items) => assert_eq!(items.len(), 1),
+        other => panic!("时刻不符落成 {other:?}"),
+    }
+    let mut both = drifted.clone();
+    both.image_path = Some("C:\\evil\\c.exe".into());
+    match fingerprint_of(&book, &tok, &both) {
+        FpVerdict::Mismatch(items) => {
+            let fields: Vec<&str> = items.iter().map(|(f, _)| *f).collect();
+            assert_eq!(fields, vec!["imagePath", "startedAtMs"]);
+        }
+        other => panic!("双项不符落成 {other:?}"),
+    }
+    // 容差带内(999ms)= 过(与引擎 terminate.rs:1106-1115 同源,不许漂)。
+    let mut within = live_child(4242);
+    within.started_at_ms = Some(1_700_000_000_000 + 999);
+    assert_eq!(fingerprint_of(&book, &tok, &within), FpVerdict::Match);
+    // 令牌有时刻、现场读不出 → 拒项(身份弱了一档,不杀)。
+    let mut blind = live_child(4242);
+    blind.started_at_ms = None;
+    match fingerprint_of(&book, &tok, &blind) {
+        FpVerdict::Mismatch(items) => {
+            assert_eq!(items[0].0, "startedAtMs");
+            assert!(items[0].1.contains("读不到"));
+        }
+        other => panic!("现场缺时刻落成 {other:?}"),
+    }
+    // prepare 就没时刻 → 降级档(仅比路径)且话术在场(hanxi guarded.go:176 同形制)。
+    let weak = book
+        .issue(
+            8090,
+            4242,
+            None,
+            Some("C:\\apps\\child-4242.exe".into()),
+            None,
+        )
+        .unwrap();
+    match fingerprint_of(&book, &weak, &live_child(4242)) {
+        FpVerdict::DegradedNoStart { says } => assert!(says.contains("降级")),
+        other => panic!("无时刻票落成 {other:?}"),
+    }
+}
+
+fn fingerprint_of(_b: &Book, t: &kill::Token, live: &LiveProbe) -> FpVerdict {
+    kill::fingerprint_check(t, live)
+}
+
+#[test]
+fn execute_happy_path_single_pid_default_graceful_mode() {
+    let (eng, killer, dir) = kill_engine(
+        "happy",
+        Some(CAP_ON),
+        Some(MASTER_ON),
+        live_child(4242),
+        receipt_ended(4242),
+    );
+    let tok = issued_token(&prepare(&eng));
+    let v = execute(&eng, &tok, None);
+    assert_eq!(v["ok"], json!(true));
+    assert_eq!(v["stage"], "forced_no_window");
+    assert_eq!(v["pid"], json!(4242));
+    assert_eq!(v["fingerprint"], "match");
+    assert_eq!(v["tokenConsumed"], json!(true));
+    // 每次 execute 至多一个进程:接缝恰收到一笔请求,默认档先礼后兵。
+    let kills = killer.kills.lock().unwrap().clone();
+    assert_eq!(kills.len(), 1);
+    assert_eq!(kills[0].pid, 4242);
+    assert_eq!(kills[0].mode, "graceful_then_force");
+    assert_eq!(kills[0].grace_ms, kill::GRACE_MS_DEFAULT);
+    assert!(!kills[0].actor.is_empty());
+    // 重放即拒:同票二次执行 → used 档,引擎再没被碰过。
+    let again = execute(&eng, &tok, None);
+    assert_eq!(again["outcome"], "used");
+    assert_eq!(killer.kills.lock().unwrap().len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn execute_abort_paths_each_say_their_own_truth_and_burn_the_token() {
+    // 目标没了 / 看不见身份 / 名单命中 —— 三档都是"中止 + 票已烧",话术各是各的。
+    // 时序统一为:活着时 prepare 发票 → 把实况接缝换成中止档 → execute(复核打在实况上)。
+    let gone = LiveProbe {
+        present: false,
+        visible: false,
+        name: None,
+        image_path: None,
+        started_at_ms: None,
+        deny: None,
+        probe_error: None,
+    };
+    let (mut eng, _k, dir1) = kill_engine(
+        "gone",
+        Some(CAP_ON),
+        Some(MASTER_ON),
+        live_child(4242),
+        receipt_ended(4242),
+    );
+    let tok = issued_token(&prepare(&eng));
+    eng.killer = Some(FakeKiller::new(gone, receipt_ended(4242)));
+    let v = execute(&eng, &tok, None);
+    assert_eq!(v["stage"], "aborted_identity");
+    assert_eq!(v["tokenConsumed"], json!(true));
+    assert!(v["says"].as_str().unwrap().contains("不存在"));
+    std::fs::remove_dir_all(dir1).unwrap();
+
+    // 看不见身份(更高完整性):既不是"没人占用",也不是"可以杀"。
+    let blind = LiveProbe {
+        present: true,
+        visible: false,
+        name: Some("x".into()),
+        image_path: None,
+        started_at_ms: None,
+        deny: None,
+        probe_error: None,
+    };
+    let (mut eng2, _k2, dir2) = kill_engine(
+        "blind",
+        Some(CAP_ON),
+        Some(MASTER_ON),
+        live_child(4242),
+        receipt_ended(4242),
+    );
+    let tok2 = issued_token(&prepare(&eng2));
+    eng2.killer = Some(FakeKiller::new(blind, receipt_ended(4242)));
+    let v2 = execute(&eng2, &tok2, None);
+    assert_eq!(v2["stage"], "identity_unavailable");
+    assert_eq!(v2["tokenConsumed"], json!(true));
+    std::fs::remove_dir_all(dir2).unwrap();
+
+    // 拒杀名单按**实况**再判(prepare 后清单不变,判定建立在当前指纹上 —— hanxi A4);
+    // isProtected 这枚字段位随 DenyReason 进**执行档**(任务书红线 3)。
+    let denied = LiveProbe {
+        deny: Some("命中永久名单:lsass.exe(本地安全机构)".into()),
+        ..live_child(4242)
+    };
+    let (eng3, _killer3, dir3) = kill_engine(
+        "deny",
+        Some(CAP_ON),
+        Some(MASTER_ON),
+        denied.clone(),
+        receipt_ended(4242),
+    );
+    // prepare 阶段就该看见名单:killable=false、不发票。
+    let p3 = prepare(&eng3);
+    assert_eq!(p3["rows"][0]["isProtected"], json!(true));
+    assert_eq!(p3["rows"][0]["killable"], json!(false));
+    assert!(p3["rows"][0]["confirmToken"].is_null());
+    // 拿一枚旧票(名单是 prepare 后才"出现"的)→ execute 实况再判,拒且烧票。
+    let (mut eng4, killer4, dir4) = kill_engine(
+        "deny2",
+        Some(CAP_ON),
+        Some(MASTER_ON),
+        live_child(4242),
+        receipt_ended(4242),
+    );
+    let tok4 = issued_token(&prepare(&eng4));
+    // 换一枚"名单命中"的实况接缝:模拟 prepare 之后名单才可见的时序(hanxi A4 同场景)。
+    eng4.killer = Some(FakeKiller::new(denied, receipt_ended(4242)));
+    let v4 = execute(&eng4, &tok4, None);
+    assert_eq!(v4["stage"], "denied_protected");
+    assert_eq!(v4["isProtected"], json!(true));
+    assert_eq!(v4["tokenConsumed"], json!(true));
+    assert_eq!(killer4.kills.lock().unwrap().len(), 0, "名单命中必须零动作");
+    std::fs::remove_dir_all(dir3).unwrap();
+    std::fs::remove_dir_all(dir4).unwrap();
+}
+
+#[test]
+fn receipts_never_claim_success_and_survivors_stay_visible() {
+    // 谎报词表在回执话术层重钉:partial-kill(survivors 非空)必须"没有杀干净"。
+    let messy = KillReceipt {
+        acted: true,
+        stage: "forced_after_grace".into(),
+        posted_windows: 1,
+        waited_ms: 2000,
+        ended: vec![4242],
+        forced: vec![4242],
+        survivors: vec![4243],
+        failures: vec!["pid 4243:拒绝访问".into()],
+        why: None,
+    };
+    let (eng, _k, dir) = kill_engine(
+        "messy",
+        Some(CAP_ON),
+        Some(MASTER_ON),
+        live_child(4242),
+        messy,
+    );
+    let tok = issued_token(&prepare(&eng));
+    let v = execute(&eng, &tok, None);
+    assert_eq!(v["ok"], json!(false), "没杀干净不许报 ok");
+    assert!(v["says"].as_str().unwrap().contains("没有杀干净"));
+    assert_eq!(v["survivors"], json!([4243]));
+    std::fs::remove_dir_all(dir).unwrap();
+    // already_gone:Ok 回执但**什么都没做**,话术不许用过去式谎称结束。
+    let untouched = KillReceipt {
+        acted: true,
+        stage: "already_gone".into(),
+        posted_windows: 1,
+        waited_ms: 500,
+        ended: vec![],
+        forced: vec![],
+        survivors: vec![],
+        failures: vec![],
+        why: None,
+    };
+    let (eng2, _k2, dir2) = kill_engine(
+        "gone2",
+        Some(CAP_ON),
+        Some(MASTER_ON),
+        live_child(4242),
+        untouched,
+    );
+    let tok2 = issued_token(&prepare(&eng2));
+    let v2 = execute(&eng2, &tok2, None);
+    assert_eq!(v2["ok"], json!(false));
+    assert!(v2["says"].as_str().unwrap().contains("本来就已经退了"));
+    std::fs::remove_dir_all(dir2).unwrap();
+    // acted=false(引擎闸前拒手)—— 必说"什么都没做"。
+    let refused = KillReceipt {
+        acted: false,
+        stage: "protected".into(),
+        ..receipt_ended(0)
+    };
+    let (eng3, _k3, dir3) = kill_engine(
+        "refused",
+        Some(CAP_ON),
+        Some(MASTER_ON),
+        live_child(4242),
+        refused,
+    );
+    let tok3 = issued_token(&prepare(&eng3));
+    let v3 = execute(&eng3, &tok3, None);
+    assert!(v3["says"].as_str().unwrap().contains("什么都没做"));
+    std::fs::remove_dir_all(dir3).unwrap();
+}
+
+#[test]
+fn exemption_parameters_are_refused_on_every_kill_verb() {
+    // 红线 4:terminate_no_ask 那套豁免**零复用** —— 任何 kill 动词带预豁免键当场拒,
+    // 且在过闸、碰票之前拒(零状态副作用)。
+    let (eng, killer, dir) = kill_engine(
+        "exempt",
+        Some(CAP_ON),
+        Some(MASTER_ON),
+        live_child(4242),
+        receipt_ended(4242),
+    );
+    for key in kill::EXEMPTION_KEYS {
+        let mut args = json!({ "port": 8090 });
+        args.as_object_mut()
+            .unwrap()
+            .insert((*key).to_string(), json!(true));
+        let p = portkill::reply(&eng, "kill.prepare", &args);
+        let e = p.expect_err(&format!("豁免键 {key} 竟被接受")[..]);
+        assert!(e.contains(kill::EXEMPTION_REFUSAL), "{key}: {e}");
+    }
+    let tok = issued_token(&prepare(&eng));
+    let e = portkill::reply(
+        &eng,
+        "kill.execute",
+        &json!({ "token": tok, "remember": true }),
+    )
+    .expect_err("execute 带 remember 必须拒");
+    assert!(e.contains("预豁免"));
+    // 拒收发生在票之前:那张票还在(随后不带豁免键正常消费)。
+    let v = execute(&eng, &tok, None);
+    assert_eq!(v["ok"], json!(true));
+    assert_eq!(killer.kills.lock().unwrap().len(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn multi_occupant_prepare_issues_one_token_per_pid_execute_kills_exactly_one() {
+    let dir = gate_dir("multi", Some(CAP_ON), Some(MASTER_ON));
+    let killer = FakeKiller::new(live_child(111), receipt_ended(111));
+    let prober = Arc::new(FixedProbe {
+        outcome: Ok(view(
+            "occupied",
+            vec![
+                occ("TCP", owner_full(111, "a.exe", "C:\\a.exe")),
+                occ("TCP", owner_full(222, "b.exe", "C:\\b.exe")),
+                occ("UDP", owner_full(111, "a.exe", "C:\\a.exe")),
+            ],
+            vec![],
+        )),
+    });
+    let eng = Engine {
+        probe: Some(prober),
+        killer: Some(killer.clone()),
+        state_root: Some(dir.clone()),
+        book: Arc::new(Book::with_clock(fake_now, kill::TOKEN_TTL_MS)),
+    };
+    set_now(1000);
+    let p = portkill::reply(&eng, "kill.prepare", &json!({ "port": 8090 })).unwrap();
+    // 同 pid 多行只发一枚票(去重);两 pid = 两票。
+    assert_eq!(p["tokenIssued"], json!(2), "{p}");
+    assert_eq!(p["rows"].as_array().unwrap().len(), 2);
+    let tok = p["rows"][0]["confirmToken"].as_str().unwrap().to_string();
+    let v = portkill::reply(&eng, "kill.execute", &json!({ "token": tok })).unwrap();
+    assert_eq!(v["ok"], json!(true));
+    let kills = killer.kills.lock().unwrap();
+    assert_eq!(kills.len(), 1, "每次 execute 至多结束一个进程");
+    assert_eq!(kills[0].pid, p["rows"][0]["pid"]);
+    drop(kills);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn kill_verbs_without_seams_refuse_with_lists_not_fake_results() {
+    // 全未接:state_root 缺 → fail-closed 拒 + 缺件清单(不猜任何目录)。
+    let eng = Engine::detached();
+    let v = portkill::reply(&eng, "kill.prepare", &json!({ "port": 8090 })).unwrap();
+    assert_eq!(v["stage"], "unwired");
+    assert_eq!(v["tokenIssued"], json!(false));
+    assert!(v["missing"].as_array().unwrap().len() >= 3);
+    // 闸开、接缝缺:killer 缺 → 同一形态(拒,不产假票)。
+    let dir = gate_dir("noseam", Some(CAP_ON), Some(MASTER_ON));
+    let eng2 = Engine {
+        probe: Some(Arc::new(FixedProbe {
+            outcome: Ok(view(
+                "occupied",
+                vec![occ("TCP", owner_full(5, "x.exe", "C:\\x.exe"))],
+                vec![],
+            )),
+        })),
+        killer: None,
+        state_root: Some(dir.clone()),
+        book: Arc::new(Book::with_clock(fake_now, kill::TOKEN_TTL_MS)),
+    };
+    set_now(1000);
+    let v2 = portkill::reply(&eng2, "kill.prepare", &json!({ "port": 8090 })).unwrap();
+    assert_eq!(v2["stage"], "unwired");
+    assert!(v2["unwired"].as_str().unwrap().contains("KillExec"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn token_argument_walks_the_same_injection_gate() {
+    let (eng, _k, dir) = kill_engine(
+        "inject",
+        Some(CAP_ON),
+        Some(MASTER_ON),
+        live_child(4242),
+        receipt_ended(4242),
+    );
+    // 非十六进制/超长/形状错的 token 一律拒,拒语不回显载荷(同端口参数的纪律)。
+    for bad in [
+        json!("80; Get-Process"),
+        json!("ff`n"),
+        json!("\"abc\""),
+        json!(1234),
+        json!("zz"),
+        json!("a".repeat(65)),
+        json!(null),
+    ] {
+        let e = portkill::reply(&eng, "kill.execute", &json!({ "token": bad }))
+            .expect_err(&format!("token 白名单漏放行: {bad}")[..]);
+        assert!(!e.contains(';') && !e.contains('`'), "拒语回显载荷: {e}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cancel_voids_without_gate_and_query_channel_stays_kill_free() {
+    let (eng, _k, dir) = kill_engine(
+        "cancel",
+        Some(CAP_ON),
+        Some(MASTER_ON),
+        live_child(4242),
+        receipt_ended(4242),
+    );
+    let tok = issued_token(&prepare(&eng));
+    assert_eq!(
+        portkill::reply(&eng, "kill.cancel", &json!({ "token": tok })).unwrap()["voided"],
+        json!(true)
+    );
+    assert_eq!(execute(&eng, &tok, None)["outcome"], "unknown");
+    std::fs::remove_dir_all(dir).unwrap();
+
+    // 查询通道最严口径:port.query / port.sensitivity 的下发里连 "kill" 字样都不许有
+    // (plan 例外:它是两档共用的说明书,kill 命名空间如实在册)。
+    let (eng2, _k2, dir2) = kill_engine(
+        "clean",
+        Some(CAP_ON),
+        Some(MASTER_ON),
+        live_child(4242),
+        receipt_ended(4242),
+    );
+    for method in ["port.query", "port.sensitivity"] {
+        let v = portkill::reply(&eng2, method, &json!({ "port": 8090 })).unwrap();
+        let text = v.to_string().to_lowercase();
+        for banned in ["kill", "查杀", "强杀", "token"] {
+            assert!(
+                !text.contains(banned),
+                "{method} 的查询通道混入了执行字样「{banned}」"
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir2).unwrap();
+}
+
+#[test]
+fn prepare_on_vacant_port_says_confirmed_idle_not_generic_empty() {
+    // 执行档同样不许合并两事实:确证空闲的 prepare 话术必须说"确证没有占用",
+    // 而不是与"有占用但都不可结束"共用一句含糊话。
+    let dir = gate_dir("vacant", Some(CAP_ON), Some(MASTER_ON));
+    let killer = FakeKiller::new(live_child(1), receipt_ended(1));
+    let prober = Arc::new(FixedProbe {
+        outcome: Ok(view("vacant", vec![], vec![])),
+    });
+    let eng = Engine {
+        probe: Some(prober),
+        killer: Some(killer),
+        state_root: Some(dir.clone()),
+        book: Arc::new(Book::with_clock(fake_now, kill::TOKEN_TTL_MS)),
+    };
+    set_now(1000);
+    let v = portkill::reply(&eng, "kill.prepare", &json!({ "port": 8090 })).unwrap();
+    assert_eq!(v["verdict"], "vacant");
+    assert_eq!(v["tokenIssued"], json!(0));
+    assert!(v["says"].as_str().unwrap().contains("确证没有占用"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn probe_failure_tier_never_masquerades_as_deny_list_or_gone() {
+    // 与主会话对齐的新增档(2026-12-07):`probe_target` 报 AccessDenied 这类**故障**
+    // 走 probe_error —— 屏上话术必须同时远离"被永久拒杀"与"已不存在"两句假话,
+    // 且引擎原话逐字在场(需要提权这件事要能看见,不许被折叠)。
+    let denied_like = LiveProbe {
+        present: false,
+        visible: false,
+        name: None,
+        image_path: None,
+        started_at_ms: None,
+        deny: None,
+        probe_error: Some(
+            "pid 4321 权限不足,无法打开进程句柄(需要以管理员权限运行):code=0x00000005".to_string(),
+        ),
+    };
+    // prepare:该 row 不发票,话术点名"权限/故障档,不是名单也不是已退出"。
+    let dir = gate_dir("perr", Some(CAP_ON), Some(MASTER_ON));
+    let killer = FakeKiller::new(denied_like.clone(), receipt_ended(4242));
+    let prober = Arc::new(FixedProbe {
+        outcome: Ok(view(
+            "occupied",
+            vec![occ("TCP", owner_denied(4321, "svc.exe"))],
+            vec![],
+        )),
+    });
+    let eng = Engine {
+        probe: Some(prober),
+        killer: Some(killer.clone()),
+        state_root: Some(dir.clone()),
+        book: Arc::new(Book::with_clock(fake_now, kill::TOKEN_TTL_MS)),
+    };
+    set_now(1000);
+    let p = portkill::reply(&eng, "kill.prepare", &json!({ "port": 8090 })).unwrap();
+    assert_eq!(p["rows"][0]["killable"], json!(false));
+    assert_eq!(
+        p["rows"][0]["isProtected"],
+        json!(false),
+        "故障不许冒充名单命中"
+    );
+    let says = p["rows"][0]["says"].as_str().unwrap();
+    assert!(
+        says.contains("权限/故障档") && says.contains("不是名单也不是已退出"),
+        "{says}"
+    );
+    assert!(p["rows"][0]["confirmToken"].is_null());
+    std::fs::remove_dir_all(dir).unwrap();
+
+    // execute:带 probe_error 的实况把已烧票的票打回 identity_unavailable,
+    // 原话在 probeError 字段逐字在场,且不与 aborted_identity/gone 话术互混。
+    let (mut eng2, _k2, dir2) = kill_engine(
+        "perr2",
+        Some(CAP_ON),
+        Some(MASTER_ON),
+        live_child(4242),
+        receipt_ended(4242),
+    );
+    let tok = issued_token(&prepare(&eng2));
+    let swapped = FakeKiller::new(denied_like, receipt_ended(4242));
+    eng2.killer = Some(swapped.clone());
+    let v = execute(&eng2, &tok, None);
+    assert_eq!(v["stage"], "identity_unavailable");
+    assert_eq!(
+        v["probeError"].as_str().unwrap(),
+        "pid 4321 权限不足,无法打开进程句柄(需要以管理员权限运行):code=0x00000005"
+    );
+    let s = v["says"].as_str().unwrap();
+    assert!(
+        s.contains("不是名单拒杀") && s.contains("不是没人占用"),
+        "{s}"
+    );
+    assert!(!s.contains("已不存在"), "故障档话术混进了 gone 的说法:{s}");
+    assert_eq!(v["tokenConsumed"], json!(true));
+    // 真断言:接缝收到过**零次** kill —— 故障档必须零动作。
+    assert_eq!(swapped.kills.lock().unwrap().len(), 0);
+    std::fs::remove_dir_all(dir2).unwrap();
 }

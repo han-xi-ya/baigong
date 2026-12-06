@@ -17,9 +17,9 @@
 //!
 //! # 取数路线(裁决全文与实测代价在交付汇报,这里只落结论)
 //! 旧仓查询 = iphlpapi 扩展表(`../hanxi/internal/platform/windows/port.go:16-29`),
-//! 百工引擎侧同路线已实装并判死于 `bg-win32/src/nettab.rs`(16 条离线+真机只读判据);
-//! 本 crate 侧只有声明与投影 —— bg-modules 不许 unsafe(gate 实测),所以 `mod.rs` 挂
-//! `PortProbe` 注入缝,装配根接引擎(照 sysinfo 接线点 1 的同一条待裁依赖边)。
+//! 百工引擎侧同路线已实装并有判据(`bg-win32/src/nettab.rs`,16 条离线+真机只读全绿);
+//! 本 crate 侧只有声明与投影 —— bg-modules 不许 unsafe(gate 实测)且按 2026-12-07 裁决
+//! **不依赖 bg-win32**,所以 `mod.rs` 挂 `PortProbe` 注入缝,取数件住装配根(缝形同 sysinfo)。
 
 use crate::registry::{CatalogEntry, KindTag};
 
@@ -69,6 +69,27 @@ pub const FORBIDDEN_DECLARATIONS: &[&str] = &[
 /// 属执行档选靶的前置视图(D57a 第④档"先扫后杀"流程的第一半),本档任务书面只有
 /// "给定端口→占用者",不顺手扩面;要立它另批。
 pub const QUERY_VERBS: &[&str] = &["port.query", "port.plan", "port.sensitivity"];
+
+/// 执行档动词(D57a ④,机主已批准整个 portkill):**二段式是唯一通路** ——
+/// `kill.prepare` 只读侦察 + 发一次性令牌(无杀伤力),`kill.execute` 消费令牌 +
+/// 实况三指纹复核后才经 `KillExec` 接缝动手,`kill.cancel` 作废(机主即时权利,不过闸)。
+/// **裸 `kill`/`terminate`/`kill_elevated` 不存在为方法**(判据:精确名必须吃
+/// unknown-method 拒),单步旁路在协议形状层面就不存在。
+pub const EXEC_VERBS: &[&str] = &["kill.prepare", "kill.execute", "kill.cancel"];
+
+/// kill 侧接线状态(unwired 回执数据源;与 `facts::WIRING_ITEMS` 的查询侧互补)。
+/// **2026-12-07 主会话已落地**(TerminateKiller 适配器 + wire_native 三枚注入 +
+/// native_wiring 真机判据在场):本表保留为**防御档**内容(unwired 回执仍会引用它,
+/// 正常装配下不再出现;条目文本与已接状态同源,不在别处抄第二份)。
+pub const KILL_WIRING_ITEMS: &[&str] = &[
+    "已接(装配根 bootstrap::TerminateKiller,2026-12-07):KillExec 两方法 = probe_target+KillGate 的 LiveProbe 投影 / terminate_target 单目标档的 KillReceipt 投影",
+    "已接(装配根 wire_native,2026-12-07):set_killer / set_gate_state_root(= Core.state_root;capswitch 两份授权档所在)与 set_probe 三枚同注,返回值判 1 生效",
+    "PortProbe(查询档接缝)已由装配根 bootstrap::NettabProbe 注入(离线三条 + 真机自靶绿):本缺件档为防御形态,正常装配下不再出现",
+];
+
+pub fn decl_wiring_missing() -> &'static [&'static str] {
+    KILL_WIRING_ITEMS
+}
 
 /// 注入面端口参数白名单(照 `apppackage.rs` 的"字符白名单当场拒"口径,任务书点名档)。
 /// JSON 数字:必须是无小数的整数(serde `as_u64` 天然拒浮点/负数),界 1..=65535。
@@ -158,7 +179,8 @@ pub struct NativeDecl {
     pub description_full: &'static str,
     /// hanxi `catalog.go:399` Permissions 空表(执行档的 PermKillProcess 不在本档)。
     pub permissions: &'static [&'static str],
-    /// 执行档归属声明:本档**没有**的三件事,第④档进场时必须带着批准原文来改这里。
+    /// 执行档边界声明(D57a ④ 已按批准进场:协议在 kill.rs,效果仍隔双闸+令牌;
+    /// 这里写的是**永不进本家**的四件事,防后批顺手扩面)。
     pub execute_reserved: &'static str,
 }
 
@@ -186,7 +208,7 @@ pub static DECL: std::sync::LazyLock<NativeDecl> = std::sync::LazyLock::new(|| {
     nav_order: facts::NAV_ORDER,
     description_full: facts::HANXI_DESCRIPTION,
     permissions: PERMISSIONS,
-    execute_reserved: "本档无：结束进程全族与提权确认面（hanxi service.go:139-258 的九动作与两权限位全部留档不投影）；第④档进场须携 D57a 批准原文来改本声明与接线，不是绕过 FORBIDDEN_DECLARATIONS",
+    execute_reserved: "执行档（④）已按二段式落方言层：kill.prepare/execute/cancel（kill.rs）；真杀伤仍隔双闸（capswitch Portkill：grants 显式 true ∧ destructive 总闸开）+ 一次性令牌 + 实况三指纹复核 + 拒杀名单按实况再判。本家不声明：连坐子孙、跨权限通道、任何预豁免位、单步旁路动词",
 }
 });
 

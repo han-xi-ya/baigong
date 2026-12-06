@@ -3230,6 +3230,225 @@ fn sweep_other_versions(dir: &std::path::Path, module: &str, keep_prefix: &str) 
     }
 }
 
+// ── 自建轨道取数通道注入(D57a/D59;装配根特权)────────────────────────────
+//
+// 为什么在这里而不是方言层:`xtask/src/gate.rs` 的层表**不允许** `bg-modules → bg-win32`
+// (裁决:方言层只交判据与形状,取数件住装配根,经注入的接缝进来)。所以
+// `bg_win32::nettab` 只能被装配根包一层再递给 `portkill::set_probe`。
+// 未注入时 `port.query` 回的是**缺件清单**(不是空结果),屏上看得见"没接"这件事 ——
+// 接上之后这条诚实路径仍然保留,判据 `unwired_is_never_vacant` 钉着两者不许互折。
+
+/// `bg_win32::nettab::query_port` → `portkill::ReportView` 的投影件。
+///
+/// **这一层只做搬运,不做判断**:三态(verdict)、尽力清单明细、话术串全部来自
+/// `bg-win32` 的单源(`Outcome::says` / `OwnerTier::says` / `Route::label`),
+/// 适配层一个字都不重写 —— 重写就是第二套话术(档案 #2 那一族)。
+pub struct NettabProbe;
+
+impl bg_modules::portkill::PortProbe for NettabProbe {
+    fn query(&self, port: u16) -> Result<bg_modules::portkill::ReportView, String> {
+        let outcome = bg_win32::nettab::query_port(port).map_err(|e| e.to_string())?;
+        Ok(project_view(&outcome))
+    }
+}
+
+/// 投影本体(**纯函数**:syscall 进不来,判据就能离线吃构造样本)。
+/// `NettabProbe::query` 只剩"取数 → 调它",所以屏上看到的东西与判据验的是同一段代码。
+pub fn project_view(outcome: &bg_win32::nettab::Outcome) -> bg_modules::portkill::ReportView {
+    use bg_win32::nettab::{Outcome, OwnerTier};
+    {
+        let (verdict, failed) = match outcome {
+            Outcome::Vacant => ("vacant", Vec::new()),
+            Outcome::Occupied(_) => ("occupied", Vec::new()),
+            Outcome::Partial { failed, .. } => (
+                "partial",
+                failed
+                    .iter()
+                    .map(|f| (f.route.label(), f.detail.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+        };
+        let occupants = outcome
+            .occupants()
+            .iter()
+            .map(|o| bg_modules::portkill::OccupantView {
+                proto: o.proto.as_str(),
+                family: o.family.as_str(),
+                local_ip: o.local_ip.clone(),
+                state: o.state_label(),
+                remote_ip: o.remote_ip.clone(),
+                remote_port: o.remote_port,
+                owner: bg_modules::portkill::OwnerView {
+                    pid: o.owner.pid,
+                    // 档位键单源在 `portkill::facts::OWNER_TIER_KEYS`,这里只投影不改写话术;
+                    // `says()` 原样带出(`OwnerTier::says` 的整句),方言不重写。
+                    tier: match o.owner.tier {
+                        OwnerTier::Full => "full",
+                        OwnerTier::Reserved => "reserved",
+                        OwnerTier::Denied => "denied",
+                        OwnerTier::Gone => "gone",
+                    },
+                    name: o.owner.name.clone(),
+                    // 镜像路径只上屏、不进日志:日志面走 `Occupant::safe_log_line`(无路径)。
+                    image_path: o.owner.image_path.clone(),
+                    // 换算单源在引擎侧(`nettab::unix_ms`):适配层自己再写一次
+                    // `duration_since` 就是第二套时刻口径(档案 #2)。
+                    started_at_ms: o.owner.started_at.and_then(bg_win32::nettab::unix_ms),
+                    tier_says: o.owner.tier.says(),
+                },
+            })
+            .collect();
+        bg_modules::portkill::ReportView {
+            verdict,
+            occupants,
+            failed_routes: failed,
+            says: outcome.says(),
+        }
+    }
+}
+
+/// `bg_win32::terminate` → `portkill::kill::KillExec` 的适配件(第④档的杀伤半边)。
+///
+/// 三指纹复核、能力总闸、令牌消费、拒杀名单再判**全在方言层做完**才走到这里
+/// (裁决:方言交判据与形状,装配根只提供引擎件),所以这一层只做两件事:
+/// ① 把令牌快照拼成 `TargetInfo` 交 `terminate_target`;② 把 `TerminateReport` 原样投影成
+/// `KillReceipt`。**这里不判定任何事、不写任何话术** —— 写了就是第二套杀伤判据。
+pub struct TerminateKiller;
+
+impl bg_modules::portkill::kill::KillExec for TerminateKiller {
+    fn probe(&self, pid: u32) -> bg_modules::portkill::kill::LiveProbe {
+        use bg_modules::portkill::kill::LiveProbe;
+        use bg_win32::terminate::{probe_target, Presence, TerminateError};
+        let info = match probe_target(pid) {
+            Ok(info) => info,
+            // `NotFound` 是**真 gone 档**:present/visible 双假、`probe_error` 留 None ——
+            // 给它挂一个错误串就是把"没人"说成"读不到"(§0 不许谎报)。
+            Err(TerminateError::NotFound { .. }) => {
+                return LiveProbe {
+                    present: false,
+                    visible: false,
+                    name: None,
+                    image_path: None,
+                    started_at_ms: None,
+                    deny: None,
+                    probe_error: None,
+                };
+            }
+            // 其余档(AccessDenied / Win32 / Unsupported):故障就是故障。
+            // **走 `probe_error` 这一位,不借 `deny` 那条道** —— `deny` 的语义是"命中永久拒杀名单",
+            // 把"句柄打不开"混进去就是把故障说成名单(档案 #25/#28 那一族)。
+            // 方言侧判据:`portkill_spec.rs::probe_failure_tier_never_masquerades_as_deny_list_or_gone`。
+            Err(e) => {
+                return LiveProbe {
+                    present: false,
+                    visible: false,
+                    name: None,
+                    image_path: None,
+                    started_at_ms: None,
+                    deny: None,
+                    probe_error: Some(e.to_string()),
+                };
+            }
+        };
+        LiveProbe {
+            present: !matches!(info.presence, Presence::Gone),
+            visible: !matches!(info.presence, Presence::Gone | Presence::Denied)
+                && info.image_path.is_some(),
+            name: (!info.name.is_empty()).then(|| info.name.clone()),
+            image_path: info.image_path.clone(),
+            // 换算单源在引擎侧(`nettab::unix_ms`):适配层自己再写一次
+            // `duration_since` 就是第二套时刻口径(档案 #2)。
+            started_at_ms: info.started_at.and_then(bg_win32::nettab::unix_ms),
+            // 五档各是各的文案,Display 原话整句带上屏(方言层不折叠,这里也不改写)。
+            // **不在这里再跑一遍 `KillGate::check`**:`probe_target` 内部已经查过、
+            // 把结果落在 `info.denied` 里;查第二遍就是两套判据,两边可能给出两个答案。
+            deny: info.denied.as_ref().map(|d| d.to_string()),
+            probe_error: None,
+        }
+    }
+
+    fn kill(
+        &self,
+        req: &bg_modules::portkill::kill::KillRequest,
+    ) -> bg_modules::portkill::kill::KillReceipt {
+        use bg_modules::portkill::kill::{KillReceipt, MODES};
+        use bg_win32::terminate::{terminate_target, TargetInfo, TerminateMode};
+        let mode = if req.mode == MODES[1] {
+            TerminateMode::Immediate
+        } else {
+            TerminateMode::GracefulThenForce {
+                grace_ms: req.grace_ms,
+            }
+        };
+        // 令牌快照 → 目标身份。**`denied` 填 None**:引擎闸 1 按实况重查名单,
+        // 不采信入参里那份(把快照的"没拒"当今天的"没拒"就是 PID 复用那一族)。
+        let token = TargetInfo {
+            pid: req.pid,
+            name: req.name.clone(),
+            image_path: req.image_path.clone(),
+            started_at: req
+                .started_at_ms
+                .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms)),
+            parent_pid: None,
+            siblings_with_same_name: Vec::new(),
+            descendants: Vec::new(),
+            presence: bg_win32::terminate::Presence::Alive,
+            top_windows: 0,
+            denied: None,
+            identity_notes: Vec::new(),
+        };
+        match terminate_target(&token, mode, req.actor) {
+            Ok(r) => KillReceipt {
+                acted: true,
+                stage: r.stage.label().to_string(),
+                posted_windows: r.posted_windows as u32,
+                waited_ms: r.waited_ms,
+                ended: r.ended.clone(),
+                forced: r.forced.clone(),
+                survivors: r.survivors.iter().map(|s| s.pid).collect(),
+                failures: r
+                    .failures
+                    .iter()
+                    .map(|(pid, why)| format!("pid {pid}: {why}"))
+                    .collect(),
+                why: None,
+            },
+            Err(e) => KillReceipt {
+                acted: false,
+                // 拒手档:引擎错误 Display 原话进 `why`,stage 只给短码
+                // (`engine_refused` 不是五枚 stage label 之一,方言层据此知道这不是动作回执)
+                stage: "engine_refused".to_string(),
+                posted_windows: 0,
+                waited_ms: 0,
+                ended: Vec::new(),
+                forced: Vec::new(),
+                survivors: Vec::new(),
+                failures: Vec::new(),
+                why: Some(e.to_string()),
+            },
+        }
+    }
+}
+
+/// 自建轨道的接线口:装配根在注册表起来之后、dispatch 起来之前调一次。
+///
+/// 返回"本次真正生效的注入数",调用方把它写进启动日志 —— 接线态是**可观测事实**,
+/// 不是靠读代码猜的(重复注入 `set_probe` 会返回 `false`,那种情况必须看得见)。
+pub fn wire_native(state_root: &std::path::Path) -> usize {
+    let mut wired = 0usize;
+    if bg_modules::portkill::set_probe(Arc::new(NettabProbe)) {
+        wired += 1;
+    }
+    if bg_modules::portkill::set_killer(Arc::new(TerminateKiller)) {
+        wired += 1;
+    }
+    // 杀伤总闸与能力开关都从 state/<...>.json 读(`capswitch`),路径只有装配根拿得到
+    if bg_modules::portkill::set_gate_state_root(state_root.to_path_buf()) {
+        wired += 1;
+    }
+    wired
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3951,5 +4170,102 @@ mod tests {
             assert!(root.join(n).exists(), "{n} 不许被清");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ── 自建轨道投影件(装配根 → 方言层)────────────────────────────────
+    // 这三条不吃 syscall,吃的是构造样本:`project_view` 是纯函数,屏上那条路判据也走得动。
+
+    fn occ(
+        pid: u32,
+        tier: bg_win32::nettab::OwnerTier,
+        started: Option<std::time::SystemTime>,
+    ) -> bg_win32::nettab::Occupant {
+        bg_win32::nettab::Occupant {
+            port: 443,
+            proto: bg_win32::nettab::Proto::Tcp,
+            family: bg_win32::nettab::Family::V4,
+            local_ip: "0.0.0.0".to_string(),
+            state: Some(bg_win32::nettab::TcpState::Listen),
+            remote_ip: None,
+            remote_port: None,
+            owner: bg_win32::nettab::Owner {
+                pid,
+                tier,
+                name: Some("svc.exe".to_string()),
+                image_path: Some("C:\\Windows\\System32\\svc.exe".to_string()),
+                started_at: started,
+            },
+        }
+    }
+
+    #[test]
+    fn project_view_carries_single_source_verdict_and_says() {
+        use bg_win32::nettab::Outcome;
+        let v = project_view(&Outcome::Vacant);
+        assert_eq!(v.verdict, "vacant");
+        assert!(v.occupants.is_empty() && v.failed_routes.is_empty());
+        // 话术逐字来自 bg-win32 单源,适配层一个字没重写(重写就是第二套话术)
+        assert_eq!(
+            v.says,
+            "四条表源(TCP/UDP × IPv4/IPv6)全部读取成功,没有任何行占用该端口"
+        );
+
+        let v = project_view(&Outcome::Occupied(vec![occ(
+            4,
+            bg_win32::nettab::OwnerTier::Full,
+            None,
+        )]));
+        assert_eq!(v.verdict, "occupied");
+        assert_eq!(v.says, "1 条占用记录");
+        assert_eq!(v.occupants.len(), 1);
+        let o = &v.occupants[0];
+        assert_eq!((o.proto, o.family, o.state), ("TCP", "IPv4", "LISTEN"));
+        assert_eq!(o.owner.tier, "full");
+        assert_eq!(o.owner.tier_says, bg_win32::nettab::OwnerTier::Full.says());
+        // 取不到启动时刻就留 None,不许折成 0(0 是"1970 年"这句话,不是"不知道")
+        assert_eq!(o.owner.started_at_ms, None);
+    }
+
+    #[test]
+    fn project_view_keeps_partial_routes_and_all_owner_tiers() {
+        use bg_win32::nettab::{Outcome, OwnerTier, Route, RouteFailure};
+        let v = project_view(&Outcome::Partial {
+            occupants: vec![occ(7, OwnerTier::Denied, None)],
+            failed: vec![RouteFailure {
+                route: Route::UdpV6,
+                detail: "拒绝访问(5)".to_string(),
+            }],
+        });
+        assert_eq!(v.verdict, "partial");
+        assert_eq!(v.occupants.len(), 1, "尽力清单不许因为一路失败就被丢掉");
+        assert_eq!(
+            v.failed_routes,
+            vec![("UDP/IPv6", "拒绝访问(5)".to_string())],
+            "路名逐字用 Route::label,不另立一套"
+        );
+        assert!(v.says.contains("尽力清单 1 条") && v.says.contains("空清单也不代表没人占用"));
+
+        for (tier, key) in [
+            (OwnerTier::Full, "full"),
+            (OwnerTier::Reserved, "reserved"),
+            (OwnerTier::Denied, "denied"),
+            (OwnerTier::Gone, "gone"),
+        ] {
+            let v = project_view(&Outcome::Occupied(vec![occ(1, tier, None)]));
+            assert_eq!(v.occupants[0].owner.tier, key);
+            assert_eq!(v.occupants[0].owner.tier_says, tier.says());
+            assert!(
+                bg_modules::portkill::facts::OWNER_TIER_KEYS.contains(&key),
+                "{key} 必须在方言层的档位键表里"
+            );
+        }
+    }
+
+    #[test]
+    fn project_view_converts_started_at_to_epoch_ms() {
+        use bg_win32::nettab::{Outcome, OwnerTier};
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_123);
+        let v = project_view(&Outcome::Occupied(vec![occ(9, OwnerTier::Full, Some(at))]));
+        assert_eq!(v.occupants[0].owner.started_at_ms, Some(1_700_000_000_123));
     }
 }

@@ -16,8 +16,9 @@
 //!   - ⇒ 任务书"A 路 PowerShell = 照旧仓"的前提被证伪:**旧仓的查询就是 iphlpapi(B 路)**,
 //!     裁决与逐条代价见交付汇报;百工引擎侧落点 `bg-win32/src/nettab.rs`。
 //! - 百工侧引擎现状(同日实测):`nettab.rs` 解析/取数两层 + `tests/nettab.rs` 16 条判据
-//!   (含真机只读三条)全绿;`bg-modules/Cargo.toml` **无 bg-win32 依赖**(sysinfo 交付已把
-//!   这条边进 gate 边表、口径待裁,本家共用同一条待加依赖行)。
+//!   (含真机只读三条)全绿;主会话 2026-12-07 裁决:`bg-modules → bg-win32` **依赖边已从
+//!   gate 边表删除**——方言层只交判据与形状,取数件住装配根,经注入的 `PortProbe` 接缝进来
+//!   (机器可验;本家已按该形制交付,见 `mod.rs` 头注)。
 
 // ───────────────────────────── 旧仓身份与话术出处 ─────────────────────────────
 
@@ -106,6 +107,17 @@ pub const TRUTH_DISCIPLINE: &str =
 /// 回报大小有限重试(122,上限 `:29` = 4 次),到顶如实报错不静默降级。
 pub const PROBE_DISCIPLINE: &str = "表源失败一律上抛错误码，绝不伪装成“系统无连接”";
 
+/// **Denied 档真机补测法**(已交主会话排真机验收清单;判据面今天只钉了码映射与话术表,
+/// 真机样本在单用户常态下拿不到,这是登记过的缺口不是漏测):
+/// ① 造第二属主进程:在辅账号会话里起任一监听(如 `runas /user:<辅账号> python -m http.server 8090`,
+/// 或切换用户登录后随便起个服务);
+/// ② 主会话(普通权限)对该端口跑一次 `portkill::reply(port.query, {"port":8090})`
+/// (或引擎直调 `bg_win32::nettab::query_port(8090)`);
+/// ③ 验收断言:该行 `ownerTier == "denied"`、`processName` 有快照回填基名、
+/// `imagePath/startedAtMs == null`、`ownerSays` 含「在场」与「权限」两词,
+/// 且结果档位是 `occupied`(不是 `vacant`,也不是 `unreadable`)。
+pub const REAL_DENIED_HOWTO: &str = "第二登录会话起监听 → 普通权限查该端口 → 断言 tier=denied、基名回填、路径/时刻 null、话术含在场+权限、档位仍 occupied";
+
 /// 结果档位键(单源 `bg_win32::nettab::Outcome` 的对外投影键;`unwired` 是方言层
 /// 取数件未接线的第五态,它**不是**结果,是接线状态)。
 pub const VERDICT_KEYS: &[&str] = &["vacant", "occupied", "partial", "unreadable"];
@@ -127,11 +139,19 @@ pub const SCREEN_NEEDS_PATH: &str = "屏上要点名“是哪个程序”，路�
 
 // ───────────────────────────── 接线状态(2026-12-07 实测) ─────────────────────────────
 
-/// 本档缺的接线件(一次列齐;`port.query` 未接线时如实回缺件,不给空表)。
+/// 本档还缺的接线件(一次列齐;`port.query` 未接线时如实回缺件,不给空表。
+/// **2026-12-07 主会话裁决更新**:`pub mod portkill;`/registry 计数/host_view 假目录/
+/// dispatch_offline/terminate_action 过滤均已由主会话落地;`bg-modules → bg-win32`
+/// **依赖边已从 gate 边表删除**(裁决:方言层只交判据与形状,取数件住装配根,经注入的
+/// `Source`/`PortProbe` 接缝进来,机器可验)——**不要再提加依赖行**)。
+/// **装配根读数入口(屏上"未接线"顺着这里找)**:`bg-app/src/bootstrap.rs` 的
+/// `wire_native(state_root)` 一次注满 `set_probe`/`set_killer`/`set_gate_state_root`
+/// 三枚(OnceLock 语义:重复注入 false),**返回本次生效数进启动日志 `native_wired`**
+/// ——日志里 `native_wired=3` = 全接;小于 3 就是有人漏注,屏上缺件回执说的就是它。
 pub const WIRING_ITEMS: &[&str] = &[
-    "bg-modules/Cargo.toml 加 bg-win32 依赖(与 sysinfo 待裁的同一条边,gate.rs:20-23 边表已允许)",
-    "bg-app/bootstrap.rs 装配 PortProbe:适配器把 bg_win32::nettab::Outcome/Owner 投影成 report 的 JSON 形,再 set_probe 注入",
-    "bg-modules/src/lib.rs 的 pub mod portkill; + registry.rs 计数与名单(§6.5 固定动作清单)",
+    "已接(装配根 bootstrap::NettabProbe,2026-12-07):bg_win32::nettab::query_port → ReportView 投影由 `bg-app/src/bootstrap.rs` 落地,`set_probe` 已注入;`bg-app/tests/native_wiring.rs` 自靶实测在场 —— 本条从欠账改记在案",
+    "留档/日志接线时只喂 Occupant::safe_log_line(无路径件)——imagePath 只随返回值上屏(待装配根接留档面时执行)",
+    "i:x-octagon 字形缺口裁决(见 ICON_TRACK_GAP):补字形或承认 i:box 回落(主会话已记档,待裁)",
 ];
 /// 引擎侧现成件(核对过签名与判据,不含"看着像"):
 pub const ENGINE_READY: &[&str] = &[
