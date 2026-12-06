@@ -371,6 +371,18 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 **"已实施"三问自查（本轮每一条都答了）**：实装了吗 / 谁在调用 / 有没有判据钉着。
 两条本轮新立的禁令已进 DECISIONS（D62 判据不许靠"算出来的坐标去点"、D63 能力授权区的形状）。
 
+**下一批第一件（envcheck `UpstreamProbe`，别按"顺手就能接"理解）**
+主会话 2026-12-07 13:20 取证：hanxi 的官网版本**不是 GitHub releases**，而是**每工具一套站点/API**——
+`dotnetversion/remote.go:20-21`（builds.dotnet.microsoft.com 的 release-metadata + 下载页）、
+`gitversion/remote.go:17`（git-scm.com/download/win）、`goversion/remote.go:16`（go.dev/dl/）、
+`javaversion/remote.go:17-18`（**api.adoptium.net/v3** API + adoptium.net 页）、
+`nodeversion/remote.go:18-20`（nodejs.org/dist/index.json）、`npmregistry/remote.go:19`（registry.npmjs.org）、
+`ompversion/remote.go:19`（omp.sh）+ `ompofficial/official.go:79`（github.com/can1357/oh-my-pi）、
+`pythonversion/remote.go:19-20`（devguide.python.org/versions + python.org/downloads/windows）。
+⇒ **`bg_artifact::fetch::releases_blocking(Source::Github)` 覆盖不了这一族**，别以为注一个 GitHub 源就完事；
+每套站点要各自的解析与"什么算正式版"口径（引擎侧 `parse_site_page` 是起点，不是答案）。
+`DiskProbe` 同理：目录表一手在 `../hanxi/internal/modules/envcheck/diskusage/`，照抄才算接。
+
 **本轮办结：sysinfo `Source` 适配器（主会话活）** —— 三条硬口径都落到代码里并有判据：
 ① 八段任何一段"枚举到 0 个对象"一律回 `Err(原因)` 而不是 `Ok(空表)`（`CentralProcessor` 零子键 /
    GPU 实例键无驱动描述 / 零活动显示器 / 零逻辑盘 / 零适配器 —— 五处都是这么写的，
