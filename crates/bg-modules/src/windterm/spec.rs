@@ -72,15 +72,19 @@ pub(crate) static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| 
     // 天然排除:x86_32 变体、Linux `.tar.gz`、Mac `.dmg`、1.x 旧形 `WindTerm.1.8.zip`、
     // `WindTerm_2.2.2_Windows_Portable.zip`(无架构段,2.2 止)、预发布资产名
     // `WindTerm_2.7.0_Prerelease_3_…`(见 [`facts::matches_hanxi_portable_regex`] 的收紧档)。
-    // **TODO(引擎,已列汇报)**:hanxi 的挑包是**两遍**(`version/remote.go:131-146`
-    // `findPortableAsset`:先"名字含 tag 版本"精确、再按形状兜底,原注「上游实测存在
-    // tag 2.6.0 挂 2.6.1 资产的修订重传,精确名不可作硬门」);百工 `AssetRule::pick`
-    // 是**单遍**且恒要求版本串在资产名里(`crates/bg-artifact/src/spec.rs:150-168`)
-    // ⇒ 错位的三条(2.3.0/2.4.0/2.6.0)在百工侧拿不到资产,只能装 2.5.0 与 2.7.0。
-    // 最小改动建议:`AssetRule::PortableZip` 增 `version_gate: Required|Preferred`
-    // (Preferred = 精确档落空后按纯形状兜第二遍),缺省 Required 保现状零差。
-    // 在那之前**不拿 min_version 冒充该闸**(那是功能断层语义),实况钉在
-    // `tests/windterm_spec.rs::version_gate_blocks_the_three_mismatched_tags`。
+    // **今天不解决,并把理由钉在这里(2026-12-07 主会话)**:hanxi 的挑包是**两遍**
+    // (`version/remote.go:131-146` `findPortableAsset`:先"名字含 tag 版本"精确、再按形状兜底,
+    // 原注「上游实测存在 tag 2.6.0 挂 2.6.1 资产的修订重传,精确名不可作硬门」)。
+    // 百工侧原来只有**单遍**且恒要求版本串在资产名里 ⇒ 错位的三条(2.3.0/2.4.0/2.6.0)
+    // 拿不到资产,只能装 2.5.0 与 2.7.0 —— 这条账**仍然挂着**。
+    // 为什么不给它开"两遍"档(`PortableZipBareName` 的第二遍只在**无通配符精确名**上走,
+    // 本家 pattern 带 `*` 因此走不到):本家的 pattern 是
+    // `WindTerm_*_Windows_Portable_x86_64.zip`,兜底会把
+    // `WindTerm_2.6.0_Prerelease_11_Windows_Portable_x86_64.zip` 这类**预发布资产选成稳定版**
+    // —— hanxi 靠 regex 的 `[\d.]+` 段天然挡掉(`remote.go:128-129`),引擎只有 glob,挡不住。
+    // 判据 `mixed_prerelease_asset_under_a_stable_tag_is_the_hole_to_watch` 钉的就是这个缺口。
+    // ⇒ 正解是引擎侧新增一枚**资产名收紧位**(等价 regex/版本相等闸),不是把硬门拆了;
+    // 也**不许拿 `min_version` 冒充该闸**(那是功能断层语义)。
     asset: AssetRule::PortableZip {
         pattern: facts::PORTABLE_PATTERN.into(),
     },

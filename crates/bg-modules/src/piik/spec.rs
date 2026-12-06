@@ -82,7 +82,10 @@ pub static SPEC: std::sync::LazyLock<Spec> = std::sync::LazyLock::new(|| {
     // server 侧运行时分发,与本机托管形态无关)**天然不被这枚 pattern 选中**
     // (hanxi `version/models.go:22-24`;实测 v2.9.0 资产矩阵里两枚同时在场)。
     // 与引擎的冲突(裸名 ⇒ pick 的版本段核验落空)已在本文件头注拦路石 2 登记。
-    asset: AssetRule::PortableZip {
+    // 裸名恒定 ⇒ 走**两遍**形制(第一遍要版本段、落空再按纯 glob 兜第二遍;
+    // 该形制的第二遍只在无通配符的精确名上走,见 `bg-artifact/src/spec.rs` 的 `PortableZipBareName`)。
+    // 单遍时代远程链恒回「无匹配资产」,本地导入是唯一能把东西装上的路。
+    asset: AssetRule::PortableZipBareName {
         pattern: facts::ASSET_NAME.into(),
     },
     layout: Layout {

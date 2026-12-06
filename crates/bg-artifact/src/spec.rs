@@ -96,6 +96,24 @@ pub enum AssetRule {
     PortableZip {
         pattern: String,
     },
+    /// **裸名恒定**的 zip 便携资产（名字里根本没有版本段）：`pick` 走两遍 ——
+    /// 先按「glob ∧ 名字含版本段」，落空再按纯 glob 兜第二遍。
+    ///
+    /// 为什么单开一个形制而不是改 `PortableZip` 的语义：绝大多数上游**恰恰靠"版本必须在名里"
+    /// 这条硬门避开「tag 与资产错位」**那一族（修订重传、多架构同名、beta 混在正式版里），
+    /// 放宽默认档 = 把所有人都暴露到错版风险；而加字段又要动全部在册 spec 的字面量
+    /// （今晚真踩过一次：整棵树红约 20 分钟、四家停摆）。
+    /// · piik：51/53 条 release 的资产名**恒定不含版本段** ⇒ 单遍恒回「无匹配资产」，
+    ///   远程下载链今天全哑，本地导入链是唯一能把东西装上的路。
+    ///
+    /// **第二遍只在"无通配符的精确名"上走**（`pick` 里当场判 `*`/`?`）。为什么：
+    /// 带 `*` 的 pattern 兜底会把 `WindTerm_2.6.0_Prerelease_11_…` 这类预发布资产选成稳定版
+    /// —— hanxi 侧靠 regex 的 `[\d.]+` 段天然挡掉，引擎只有 glob，挡不住。
+    /// ⇒ windterm 那三条 tag↔资产错位的账**不由这一档解决**：它需要引擎侧新增一枚
+    ///   资产名收紧位（等价的 regex/版本相等闸），而不是把硬门拆了。
+    PortableZipBareName {
+        pattern: String,
+    },
     Portable7z {
         pattern: String,
     },
@@ -158,6 +176,7 @@ impl AssetRule {
     pub fn pattern(&self) -> &str {
         match self {
             AssetRule::PortableZip { pattern }
+            | AssetRule::PortableZipBareName { pattern }
             | AssetRule::Portable7z { pattern }
             | AssetRule::PortableRar5 { pattern }
             | AssetRule::Msi { pattern }
@@ -187,11 +206,25 @@ impl AssetRule {
     ) -> Option<&'a super::fetch::Asset> {
         let pat = self.pattern();
         let const_asset = matches!(self, AssetRule::MsixConstAsset { .. });
+        // 裸名那一档:版本段从硬门降成优先(理由与**边界**见 `PortableZipBareName` 的注释)。
+        let bare_name = matches!(self, AssetRule::PortableZipBareName { .. });
         let ver = version.trim_start_matches('v').to_lowercase();
-        assets.iter().find(|a| {
+        // 第一遍的判据**一位都不许松**:它就是把"版本必须在名里"当防错版硬门的那一遍。
+        // `bare_name` 只允许打开第二遍(下面),绝不允许在第一遍里短路掉版本段——
+        // 短路过的写法实测会把 `piik-9.9.9-…` 选成 `2.9.0` 的资产(判据 ③ 当场抓住)。
+        match assets.iter().find(|a| {
             glob_match(pat, &a.name)
                 && (const_asset || ver.is_empty() || a.name.to_lowercase().contains(&ver))
-        })
+        }) {
+            Some(hit) => Some(hit),
+            // 第二遍只在**精确裸名**上走:pattern 里只要有 `*`/`?`,兜底就会把预发布/异架构
+            // 资产选成稳定版(引擎只有 glob,挡不住 hanxi 那条 regex 挡得住的东西)。
+            // 其它家落空就是"没有匹配资产",给它们兜底就是把错版说成正确(§0)。
+            None if bare_name && !pat.contains('*') && !pat.contains('?') => {
+                assets.iter().find(|a| glob_match(pat, &a.name))
+            }
+            None => None,
+        }
     }
 
     /// **包渠道形制的唯一取法**(缓存段名形状 + 精确名派生 + 回查版本补齐三件套的输入)。
@@ -1627,6 +1660,56 @@ impl Spec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn asset_a(name: &str) -> crate::fetch::Asset {
+        crate::fetch::Asset {
+            name: name.to_string(),
+            url: format!("https://x/{name}"),
+            browser: Some(format!("https://x/{name}")),
+            size: Some(1),
+            digest: None,
+        }
+    }
+
+    /// 裸名形制的两遍:**第一遍一位都不松**(版本段仍是硬门),只有落空才走第二遍;
+    /// 第二遍**只在无通配符的精确名上走**。这条判据是当场抓住实现错误的产物——
+    /// 第一版把 `bare_name` 短路进了第一遍,于是 `app-9.9.9.zip` 被选成 `2.9.0` 的资产。
+    #[test]
+    fn bare_name_variant_falls_back_only_after_a_strict_first_pass() {
+        let bare = AssetRule::PortableZipBareName {
+            pattern: "app.zip".to_string(),
+        };
+        // 顺序只能在"同一枚 glob 匹配多枚资产"时验 ⇒ 用带通配符的 pattern
+        let loose = AssetRule::PortableZipBareName {
+            pattern: "app-*.zip".to_string(),
+        };
+        let matrix = vec![asset_a("app-9.9.9.zip"), asset_a("app-2.9.0.zip")];
+        assert_eq!(
+            loose.pick(&matrix, "2.9.0").map(|x| x.name.clone()),
+            Some("app-2.9.0.zip".to_string()),
+            "第一遍必须优先精确命中版本段,不能被兜底抢先"
+        );
+        // 通配符 pattern ⇒ 第二遍关闭:落空就是落空,不兜
+        assert!(
+            loose.pick(&matrix, "3.0.0").is_none(),
+            "带 `*` 的 pattern 不许走兜底(兜了就会把预发布/异架构名选成稳定版)"
+        );
+        // 精确裸名 ⇒ 第二遍开:名字里没有版本段也能兜中
+        let only_bare = vec![asset_a("app.zip")];
+        assert_eq!(
+            bare.pick(&only_bare, "2.9.0").map(|x| x.name.clone()),
+            Some("app.zip".to_string()),
+            "裸名恒定资产的正路就是第二遍"
+        );
+        // 默认档(PortableZip)零差:同样的裸名仍然挑不中(放宽默认档会把所有家暴露到错版风险)
+        let strict = AssetRule::PortableZip {
+            pattern: "app.zip".to_string(),
+        };
+        assert!(
+            strict.pick(&only_bare, "2.9.0").is_none(),
+            "默认档不许被放宽"
+        );
+    }
 
     #[test]
     fn glob_matches_real_asset_shapes() {

@@ -657,33 +657,65 @@ fn only_state_changing_actions_claim_a_readable_receipt() {
 
 // ───────────────── 7. 版本面:裸名冲突、下限闸、两条轴不合并 ─────────────────
 
-/// **恒裸名 vs 选择核要求版本段在名里**:glob 那一半成立(pattern 全等命中裸名),
-/// 版本段那一半落空 ⇒ 远程下载链今天必回「无匹配资产」。判据用真资产矩阵跑真选择核,
-/// 不是抄注释;同时钉住"runtime 附件天然不选"(hanxi `version/models.go:22-24`)。
+/// **恒裸名 vs 选择核的版本段要求**:本家已换 `PortableZipBareName` 形制(两遍:先"glob ∧ 名字含版本段",
+/// 落空再按纯 glob 兜第二遍;第二遍只在**无通配符的精确名**上走)。
+/// 于是"裸名不含版本段"从**拦路石**变成"第二遍兜中"——这条判据跟着改口径,
+/// 同时保留"版本段那一半确实不在名字里"的证据(③)与"runtime 附件天然不选"(④)。
 #[test]
 fn bare_asset_name_defeats_pick_but_not_the_glob() {
     let sp = s();
     let assets = v290_assets();
-    // ① glob 命中:pattern 无星号 = 全等比对,裸名正中被选(hanxi remote.go:202 的 a.Name == assetName)
+    // ① 形制位必须是裸名全等,不许私自改成带版本段的假名
     assert!(
         matches!(
             &sp.asset,
-            AssetRule::PortableZip { pattern } if pattern.as_str() == facts::ASSET_NAME
+            AssetRule::PortableZipBareName { pattern } if pattern.as_str() == facts::ASSET_NAME
         ),
         "pattern 必须是裸名全等,不许私自改成带版本段的假名"
     );
-    // ② 但带版本号时无解 —— pick 要求版本段出现在名字里(bg-artifact/src/spec.rs:150-168)
-    assert!(
-        sp.asset.pick(&assets, "v2.9.0").is_none(),
-        "裸名不含版本段:引擎选择核今天挑不中任何资产(拦路石 2)"
-    );
-    assert!(
-        sp.asset.pick(&assets, "2.9.0").is_none(),
-        "剥不剥 v 都一样,版本段根本不在名里"
-    );
-    // ③ 版本段核验为空(即"只按 glob")时命中裸名,证明卡在版本那一半
-    let hit = sp.asset.pick(&assets, "").expect("glob 本身该命中裸名资产");
+    // ② 带版本号时**兜底命中**(2026-12-07 办结 §6.7 第 10 条的 piik 半边:
+    //    单遍时代这里恒 `None`,远程下载链全哑,本地导入是唯一能把东西装上的路)
+    let hit = sp
+        .asset
+        .pick(&assets, "v2.9.0")
+        .expect("裸名形制的第二遍该按纯 glob 兜中裸名资产");
     assert_eq!(hit.name, facts::ASSET_NAME);
+    assert!(
+        !hit.name.contains("2.9.0"),
+        "这条判据的意义就在这儿:命中的资产名**确实不含版本段**,靠的是兜底而不是巧合"
+    );
+    // ③ 两遍的**顺序**必须在同一枚 pattern 上验:本家 pattern 是精确裸名,
+    //    "带版本名的那枚"根本不 match 它 ⇒ 换一枚带通配符的 pattern 来钉顺序
+    //    (第一遍"glob ∧ 名字含版本段"必须优先于第二遍兜底)。
+    let both = bg_artifact::spec::AssetRule::PortableZipBareName {
+        pattern: "piik-*-windows-amd64.zip".to_string(),
+    };
+    let with_ver = vec![
+        asset("piik-9.9.9-windows-amd64.zip", None, None),
+        asset("piik-2.9.0-windows-amd64.zip", None, None),
+    ];
+    let first = both.pick(&with_ver, "2.9.0").expect("该命中带版本段的那枚");
+    assert_eq!(
+        first.name, "piik-2.9.0-windows-amd64.zip",
+        "两遍的顺序反了:第一遍(版本段精确)必须优先于兜底"
+    );
+    // ④ 版本段核验为空(即"只按 glob")时同样命中裸名
+    let hit2 = sp.asset.pick(&assets, "").expect("glob 本身该命中裸名资产");
+    assert_eq!(hit2.name, facts::ASSET_NAME);
+    // ④' **第二遍的边界**:pattern 里只要有通配符就不许兜底(否则预发布/异架构资产
+    //     会被选成稳定版 —— 引擎只有 glob,挡不住 hanxi 那条 regex 挡得住的东西)。
+    //     这里临时造一枚带 `*` 的同形制资产,直接钉引擎那条判据,不靠注释承诺。
+    let loose = bg_artifact::spec::AssetRule::PortableZipBareName {
+        pattern: "piik-*-windows-amd64.zip".to_string(),
+    };
+    let matrix = vec![
+        asset("piik-2.9.0_Prerelease_1-windows-amd64.zip", None, None),
+        asset(facts::ASSET_NAME, None, None),
+    ];
+    assert!(
+        loose.pick(&matrix, "2.9.9").is_none(),
+        "带通配符的 pattern 走了兜底第二遍:这一档会把预发布名选成稳定版"
+    );
     // ④ 同发布的 runtime 附件永不被选中:裸名全等比对它天然落空(hanxi models.go:22-24)
     let runtime_only = vec![asset(
         &format!("piik-87b06f2{}", facts::RUNTIME_ASSET_MARK),

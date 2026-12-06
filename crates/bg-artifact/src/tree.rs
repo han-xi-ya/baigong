@@ -244,7 +244,10 @@ impl<'a> Tree<'a> {
 
         let built = (|| -> Result<()> {
             match &self.spec.asset {
-                AssetRule::PortableZip { .. } => {
+                // 两种 zip 形制走同一条解包路:差别只在**资产选择**那一环
+                // (`AssetRule::pick` 的单遍/两遍),落位与解套完全同构 ⇒ 这里必须并档,
+                // 漏一支就会出现"选得到、解不了"的第三种谎话。
+                AssetRule::PortableZip { .. } | AssetRule::PortableZipBareName { .. } => {
                     unpack::unpack_zip(archive, &staging, cancel, disk)?;
                 }
                 AssetRule::Portable7z { .. } => return Err(Error::Tx("7z 链待波3".into())),
