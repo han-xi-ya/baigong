@@ -298,8 +298,13 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 - 全量：`cargo xtask check` **exit=0**（76 组 test result 全 ok，fmt/clippy 零告警）。
 
 **没做完的（如实，不宣称完成）**：
-1. **批 D 三家全部未开工**：frpc 多项目（hanxi 侧 1659 行，一夜做不完，硬做只留半截桩）、
-   A5 `Source::Channels`（openidea 的前置）、openidea 本体。
+1. **批 D 未开工**：frpc 多项目（hanxi 侧 1659 行，一夜做不完，硬做只留半截桩；百工侧 `frpc/mod.rs:33`
+   的 `projects.list` 仍是返回空表的桩，**全仓零消费点** ⇒ 屏上不会出现假数据,但也不算做完）、
+   A5 `Source::Channels`（`fetch.rs:189` 至今显式拒"暂无模块使用"）。
+   **纠正一处旧框架（档案 #41 同族:把四天前写的"前置"当现状）**：`openidea` 早在册且**不欠 A5** ——
+   它的 stable/nightly 用 `Source::Github` + prerelease 标签 + 雷达 StableOnly 就表达完了
+   （`openidea/spec.rs:1-6`，照 hanxi `remote.go:233-238` 口径），动作表里**零条 Unwired**。
+   所以待办清单里"openidea IDE（排在 A5 之后）"这条是错的，已删。
 2. **markeron 不许开工**：前置 A4 `msghost::encode_copydata` 仍未接线。
 3. **translucenttb 的装卸链今天全哑**：四处引擎硬编 + 方言闸按 id 点名（清单见 §6.7 与 `translucenttb/spec.rs` 头注）；
    在飞子任务 `TtbPrereqBatch` 正在打通这四处，**收口时未交付 ⇒ 未入库**，工作区里它改的文件不要当成果算。
