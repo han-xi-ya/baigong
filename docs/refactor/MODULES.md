@@ -971,11 +971,11 @@ kind=1/2 各走各位）；`lan`/`portscan` 的扫描动作今天没有 confirm 
 | 序 | 事项 | 现在卡在哪一格（实测/取证过的位置） | 第一件该做的事 |
 |---|---|---|---|
 | 1 | **markeron 的 drawing 奇偶账** | 信使件已接、钮已 Wired，但"标注态"仍是**推算**：装配根没有持有 `drawing` 位与 outcome 三档的地方（`facts::OUTCOME_OWNER` 记着归属）。hanxi 对应物 `instance/instance.go:81`、`:160-162`、`:218-224` | 在 `bg-app` 侧给 markeron 建一份**实例内**的奇偶账（随 Guard 换代复位），回执才谈得上 `toggled/external-toggled`；同时补 `settleDelay` 800ms（hanxi `service.go:355-358`） |
-| 2 | **portscan 的屏上扫描出口** | 结果表页只有一格输入区，`portscan.scan` 要 `target` + `ports` 两枚（`portscan/mod.rs:184-185`）；今天那页只走无参三颗声明档 | 二选一：给 `NativePageDesc` 加"第二格输入"的形状位（UI + 泵 + 组件三处，同 D69 的量级），或裁"portscan 就是 RPC-only"并把它从导航里摘掉（**别留一格假输入框**） |
+| 2 | **portscan 的屏上扫描出口** | 结果表页只有一格输入区，`portscan.scan` 要 `target` + `ports` 两枚（`portscan/mod.rs:184-185`）；今天那页只走无参三颗声明档 **量价已开（DECISIONS §53，逐处行号在册）：加第二格输入 = 4 个面约 12 处 + 三处判据同步 ≈ 0.5 人日；另一条 = 1 行裁 RPC-only。** | 二选一：给 `NativePageDesc` 加"第二格输入"的形状位（UI + 泵 + 组件三处，同 D69 的量级），或裁"portscan 就是 RPC-only"并把它从导航里摘掉（**别留一格假输入框**） |
 | 3 | **§6.7 第 10 条的 windterm 半边** | 引擎列表层没有"资产名收紧位"：windterm 的 pattern 带 `*`，兜底会把 `…_Prerelease_11_…` 选成稳定版（`windterm/spec.rs:75-87` 已把理由钉死） | 给 `AssetRule` 加一枚**资产名版本收紧位**（等价 hanxi regex 的 `[\d.]+` 段），而不是把硬门拆了；加完 `windterm_spec` 那三条错位 tag 的判据要翻 |
-| 4 | **guoheview 远程链三件套** | `Source::Channels` 未接线（`fetch.rs:298-307` 注释点名它）、无 JSON feed 解析器（`parse_site_page` 只扫 `<a href>`）、`verify_file_digest` 不认 md5（`fetch.rs:1614-1660`） | **先裁 D71-③**（md5 三选一），三件是一套，接一件就是死代码 |
+| 4 | **guoheview 远程链三件套** | `Source::Channels` 未接线（`fetch.rs:298-307` 注释点名它）、无 JSON feed 解析器（`parse_site_page` 只扫 `<a href>`）、`verify_file_digest` 不认 md5（`fetch.rs:1614-1660`） **md5 那一格单独量过了（DECISIONS §52）：显示/分级面今天已认 md5（`releaseinfo.rs:399`），缺的只是校验分支（`fetch.rs:1650` 落 else 拒装），补 = 12 行 + `md-5` 净增 0.01 MiB ⇒ 要裁的是政策不是代价。** | **先裁 D71-③**（md5 三选一），三件是一套，接一件就是死代码 |
 | 5 | **envcheck 的 omp/npmregistry 两家官网对照** | 本轮只交六家（git/go/node/python/dotnet/java），`ompversion`/`ompofficial`/`npmregistry` 未做；`UpstreamProbe` 注入要等**能注的那批**齐 | 补三家或裁"这三位不做官网对照"；注 `set_upstream` 时同步翻 `native_wiring` 的 `!has_upstream()` |
-| 6 | **heukms** | RAR5 解包器缺（D65 待裁）；许可证/分发边界待裁 | 裁 D65 加不加 `rar` 依赖（**体积代价要实测**，别照抄"应该没涨"） |
-| 7 | **fileshare ⑧** | 要新增 HTTP 服务端 + 内嵌资源（D66 待裁），整家未开工 | 裁 D66；批了再派，别半路加依赖 |
+| 6 | **heukms** | RAR5 解包器缺（D65 待裁）；许可证/分发边界待裁 **三条路全部实测（DECISIONS §48 + §51）：A `unrar` +0.26 MiB 带 UnRAR 许可义务、构建机要 C++；B `rar-rs` BSD-2 纯 Rust 但 +1.95 MiB 顶破 15 MiB 预算；C 不做远程链。** | 裁 D65 加不加 `rar` 依赖（**体积代价要实测**，别照抄"应该没涨"） |
+| 7 | **fileshare ⑧** | 要新增 HTTP 服务端 + 内嵌资源（D66 待裁），整家未开工 **服务端代价已实测（DECISIONS §49）：A `tiny_http` +0.36 MiB/6 枚依赖（无 multipart）；B `axum`+multipart +0.65 MiB/61 枚锁定。** | 裁 D66；批了再派，别半路加依赖 |
 | 8 | **内存这一格** | 今晚两次 `cargo xtask perf` 都 SKIP（机主实例占互斥体），**没有新读数** | 机主退出旧实例后跑一次 `cargo xtask perf`；29 家之后的第一个内存基线 |
 | 9 | **真屏验收** | 今晚所有屏面改动（D69 行内钮、D73 确认框、wsl/lan/portscan/envcheck 页）都只有离线判据，**没在真屏看过**（档案 #47 同族） | 机主在场时开一次百工，逐屏看：wsl 列表 + 启停 + 停止确认框、局域网扫描、端口扫描计划屏、envcheck 装升与家底、设置页 13 行（含 wsl 两枚新键与那枚墓碑） |
