@@ -3920,6 +3920,136 @@ fn receipt_view(r: bg_win32::wsl::ActionReceipt) -> bg_modules::wsl::ReceiptView
     }
 }
 
+// ── lan 取数件适配（D57a ⑥ 的装配根半边）────────────────
+//
+// 方言层**永不直接发包**（D60 的边表裁决：`bg-modules ↛ bg-win32`），四态映射在这层做完整搬运：
+// `Alive`/`NoResponse`/`Timeout`/`Refused` 与 `lan::scan::ProbeOutcome` 一一对应、**不互折** ——
+// "探测发不出去"绝不演成"这台没人在线"（同 portkill"查不到 ≠ 没人占"的纪律）。
+//
+// MAC 的一手在邻居表（`GetIpNetTable2`）。hanxi 的口径是"扫前拉一次、扫完再拉一次补 MAC"
+// （`lan/service.go:282`/`:387`），而本家的接缝只有一颗 `probe(ip)`、**没有整趟扫描的起止钩子**
+// ⇒ 改成带时限的 ARP 缓存（同一份表 ≤1s 复用；`Alive` 而缓存里没有 MAC 时立刻强拉一次）。
+// 这是有意的形制偏离、不是漏做：效果同"补 MAC"，代价是每趟可能多读几次表。
+// 读表失败返回**空表且不写缓存** —— 写进去会把一次 IO 抖动放大成"整趟都没 MAC"的假象。
+#[derive(Default)]
+pub struct LanProbeEngine {
+    arp: std::sync::Mutex<
+        Option<(
+            std::time::Instant,
+            std::collections::BTreeMap<std::net::Ipv4Addr, String>,
+        )>,
+    >,
+}
+
+impl LanProbeEngine {
+    /// 邻居表 MAC 供给（`Neighbor::is_online_evidence()` 已把"判定档命中 + 有 MAC + 非多播组档"
+    /// 三条收在取数件里，这里不重复判一遍，也不许放宽）。
+    fn mac_supply(&self, force: bool) -> std::collections::BTreeMap<std::net::Ipv4Addr, String> {
+        use std::collections::BTreeMap;
+        use std::time::{Duration, Instant};
+        const ARP_TTL: Duration = Duration::from_secs(1);
+        {
+            let guard = self.arp.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((at, map)) = guard.as_ref() {
+                if !force && at.elapsed() <= ARP_TTL {
+                    return map.clone();
+                }
+            }
+        }
+        match bg_win32::lanprobe::neighbors() {
+            Ok(rows) => {
+                let map = bg_win32::lanprobe::mac_supply(&rows);
+                *self.arp.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((Instant::now(), map.clone()));
+                map
+            }
+            Err(_) => BTreeMap::new(),
+        }
+    }
+}
+
+impl bg_modules::lan::scan::LanProbe for LanProbeEngine {
+    fn probe(
+        &self,
+        ip: std::net::Ipv4Addr,
+        cancel: &bg_artifact::Cancel,
+    ) -> bg_modules::lan::scan::ProbeOutcome {
+        use bg_modules::lan::scan::ProbeOutcome as O;
+        use bg_win32::lanprobe::EchoVerdict as V;
+        // 派发前方言层的 worker 已经查过取消位（`lan/scan.rs::worker` 领活之前先查，
+        // 命中就**不再派发**）。这里这一眼只管"探测在飞时用户按了取消"的尾巴：
+        // 宁可不发这一枪，也不把没发出去的探测计成"发了但无反应"。
+        if cancel.is_cancelled() {
+            return O::Refused;
+        }
+        match bg_win32::lanprobe::ping(ip, bg_win32::lanprobe::PROBE_TIMEOUT_MS) {
+            Ok(V::Alive { rtt_ms }) => {
+                let mut mac = self.mac_supply(false).get(&ip).cloned();
+                if mac.is_none() {
+                    // hanxi `:387` 的"扫完再拉一次补 MAC"在本家落到这一格里
+                    mac = self.mac_supply(true).get(&ip).cloned();
+                }
+                O::Alive { rtt_ms, mac }
+            }
+            Ok(V::NoResponse { .. }) => O::NoResponse,
+            Ok(V::Timeout) => O::Timeout,
+            // `Err` = 取数件本身报错（句柄/参数问题），与"回包说发不出去"同一档：
+            // 都是**探测没成行**，不许折进 NoResponse（那会被读成"这台机器没人"）。
+            Ok(V::Refused { .. }) | Err(_) => O::Refused,
+        }
+    }
+
+    /// 本机 IP 集合（在线行的 `isSelf` 标记用）。取数失败回空表 = **不产出 isSelf**，
+    /// 这是方言层 trait 默认档的语义（`scan.rs:58-61`），不是把失败演成"这台没有本机地址"。
+    fn self_ips(&self) -> Vec<std::net::Ipv4Addr> {
+        bg_win32::lanprobe::self_ips().unwrap_or_default()
+    }
+}
+
+/// 本机网段清单 = 范围红线的**放行依据**（`lan/subnet.rs:183 ip_allowed` 在 RFC1918 ∪ 回环 ∪
+/// 链路本地之外，只放行这里列出的段）。形制：网卡表每枚 IPv4 单播地址按 `prefix_len` 折一段 CIDR。
+///
+/// 三条如实：① 读表失败 ⇒ 空清单，红线只按公共那几条放行（**fail-closed**，不因为取数失败
+/// 就放行公网段）；② `OnceLock` 注入 ⇒ 本清单是**启动时刻的快照**，中途换网/插拔网卡不自动更新，
+/// 重启才重取（这条是接缝形状决定的，不是偷懒）；③ 前导长度 >32 的行直接跳过（形状不认就不折成段）。
+fn lan_local_nets() -> Vec<bg_modules::lan::subnet::Range> {
+    use bg_modules::lan::subnet::Range;
+    let adapters = match bg_win32::netif::adapters() {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    for ad in adapters {
+        for uc in ad.addresses {
+            if !uc.address.is_v4() {
+                continue;
+            }
+            let Some(text) = uc.address.text.as_deref() else {
+                continue;
+            };
+            let Ok(ip) = text.parse::<std::net::Ipv4Addr>() else {
+                continue;
+            };
+            if uc.prefix_len > 32 {
+                // 形状不认就不折成段 —— 绝不拿 0 凑一段"整段都放行"的假范围
+                continue;
+            }
+            let v = u32::from(ip);
+            let mask = if uc.prefix_len == 0 {
+                0
+            } else {
+                u32::MAX << (32 - uc.prefix_len)
+            };
+            out.push(Range {
+                first: v & mask,
+                last: v | !mask,
+            });
+        }
+    }
+    out.sort_by_key(|r| r.first);
+    out
+}
+
 // ── envcheck 取数件适配（D57a ⑨ 的装配根半边）──────────────────────────
 //
 // 方言层（`bg_modules::envcheck`）声明三枚只读接缝，取数件全在这一层（D60 的依赖边裁决）。
@@ -4236,6 +4366,16 @@ pub fn wire_native(state_root: &std::path::Path) -> usize {
         wired += 1;
     }
     if bg_modules::wsl::set_gate_state_root(state_root.to_path_buf()) {
+        wired += 1;
+    }
+    // lan 三枚：探测件（ICMP + ARP 补 MAC）/ 授权档目录 / 本机网段清单（范围红线的放行依据）
+    if bg_modules::lan::set_probe(Arc::new(LanProbeEngine::default())) {
+        wired += 1;
+    }
+    if bg_modules::lan::set_gate_state_root(state_root.to_path_buf()) {
+        wired += 1;
+    }
+    if bg_modules::lan::set_local_nets(lan_local_nets()) {
         wired += 1;
     }
     if bg_modules::publicip::set_probe(Arc::new(PublicIpProbe)) {

@@ -31,6 +31,9 @@ pub mod hotkey;
 /// 运行期提取轨(`rt:`):从已装机的 PE 取图标像素,只读、只进内存、失败分档出声。
 pub mod iconfile;
 pub mod jobobject;
+// 局域网取数件(D57a ⑥ 的装配根半边):GetIpNetTable2 邻居表 + IcmpSendEcho2 探测,
+// 四态(存活/无回音/超时/发不出去)分家不互折;判据在 bg-win32/tests/lanprobe.rs。
+pub mod lanprobe;
 pub mod metrics;
 /// MSI 管理映像提取通道（`/a … TARGETDIR=`，非系统安装）：参数构造口与执行口分离，测试零执行。
 pub mod msiexec;

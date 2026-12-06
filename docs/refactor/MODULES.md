@@ -462,3 +462,25 @@ windterm 29 + quicklook 19 + piik 17 + papertodo 14 + translucenttb 29 = **193 �
 实测：`cargo test -q -p ui-lib --test nav_c13` 1 绿（含 slint 构建）、`-p bg-app --test ui_navigation`
 15 绿、`-p bg-modules --lib` 15 绿、`cargo clippy -q -p bg-app --lib` 0 条。
 **体积影响未复测**（沿用 03:0x 的 `gate(size)` 读数 12.48 MiB；一枚 path 字符串的量级在 08:00 收口复测里一并看）。
+
+**⑥ lan 的取数件接线（04:0x 主会话；这一家从"缺件回执"变成真扫描）**
+子任务交付 `bg-win32/src/lanprobe.rs`（`GetIpNetTable2` 邻居表 + `IcmpSendEcho2` 探测，四态分家）
++ `tests/lanprobe.rs` 24 条判据；主会话代做注册与注入三处：`bg-win32/src/lib.rs` 加 `pub mod lanprobe;`、
+`bootstrap::LanProbeEngine`（`LanProbe` 实现）、`wire_native` 三枚注入（探测件 / 闸目录 / 本机网段清单），
+`native_wiring` 的注入计数 **11 → 14**，并新增两条接线态断言（`wsl::has_source()+has_actions()`、
+`lan::has_probe()` —— 钉的是"set 与 has 读同一位"，读错就是拿缺件话术盖住真扫描）。
+
+三条**有意的形制偏离**（不是漏做，逐条写进代码注释）：
+1. hanxi 的 MAC 口径是"扫前拉一次 + 扫完再拉一次补 MAC"（`lan/service.go:282`/`:387`），本家接缝只有
+   `probe(ip)` 一颗、没有整趟扫描的起止钩子 ⇒ 改成 **≤1s 的 ARP 缓存**，`Alive` 而缓存没命中时立刻强拉一次；
+   读表失败返回空表**且不写缓存**（写进去会把一次 IO 抖动放大成"整趟都没 MAC"的假象）。
+2. 取消：方言层 worker 在**领活之前**就查取消位（`lan/scan.rs::worker`，命中即不再派发），适配层这一眼
+   只管"探测在飞时按了取消"的尾巴 ⇒ 返回 `Refused` 而不是 `NoResponse`（没发出去的探测不许计成"发了但没人应"）。
+3. `set_local_nets` 是 `OnceLock` ⇒ 本机网段清单是**启动时刻的快照**，中途换网/插拔不自动更新，重启才重取；
+   读表失败 = 空清单，范围红线只按公共那几条放行（**fail-closed**，不因为取数失败就放行公网段）。
+
+实测：`cargo test -q -p bg-win32 --lib` **119 绿**、`--test lanprobe` **24 绿**、`--test wsl` 24 绿；
+`cargo test -q -p bg-app --test native_wiring` **6 绿**；`cargo clippy -q -p bg-win32 --lib --test lanprobe --test wsl`
+与 `-p bg-app --lib --tests` 均 **0 条**；`cargo run -q -p xtask -- gate` **ALL OK**。
+**未证实**：真机整趟扫描没跑过（`lanprobe` 的判据里有真机 ARP 条目与网关 ping rtt 原文，但"64 并发跑完一个 /24"
+这一整条链只在假探针下验过；真机整趟归机主下次开屏时看）。
