@@ -617,7 +617,7 @@ D64 原文问的是"果核看图的文件关联要不要接管"，一直挂着�
 
 | 行 | 编号 | 建议 | 代码里的现状（实测行号） | 对上了吗 |
 |---|---|---|---|---|
-| 6 | **D70-①** | Recordly 的许可：分发物能不能携带其资产/像素 | **前提已改口径（§56）**：上游 LICENSE.md 实测是**逐字 AGPL-3.0、无品牌附加条款**（"附加条款"出自 hanxi 注释）⇒ 维持纯托管（不携带）这条**继续有效，但理由是自我约束不是上游义务** | 不裁 ⇒ 维持现状（现状已核过：`host_view.rs:3642` 红线闸在册） |
+| 6 | **D70-①** | Recordly 的许可：分发物能不能携带其资产/像素 | 维持纯托管（不携带）。**2026-12-07 §56 改口径**：上游 LICENSE.md 实测逐字 AGPL-3.0、**无品牌附加条款**（那半句出自 hanxi `module.go:5-7` 注）⇒ 结论不变，理由从"上游义务"改成"本仓自我约束" | `host_view.rs:3642` 那条闸原文就把 recordly 写进红线名单（openidea/rammap/recordly/heukms "解析值**永不是 `app:` 轨**"）；`ui/ui_lib/assets` 下无 recordly 像素文件 | ✅ 不携带，且有闸（**但判据钉的是"不进 app: 轨"，不是"不携带任何文本"——真要携带许可文本另说**） |
 | 7 | **D70-②** | 不换官方便携 zip 形制，维持 NSIS | `bg-modules/src/recordly/spec.rs:2` 头注就是"`InstallChannel::Nsis` 的首家实证用户"；`:73` 走 `AssetRule::NsisBareName`（两遍档，2026-12-07 办结） | ✅ 今天就是 NSIS |
 | 8 | **D72-b** | bili23 的 Cookie 边界：百工永不提供输入/导出面 | `bili23/spec.rs:104` 明写上游 `Env` 目录唯一命中是结构体字段本身、**没有凭据/cookie 相关位**；`bili23/mod.rs:18-22` 记着"登录凭据由**上游**收编（SESSDATA 等四枚 SecretConfigItem，Windows 侧 DPAPI 加密）"，并有 `credentials.boundary` 投影（`mod.rs:75-78`） | ✅ 百工侧零输入面；"允许明文存"那条裁的是**百工自己的账本**，不等于回显凭据 |
 | 9 | **D72-c** | 下载目录不代管 | `bili23/spec.rs:130 data_relocate: None`、`:175` "**DATA_RELOCATE 不置**：本家不改道，也没有改道手段可声明"、`:344 config_dir: "%APPDATA%\\Bili23 Downloader"`（上游自己的位置，只读揭示那颗钮是 `open_config_dir`，`:302`） | ✅ 不改道 |
