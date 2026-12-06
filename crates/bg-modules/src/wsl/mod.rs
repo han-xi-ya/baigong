@@ -11,14 +11,18 @@
 //!
 //! # 四条红线的本文件落点(判据名逐条在 `spec.rs` 头注)
 //! 1. **只认自己的账本**:方法面恒四颗,表外机械拒;命令表五式钉在 `bg_win32::wsl::WSL_COMMANDS`;
-//! 2. **子能力独立批准**:`wsl.start`/`wsl.stop` **各现调** [`gate_decision`] 一次,各用自己那枚键
-//!    (`Capability::WslStart` / `Capability::WslStop`;2026-12-07 bg-kernel 已拆,伞键 `Wsl`
-//!    降为墓碑 = 盘名保留防存量档连坐、**零消费点**),无共享无缓存,方言层**不私造键表**;
+//! 2. **子能力独立批准**:`wsl.start`/`wsl.stop` **各现调** [`gate_decision`] 一次,各吃一枚键
+//!    (`WslStart`/`WslStop`,2026-12-07 bg-kernel 已拆;伞键 `Wsl` 降墓碑 = 盘名保留防存量档
+//!    连坐、零消费点),无共享无缓存,方言层**不私造键表**;
 //! 3. **不可取消段不伪报**:`issued/confirmed` 两位分立**原样透传**,says 单源引擎,方言不重写;
 //! 4. **四态不互折**:`verdict` 键单源 `bg_win32::wsl::ListOutcome::verdict`。
 
 pub mod facts;
 pub mod spec;
+mod view;
+
+// 三段纯投影住在 `view.rs`(方言预算闸只量 `mod.rs`,portscan `view.rs` 同先例);
+// 对外路径不变:测试与装配根仍从 `wsl::` 根拿这三颗。
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -26,6 +30,8 @@ use std::sync::{Arc, OnceLock};
 use async_trait::async_trait;
 use bg_kernel::capswitch::{check, Capability, Decision};
 use serde_json::{json, Value};
+
+pub use view::{plan, report_list, report_receipt};
 
 use crate::trait_::{Module, ModuleKind};
 
@@ -141,9 +147,7 @@ fn gate_decision(eng: &Engine, cap: Capability) -> Result<Decision, Value> {
             "missing": facts::WIRING_ITEMS,
         }));
     };
-    // 2026-12-07 键表拆分落地(bg-kernel):启动吃 `WslStart`、停止吃 `WslStop`,
-    // 两动词各批各闸(DATA_MIGRATION.md:104「子能力独立批准」);`Capability::Wsl`
-    // 降为墓碑(盘名保留防存量档连坐,零消费点)。
+    // 2026-12-07 键表拆分(bg-kernel):启停各吃一枚键(DATA_MIGRATION.md:104 子能力独立批准)。
     Ok(check(root, cap))
 }
 
@@ -164,97 +168,6 @@ fn actions_unwired() -> Value {
         "stage": "unwired",
         "unwired": "启停执行件未接线(取数件在 bg_win32::wsl,装配根代接)",
         "missing": facts::WIRING_ITEMS,
-    })
-}
-
-/// 列表视图 → 下发 JSON(键表 = `facts::ROW_FIELDS`;自曝位独立键,不折进 says)。
-/// 一行的两颗动作钮(D69 的方言侧,2026-12-07):屏上结果表的每一行由此长出
-/// 「启动」/「停止」两颗钮 —— 之前这两颗钮在屏上**根本没有出口**(方言层声明了
-/// `wsl.start`/`wsl.stop`,结果表页却没有行内动作机制,账记 DECISIONS D69)。
-///
-/// 三条口径:
-/// · 方法名与参数键**都取本家常量**(`spec::ACTION_VERBS` 的两颗 + `spec::ARG_NAME_KEY`),
-///   不在这里再打一遍字面量 —— 键名漂了方言层的 `parse_distro_arg` 就收到"缺参数",
-///   那正是 D69 要修的形状;
-/// · 两行钮**都长**,不按 `running` 摘掉一颗:运行中的发行版点"启动"会拿到
-///   `already_running` 回执(issued=false,不谎报发起),这比"屏上少一颗钮、机主以为
-///   这功能没做"诚实;
-/// · `argValue` 用**行原文的发行版名**,不重新拼、不 trim(执行侧还有一道字符闸)。
-fn row_actions(r: &DistroView) -> Value {
-    json!([
-        {
-            "label": "启动",
-            "method": spec::ACTION_VERBS[0],
-            "argKey": spec::ARG_NAME_KEY,
-            "argValue": r.name,
-        },
-        {
-            "label": "停止",
-            "method": spec::ACTION_VERBS[1],
-            "argKey": spec::ARG_NAME_KEY,
-            "argValue": r.name,
-        },
-    ])
-}
-
-pub fn report_list(v: &ListView) -> Value {
-    let rows: Vec<Value> = v
-        .rows
-        .iter()
-        .map(|r| {
-            json!({
-                "name": r.name,
-                "stateText": r.state_text,
-                "version": r.version,
-                "running": r.running,
-                "default": r.is_default,
-                "actions": row_actions(r),
-            })
-        })
-        .collect();
-    json!({
-        "verdict": v.verdict,
-        "runningFromList": v.running_from_list,
-        "says": v.says,
-        "rows": rows,
-    })
-}
-
-/// 回执 → JSON(`ok` 只认 issued&&confirmed——already_* ok=false,portkill already_gone 同纪律)。
-pub fn report_receipt(name: &str, v: &ReceiptView) -> Value {
-    json!({
-        "ok": v.issued && v.confirmed,
-        "name": name,
-        "stage": v.stage,
-        "issued": v.issued,
-        "confirmed": v.confirmed,
-        "detail": v.detail,
-        "says": v.says,
-    })
-}
-
-/// 计划屏(词表 + 闸口径 + 接线态 + 红线声明;全是既有事实的投影)。
-pub fn plan() -> Value {
-    json!({
-        "verbs": [
-            {"method": "wsl.list", "tier": "只读", "note": "三路取数归一(-l -v / -l -q / -l -q --running),零授权零写"},
-            {"method": "wsl.start", "tier": "执行(改本机)", "note": "echo 探针拉起;每动词现调 capswitch 闸,无缓存"},
-            {"method": "wsl.stop", "tier": "执行(改本机)", "note": "--terminate 数据无损幂等;与 start 各自独立过闸"},
-            {"method": "wsl.plan", "tier": "只读", "note": "本计划屏"},
-        ],
-        "verdicts": facts::VERDICT_KEYS,
-        "stages": facts::STAGE_KEYS,
-        "commands": facts::WSL_COMMANDS,
-        "discipline": facts::TRUTH_DISCIPLINE,
-        "ledger": facts::OWN_LEDGER,
-        "gate": spec::DECL.gate,
-        "irreversible": spec::DECL.irreversible,
-        "wired": {
-            "source": has_source(),
-            "actions": has_actions(),
-            "gate_root": STATE_ROOT.get().is_some(),
-        },
-        "out_of_slice": "导出/导入/注销/删除/设默认/移虚拟硬盘/整机 shutdown:本片没有这些入口",
     })
 }
 
@@ -285,14 +198,12 @@ fn gate_and_act(eng: &Engine, args: &Value, verb: &str, start: bool) -> Result<V
         Err(e) => return Err(format!("WSL {verb} 参数被拒:{e}")),
     };
     // 2) 能力闸:每动词各自现调一次、各用自己的键,结果不跨动词复用(红线 2)。
-    let decision = match gate_decision(
-        eng,
-        if start {
-            Capability::WslStart
-        } else {
-            Capability::WslStop
-        },
-    ) {
+    let cap = if start {
+        Capability::WslStart
+    } else {
+        Capability::WslStop
+    };
+    let decision = match gate_decision(eng, cap) {
         Ok(d) => d,
         Err(unwired) => return Ok(unwired),
     };
