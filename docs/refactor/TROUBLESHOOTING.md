@@ -411,26 +411,34 @@
    这一条是**量具维度**的：闸报"OK"不等于量的是你以为的那个东西。
 
 
-## #43 负载敏感的真 socket 判据（2026-12-07 06:3x 实测，主会话）
+## #43 负载敏感判据：红点不在 socket，在**能力闸每次现读盘**（2026-12-07 06:3x 记，06:5x 按源码改正根因）
 
-**症状**：`cargo xtask check` 全量报
-`portscan_spec::fingerprint_reserved_field_stays_empty_like_upstream` 红 ——
-panic 在 `crates/bg-modules/tests/portscan_spec.rs:1022:38`，`v["ports"].as_array().unwrap()`
-拿到 `None`（结果里**连 `ports` 字段都没有**）。
+**症状**：全量 `cargo xtask check` 报
+`crates/bg-modules/tests/portscan_spec.rs::fingerprint_reserved_field_stays_empty_like_upstream` 红，
+panic 在 `:1022` 的 `v["ports"].as_array().unwrap()` ⇒ `None`（回执里**连 `ports` 这一格都没有**）。
+单独跑该文件 **58 passed / 0 failed**；与 `cargo build --release` 并行时红。
 
-**当场复算**：单独跑 `cargo test -p bg-modules --test portscan_spec` → **58 passed / 0 failed**；
-全量跑（同一时刻并行着 `cargo build --release` 的体积复测）→ 红。
+**我第一版根因写错了**（当时写的是"真连 `127.0.0.1:22` + 扫描吃时限，负载下超时"）。
+按源码重查，**这条判据的探针是假的**（`wired(Fake::new(Behavior::AllOpen), …)`，一行 socket 都不走），
+丢键来自**派发之前的能力闸读盘**，一手三处：
+1. `bg-kernel/src/capswitch.rs:448-468 read_capped()`：`metadata`/`read` 除 `NotFound` 之外的 IO 错
+   一律回 `Err("… 读取失败: …")`（`:463`/`:468`）；
+2. 读失败 ⇒ 整体不采信 ⇒ `Decision::GrantUntrusted(reason)`（`capswitch.rs:215`，Display 在 `:234`
+   「授权档不可采信,全部受闸能力拒绝 —— {r}」）—— 这是**故意的 fail-closed**，不是 bug；
+3. `bg-modules/src/portscan/mod.rs:131-141 gate_refusal()` 回的是
+   `{ok:false, status:"refused", stage:"gate", decision, says, noPacketsSent:true}` —— **这张表里根本没有 `ports`**。
 
-**根因**：这条判据不是零网络判据 —— 它拿 `target = "127.0.0.1"`（`:239 fn loopback()`）
-+ `deepDetect: true` 走真投递，扫描吃**时限预算**；机器被并行构建打满时预算耗尽，
-`reply` 回的是超时/未完成档，`ports` 整段缺席 ⇒ `unwrap()` 炸。
+⇒ 机器被并行构建打满时，`capswitch::check` 现读 `capabilities.json` 撞到 IO 错，方言如实回拒形，
+判据却假定"永远拿到结果表"，于是 `unwrap()` 炸。**红的是判据的假设，不是产品代码，也不是网络。**
 
-**教训（三条，都别只记"重跑一次绿了"）**：
-1. **"离线判据"这个宣称要能自证**：本仓反复写"零网络、零进程、零写盘"，而这一条真连 socket。
-   ⇒ 凡是带 `loopback()` / `TcpStream` / 真端口的判据，命名或注释里必须写明它**不是**离线档，
-   并且**不许**在断言里 `unwrap()` 一个可能整段缺席的字段（该按"超时档也是事实"判）。
-2. **量具之间会互踩**：全量 check 与 release 体积构建**不要并行**——两者都吃满 CPU/IO，
-   结果就是 check 报一个"看起来是新代码坏了"的红点。本轮先确认了 portscan 单独 58 绿，
-   才没去改无辜的代码。
-3. 与 #41（旧读数 ≠ 现状）、#42（量具失效）同族，这一条是**并发维度**的：
-   **一次红点先问"当时机器上还有什么在跑"，再问"哪行代码错了"**。
+**教训（四条）**：
+1. **拒形/失败档也是产品输出**：凡是"回执可能整段缺字段"的判据，必须按档判（拿到表就逐行核，
+   没拿到就核"它有没有如实说清为什么没扫"），**不许 `unwrap()` 一枚可能缺席的键**。
+2. **"零网络/零系统调用"这类宣称要能自证**：`portscan_spec` 头注原写"零系统调用"，而它每条判据都经
+   `temp_state_root()`/`write_grants()` **真写 OS 临时盘**、能力闸**真读**那份文件 ⇒ 宣称本来就不成立。
+   与档案 #28（写了 ≠ 能用）同族：**注释里的能力宣称也是"写的"**，一样要能被反例打红。
+3. **量具之间会互踩**：全量 check 与 release 体积构建**不许并行**（都吃满 CPU/IO）。本轮先确认
+   单跑 58 绿才没去改无辜代码 —— 但**别把"负载"当万能解释**：#43 第一版就是拿"负载"圆过去了，
+   真机制是 fail-closed 读盘。
+4. 与 #41（旧读数 ≠ 现状）同族的另一面：**"我当时看到的红" ≠ "红的原因"**。
+   先读源码找那条路径上唯一能产出这个形状的地方，再下结论。
