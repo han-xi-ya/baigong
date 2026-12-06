@@ -382,3 +382,10 @@
 - `portscan`（⑦）**不需要新依赖**：hanxi 侧走 `packages/go/netx`（banner / HTTP / 代理核验都是**裸 TCP** 上的协议对话），
   Rust 用 `std::net` 就能逐条重写；HTTP 核验发一段明文请求即可，不必引 HTTP 客户端库。⇒ ⑦ 可以照原计划派。
 - `lan`（⑥）走 `internal/platform`（ARP/ICMP 那一族）⇒ 取数件要住 `bg-win32`，方言层只交判据（D60 形制），已按这条派工。
+
+## 41. 本轮补充决策 D67–D68（2026-12-07 13:05 主会话记；**两条都已实施**，不是待裁项）
+
+| 编号 | 议题 | 决定 | 理由与代价 |
+|---|---|---|---|
+| **D67** | 自建结果表页在"没有输入区"的那一族（publicip / envcheck）怎么发起查询 | **页头加一颗显式 `refresh` 钮**（`refresh-label` 为空 ⇒ 整件不实例化），**打开页面一律不自动出网**（`auto_query` 只给只读零副作用的那几档：sysinfo / wifi / envcheck 的本地探测） | 不加这颗钮，publicip 在屏上**没有任何办法**发起查询；自动出网又不可接受——能力闸默认关，自动查只会把"没授权"当成页面首屏，机主第一眼看到的是拒语而不是数据。代价：`native-refresh` 必须**沿用页面上已有的那份输入**（不悄悄换目标），这条已写进泵的分支注释 |
+| **D68** | 自建轨道要出网（出口诊断 / 官网版本 / 后续 OTA 类查询），HTTP 实现在哪一层 | **唯一实现处 = `bg_artifact::fetch::http_get_text(url, cancel, max_bytes, user_agent)`**；`bg-modules` 只声明注入接缝（`RemoteProbe`），装配根只做档位映射 | `ureq` 这条依赖只在 `bg-artifact` 在册（层表允许 `bg-app → bg-artifact`，不让 `bg-modules` 碰网络）。装配根自己再拉一条 ureq = 同一进程两套 HTTP 栈：超时档、代理档、UA、取消位各走各的，迟早出现"下载会取消、诊断不会"这种两张账。**代价如实记一条弱判据**：ureq 2.12 不交出底层 io 的 `ErrorKind`、其 `ErrorKind` 里也没有 `TimedOut` ⇒ 超时只能按 `kind()==Io` + message 含 "timed" 判，**真机超时样本今晚没吃到**（要 12 秒黑洞等待，不该进离线判据），所以"超时到底报不报成 `Timeout`"挂在未证实项里，这条失真时屏上"超时"话术就是假的 |
