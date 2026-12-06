@@ -794,6 +794,14 @@ guoheview（G-2b）、markeron（G-1c）、bili23（G-3a）；另办结/新落�
   `CARGO_TARGET_DIR=target/relchk2 cargo build --release -p bg-app` → exit=0，
   产物 **14,080,512 B = 13.43 MiB**（比 04:28 那次 +0.01 MiB —— 今晚后半这批接线基本不涨体积）；
   预算 15 MiB，**余量 1.57 MiB**。`target/relchk2` 同样测完即删。
+- **D73 之后再测一次（05:1x，含确认闸 + portscan 形状修正 + 不变判据）**：
+  `CARGO_TARGET_DIR=target/relchk3 cargo build --release -p bg-app` → exit=0，
+  仍是 **13.43 MiB**（这一批纯逻辑改动量不出体积差）；`target/relchk3` 测完即删。
+  全量闸同批复跑：`cargo xtask check` → **exit=0 / 106 组 `test result: ok` / 零 fmt diff / 零违规**。
+- **内存：今晚两次都 SKIP**（04:2x 与 05:1x 各一次），原文一致 ——
+  `perf: SKIP —— 进程起来 1.5 秒就退了（退出码 Some(1)）… 机主自己开着百工：release 档共用同一个互斥体，
+  第二个实例必须退出`。**⇒ 今晚没有新的内存读数**，上一个实测值是 12-06 收口那次 max 工作集 28.9 MiB
+  （预算 120 MiB）。这条不是"测了没问题"，是"没测成"；机主退出旧实例后 `cargo xtask perf` 随时能跑。
 
 **内存**：`cargo xtask perf` → **SKIP**，原文：
 `perf: SKIP —— 进程 10656 起来 1.5 秒就退了（退出码 Some(1)）。绝大多数原因是机主自己开着百工：
