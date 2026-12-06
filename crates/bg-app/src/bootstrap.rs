@@ -4082,25 +4082,43 @@ fn portscan_local_nets() -> Vec<bg_modules::portscan::redline::Net> {
 /// 单次版本探测的空闲上限：**复用 D48 那个 15 秒档**，不在方言层之外造第二个数。
 const ENV_PROBE_IDLE_MS: u64 = 15_000;
 
-/// PATH 里找一个可执行文件（Windows 带 `.exe` 优先，其余按 PATHEXT 常见序试）。
-fn which_on_path(name: &str) -> Option<String> {
+/// 在**给定的 PATH 串**里找一个工具的可执行形制（纯函数：判据吃临时目录造 fixture，
+/// 不去改进程环境变量 —— 改 PATH 会和同进程里其它测试互踩）。
+///
+/// **§6.7 第 12 条办结**：扩展名顺序原来是 `"" → .exe → .cmd → .bat`，也就是**先试无扩展名**。
+/// Node 在 Windows 同目录放出 `npm`（给 sh 用的脚本）、`npm.cmd`、`npm.ps1`，拿到那个裸名脚本去
+/// `CreateProcessW` 就是 `os error 193`「%1 不是有效的 Win32 应用程序」——2026-12-07 接线 npm
+/// 执行件时当场撞到。hanxi 侧不会踩，是因为 Go 的 `LookPath` 按 PATHEXT 只回可执行形制
+/// （`npmtool/npmcmd.go:27`）。⇒ 顺序改成**可执行优先**：`.exe → .cmd → .bat → ""`；
+/// 裸名留在最后当兜底（POSIX 风格 PATH 里真有可直接执行的裸名时仍然找得到，不许堵死）。
+fn which_shape_in(path: &str, name: &str) -> Option<(std::path::PathBuf, bool)> {
     if name.is_empty() || name.contains(['/', '\\']) {
         // 名称里带路径分隔符就不是"PATH 上的工具名",直接不认(不拿它当相对路径去撞)
         return None;
     }
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
+    for dir in std::env::split_paths(path) {
         if dir.as_os_str().is_empty() {
             continue;
         }
-        for ext in ["", ".exe", ".cmd", ".bat"] {
+        // 位 = 找回来了要不要经 `cmd /C` 包一层:`.cmd/.bat` 要,`.exe` 与裸名不要
+        for (ext, wrap) in [(".exe", false), (".cmd", true), (".bat", true), ("", false)] {
             let cand = dir.join(format!("{name}{ext}"));
             if cand.is_file() {
-                return Some(cand.to_string_lossy().into_owned());
+                return Some((cand, wrap));
             }
         }
     }
     None
+}
+
+/// 只要路径文本的一层薄封装（`which_shape_in` 的顺序位是**唯一真相**，这里不再排第二遍）。
+fn which_on_path_in(path: &str, name: &str) -> Option<String> {
+    which_shape_in(path, name).map(|(p, _)| p.to_string_lossy().into_owned())
+}
+
+/// 进程 PATH 上的薄封装（判据不吃这层，吃上面的纯函数）。
+fn which_on_path(name: &str) -> Option<String> {
+    std::env::var_os("PATH").and_then(|p| which_on_path_in(&p.to_string_lossy(), name))
 }
 
 /// 跑一次性命令并取回 stdout+stderr 合并文本，带空闲上限。
@@ -4197,30 +4215,19 @@ const NPM_BUDGET_MS: u64 = 10 * 60 * 1000;
 /// 合并输出只留尾部这么多字节（hanxi `npmcmd.go:50-64`）。
 const NPM_TAIL_BYTES: usize = 1200;
 
-/// npm 在本机的**可执行形制**。`which_on_path` 的扩展名顺序是 `"" → .exe → .cmd → .bat`,
-/// 而 Node 在 Windows 上同目录放出三件:`npm`(给 sh 用的脚本)、`npm.cmd`、`npm.ps1` ——
-/// 拿到那个无扩展名的脚本就 `CreateProcessW`,当场 `os error 193`(「%1 不是有效的 Win32
-/// 应用程序」,本机实测撞出来的)。hanxi 侧不会踩这一脚是因为 Go 的 `LookPath` 按 PATHEXT
-/// 只回 `.cmd`(`npmcmd.go:27`)。所以这里**自己按可执行优先级找**,并照 `npmcmd.go:79-90`
-/// 把 `.cmd/.bat` 经 `cmd /C` 包一层。
+/// npm 在本机的**可执行形制**（路径 + 要不要经 `cmd /C` 包一层）。
 ///
-/// 注:共享的 `which_on_path` 对**其它**工具也有同一陷阱(先试无扩展名),那是检测半边
-/// 的现行缺陷,已记台账待办 —— 本件不顺手改它(改它要连 `envcheck_spec` 45 条一起复核)。
+/// 为什么不能直接 `CreateProcessW` 那个裸名 `npm`：Node 在 Windows 同目录放三件
+/// —— `npm`(给 sh 用的脚本)、`npm.cmd`、`npm.ps1`，拿裸名去起进程就是
+/// `os error 193`「%1 不是有效的 Win32 应用程序」（2026-12-07 接线 npm 执行件时当场撞到）。
+/// hanxi 侧不会踩是因为 Go 的 `LookPath` 按 PATHEXT 只回可执行形制（`npmcmd.go:27`）。
+///
+/// ⇒ 顺序与"要不要 `cmd /C`"两件事**共用 `which_shape_in` 那一枚**（§6.7 第 12 条办结后，
+/// 共享的 `which_on_path` 已经是可执行优先）。这里不再排第二遍顺序 —— 排两遍就是
+/// "同一规则写两遍"，改一处漏一处就是 §6.7 那一族的现行形状。
+/// `.cmd/.bat` 经 `cmd /C` 的口径同 hanxi `npmcmd.go:79-90`。
 fn npm_executable() -> Option<(std::path::PathBuf, bool)> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        // 顺序就是可执行性顺序:批处理 → exe → bat → 最后才试无扩展名(几乎必是 sh 脚本)
-        for (ext, wrap) in [(".cmd", true), (".exe", false), (".bat", true), ("", false)] {
-            let cand = dir.join(format!("npm{ext}"));
-            if cand.is_file() {
-                return Some((cand, wrap));
-            }
-        }
-    }
-    None
+    std::env::var_os("PATH").and_then(|p| which_shape_in(&p.to_string_lossy(), "npm"))
 }
 
 impl bg_modules::envcheck::exec::NpmExec for EnvNpmRunner {
@@ -4599,6 +4606,43 @@ pub fn wire_native(state_root: &std::path::Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// §6.7 第 12 条的修法判据：**可执行形制优先**。fixture 造一个目录，里面同时放
+    /// `npm`（模拟 Node 那个 sh 脚本）与 `npm.cmd`，断言找回来的是 `.cmd` 那一枚 ——
+    /// 旧顺序会先命中裸名，拿它去 `CreateProcessW` 就是 os error 193。
+    /// 另钉两件事：① 只有裸名时仍然找得到（不许把 POSIX 风格的那一档堵死）；
+    /// ② 名称里带路径分隔符一律不认（不许把 "a/b" 当相对路径试）。
+    #[test]
+    fn which_prefers_the_executable_shape_over_a_bare_script() {
+        let dir = std::env::temp_dir().join(format!("baigong-which-shape-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("临时目录要能建");
+        std::fs::write(dir.join("npm"), "#!/bin/sh\necho script").expect("裸名要能写");
+        std::fs::write(dir.join("npm.cmd"), "@echo off").expect(".cmd 要能写");
+        let path = dir.to_string_lossy().to_string();
+
+        let got = which_on_path_in(&path, "npm").expect("PATH 上有 npm 就该找得到");
+        assert!(
+            got.ends_with("npm.cmd"),
+            "找回裸名脚本了（旧顺序的现行缺陷）:{got}"
+        );
+
+        // ① 只有裸名时仍找得到
+        std::fs::remove_file(dir.join("npm.cmd")).expect("删掉 .cmd");
+        let bare = which_on_path_in(&path, "npm").expect("裸名那一档不许被堵死");
+        assert!(bare.ends_with("npm"), "裸名兜底漂了:{bare}");
+
+        // ② 带分隔符的名字一律不认
+        assert!(
+            which_on_path_in(&path, "a/npm").is_none(),
+            "带路径分隔符的名字必须拒（不许当相对路径试）"
+        );
+        assert!(
+            which_on_path_in(&path, "").is_none(),
+            "空名字不许命中任何东西"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// §6.7 第 11 条的修法判据：**超时位必须带出去**。旧实现注释说要带、代码 `return
     /// Ok((true, ""))` —— 于是"15 秒没回"在屏上变成"跑成了、没话说"(版本格空白)。
