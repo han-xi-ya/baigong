@@ -272,7 +272,7 @@ TTB 本轮只交声明面 + 离线判据，两个动作一律 `Unwired` 并点�
 | 10 | `AssetRule::pick` 单遍"版本必须在名里" —— **半办结（2026-12-07 03:00 主会话）**：**piik 半边已修**，**windterm 半边明确不修**（见下）。实装 = 新增独立形制 `AssetRule::PortableZipBareName { pattern }`（`bg-artifact/src/spec.rs`），`pick` 走两遍：**第一遍一位不松**（glob ∧ 名字含版本段），落空才走第二遍纯 glob；**第二遍只在无通配符的精确名上走**（`!pat.contains('*') && !pat.contains('?')` 当场判）。为什么单开形制而不是给 `PortableZip` 加 `version_gate` 开关：加字段要动全部在册 spec 字面量（今晚真踩过一次，整树红约 20 分钟、四家停摆），而"版本必须在名里"对绝大多数上游正是**防错版硬门**；默认档零差。为什么不放宽 windterm：它 pattern 带 `*`，兜底会把 `WindTerm_2.6.0_Prerelease_11_…` 选成稳定版——hanxi 靠 regex 的 `[\d.]+` 段天然挡掉（`remote.go:128-129`），引擎只有 glob 挡不住；**正解 = 引擎侧新增一枚资产名收紧位（等价 regex/版本相等闸），这条账仍挂着**，也不许拿 `min_version` 冒充该闸（那是功能断层语义） | 已实装 | 有，两处判据：① 引擎侧 `spec.rs::tests::bare_name_variant_falls_back_only_after_a_strict_first_pass` 4 段（第一遍优先 / 带 `*` 不许兜底 / 精确裸名兜中 / **默认档零差不许放宽**）—— 这条是**当场抓住实现错误**的产物：第一版把 `bare_name` 短路进第一遍，于是 `app-9.9.9.zip` 被选成 `2.9.0` 的资产，判据直接把它按住；② 方言侧 `piik_spec.rs::bare_asset_name_defeats_pick_but_not_the_glob` 口径已翻（原来钉"恒 `None`＝拦路石"，现钉"第二遍兜中"并保留"命中名确实不含版本段"的证据）。原 `fetch.rs:1652 pick_requires_version_in_name` 钉的是默认档，未动、仍绿 | windterm 三个版本（2.3.0/2.4.0/2.6.0）**今天仍装不了**（受害面不变，理由与正解已钉在 `windterm/spec.rs:75-87` 与判据里）；piik 远程下载链**不再全哑**（51/53 条 release 的裸名资产现在挑得中）。实测：`cargo test -q -p bg-artifact` **138 绿**、`-p bg-modules --lib` 15 绿、`--test piik_spec` **17 绿**、`--test windterm_spec` **29 绿** |
 
 | 11 | ~~`bootstrap::run_capped` 的超时那一支谎报成功~~ **已办结（2026-12-07 06:0x 主会话）**：实装 = 返回型从 `(bool, String)` 改成 `(bool, String, bool)`（超时位带出），超时那一支先 `kill` 再 join 两个读线程拿到**已收到的部分**、回 `Ok((false, partial, true))`；预算从写死的常量改成入参（`ENV_PROBE_IDLE_MS` 由两个调用点传入），为的是判据能用 200 毫秒预算打一个 5 秒 ping，而不是让测试等满 15 秒。消费点：`EnvDetectProbe::run_version` 超时改回 `Err("{exe} 探测超时（15000 毫秒没回）")`（屏上从"版本空白"变成"探测超时"）、`git_config` 新增 `Ok((_, text, true)) => G::Failed{ timed_out: true }` 一档（方言层 `collect.rs:390` 早就预留了 `timed_out` 位，是装配根一直在喂 false）。判据 `bootstrap::tests::run_capped_reports_the_timeout_bit_instead_of_fake_success`（三条：成功位必须假、超时位必须真、预算必须生效——不许等满子进程自己的 5 秒）；实测 `cargo test -q -p bg-app --lib` **123 绿**、`-p bg-modules --lib` 30 绿、`--test envcheck_spec` 45 绿、`clippy -p bg-app --lib --tests` 0 条、`gate` ALL OK | 已实装 | 有（两处调用点 + 一条判据） | 原受害面已消；**同族第 12 条（`which_on_path` 扩展名顺序）仍未办** |
-| 12 | ~~`bootstrap::which_on_path` 先试无扩展名~~ **已办结（2026-12-07 04:5x 主会话）**：实装 = 顺序改成**可执行优先** `.exe → .cmd → .bat → ""`（裸名留最后兜底，POSIX 风格 PATH 里真有可直接执行的裸名仍找得到，不许堵死）；同时把"顺序"与"要不要经 `cmd /C`"两件事收进**一枚** `which_shape_in(path, name) -> Option<(PathBuf, bool)>`，`which_on_path_in`（纯函数，判据吃它，不改进程 PATH）与 `npm_executable()`（npm 执行件用，带 wrap 位）都是它的薄封装 —— 原来 npm 那一侧自己排了一遍 `.cmd → .exe → .bat → ""`，那是**同一规则的第二遍**，改一处漏一处就是本条要修的族 | 已实装 | 有：`EnvDetectProbe::which`、`git_config`、`EnvNpmRunner::npm_available/run` 三处消费；判据 `bootstrap::tests::which_prefers_the_executable_shape_over_a_bare_script`（fixture 同时放 `npm` 裸名脚本与 `npm.cmd`，必须回 `.cmd`；再钉"只剩裸名时仍找得到"与"带路径分隔符一律不认"两件事） | 原受害面（npm 一侧）已由 `npm_executable()` 绕开过，现在**所有**走 PATH 探测的工具一起受益；实测 `cargo test -q -p bg-app --lib` **124 绿**、`--test native_wiring` 6 绿（含真机 `npm --version` 那一档）、`-p bg-modules --lib` 30 绿、`--test envcheck_spec` 45 绿、`clippy -p bg-app --lib --tests` 0 条 |
+| 12 | ~~`bootstrap::which_on_path` 先试无扩展名~~ **已办结（2026-12-07 04:3x 主会话）**：实装 = 顺序改成**可执行优先** `.exe → .cmd → .bat → ""`（裸名留最后兜底，POSIX 风格 PATH 里真有可直接执行的裸名仍找得到，不许堵死）；同时把"顺序"与"要不要经 `cmd /C`"两件事收进**一枚** `which_shape_in(path, name) -> Option<(PathBuf, bool)>`，`which_on_path_in`（纯函数，判据吃它，不改进程 PATH）与 `npm_executable()`（npm 执行件用，带 wrap 位）都是它的薄封装 —— 原来 npm 那一侧自己排了一遍 `.cmd → .exe → .bat → ""`，那是**同一规则的第二遍**，改一处漏一处就是本条要修的族 | 已实装 | 有：`EnvDetectProbe::which`、`git_config`、`EnvNpmRunner::npm_available/run` 三处消费；判据 `bootstrap::tests::which_prefers_the_executable_shape_over_a_bare_script`（fixture 同时放 `npm` 裸名脚本与 `npm.cmd`，必须回 `.cmd`；再钉"只剩裸名时仍找得到"与"带路径分隔符一律不认"两件事） | 原受害面（npm 一侧）已由 `npm_executable()` 绕开过，现在**所有**走 PATH 探测的工具一起受益；实测 `cargo test -q -p bg-app --lib` **124 绿**、`--test native_wiring` 6 绿（含真机 `npm --version` 那一档）、`-p bg-modules --lib` 30 绿、`--test envcheck_spec` 45 绿、`clippy -p bg-app --lib --tests` 0 条 |
 
 **规矩**：以上任何一条写进台账或提交信息时，必须同时回答"实装了吗、谁在调用"。今晚已经三次
 靠这条抓出自己人的假话（`remove_cached` 注释说装配根已截获而实测零调用、`install_chain_wired`
@@ -684,7 +684,7 @@ UTF-16 假设，且 fork 面变大）；② 全局快捷键 `Ctrl+Shift+D` 接�
 ④ 厂商图标是否入库（上游 MIT 已实测，但 D31 那条红线口径是机主的话）；
 ⑤ `terminate_external` 这颗钮留不留（markeron 会真报 external，按全表判据它必须在册）。
 
-**⑩ envcheck 装与升接线（05:3x 主会话；在册 28 家不变，执行面从"缺件"变"能装能升"）**
+**⑩ envcheck 装与升接线（04:1x 主会话；在册 28 家不变，执行面从"缺件"变"能装能升"）**
 子任务交付 `envcheck/exec.rs`（npm 白名单装/升方言层，17 条新判据）+ `facts.rs` 的
 `NPM_CATALOG`（两条逐字对 hanxi `npmtool/catalog.go:25-28`）与 `DISK_RULES`（十五条目录规则 ×
 七字段逐字对 `diskusage/diskusage.go:139-263`）；`envcheck_spec` **45 绿**（含 13 条既有检测段一字未改）。
@@ -795,7 +795,7 @@ release 档共用同一个互斥体，第二个实例必须退出。`
 ⇒ **今晚没有新的内存读数**；上一个实测值是 12-06 收口那次的 max 工作集 28.9 MiB（预算 120 MiB）。
 这条不是"测了没问题"，是"没测成"——机主退出旧实例后随时可跑。
 
-**envcheck 的第三枚接缝 DiskProbe 接线（05:4x 主会话；"家底那一列"从缺件变有数）**
+**envcheck 的第三枚接缝 DiskProbe 接线（04:3x 主会话；"家底那一列"从缺件变有数）**
 目录表是子任务上一轮照一手抄好的（`facts::DISK_RULES` 十五条 × 七字段，判据
 `disk_rules_reproduce_hanxi_directory_table_exactly` 逐字对源），本轮补的是装配根那半边：
 
