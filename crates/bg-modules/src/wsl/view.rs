@@ -28,6 +28,15 @@ pub(super) fn row_actions(r: &DistroView) -> serde_json::Value {
             "method": spec::ACTION_VERBS[1],
             "argKey": spec::ARG_NAME_KEY,
             "argValue": r.name,
+            // **停止要先确认**(D67 续:不可逆动作一律确认)。`wsl --terminate` 对发行版本身
+            // 无损(再启动即回),但**里面没存盘的工作会丢、连着它的终端/容器会断**——
+            // 这一句必须在按下去之前说,而不是写在回执里事后解释。
+            // 正文单源 `facts::STOP_CONFIRM_BODY`(百工新增文案:hanxi 那页的确认框在 Vue 模板里,
+            // 不是后端事实 ⇒ 不冒充旧仓措辞,但内容逐条对 `--terminate` 的实际后果)。
+            "confirm": true,
+            "confirmBody": facts::STOP_CONFIRM_BODY
+                .replace('\u{0}', r.name.as_str())
+                .as_str(),
         },
     ])
 }

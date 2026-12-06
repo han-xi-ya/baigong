@@ -943,6 +943,34 @@ fn rows_carry_two_action_buttons_with_the_dialect_own_keys() {
                 !a["label"].as_str().unwrap_or("").is_empty(),
                 "钮不许长一张没有字的脸:{a}"
             );
+            // D67 续(2026-12-07 主会话):**停止是不可逆动作 ⇒ 必须先确认;启动不是,不许拦**。
+            // 钉的是"哪一颗该拦、哪一颗不该拦"的分工:两颗都拦会把机主烦死,
+            // 两颗都不拦就是拿一次误点换掉别人未存盘的工作。
+            if j == 1 {
+                assert_eq!(
+                    a["confirm"].as_bool(),
+                    Some(true),
+                    "停止这颗没声明 confirm:{a}"
+                );
+                let body = a["confirmBody"].as_str().unwrap_or_default();
+                assert!(
+                    !body.is_empty(),
+                    "confirm=true 却不给正文 ⇒ 装配根会拒发:{a}"
+                );
+                assert!(
+                    body.contains(row["name"].as_str().unwrap()),
+                    "确认正文必须指名道姓(哪一行就是哪一个发行版):{body}"
+                );
+                assert!(
+                    body.contains("未保存") && body.contains("无法撤回"),
+                    "正文要说清后果与不可逆,不许只写一句确定吗:{body}"
+                );
+            } else {
+                assert!(
+                    a["confirm"].as_bool() != Some(true),
+                    "启动这颗不该拦确认框(可逆动作被确认框淹掉,机主会开始无脑点确认):{a}"
+                );
+            }
         }
     }
     // 非 installed 的三档:零行零钮

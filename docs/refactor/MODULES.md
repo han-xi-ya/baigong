@@ -900,3 +900,42 @@ uninstall/terminate/kill）—— 打开页面就主动出网或改本机不可�
 实测：`cargo test -q -p bg-app --lib` **126 绿**（+1 不变判据）、`--test ui_navigation` exit=0、
 `--test dispatch_offline` 5 绿、`--test native_wiring` 6 绿；`clippy -p bg-app --lib --tests` 0 条；
 `gate` → `gate: ALL OK`。
+
+**D69 续之二：不可逆动作的确认闸落地（05:0x 主会话），wsl 的「停止」按下去先问一句**
+D67 当时写的是"结果表页没有行内动作机制"，D69 把钮长出来之后，这条就变成下一个问题：
+**不可逆动作不许一点就发**。本轮按 D67 原文的第三段实施（"确认归动作自己的声明"）：
+
+- 下发契约加两位（仍由方言层给，泵与组件都不发明）：`"confirm": true` + `"confirmBody": "…"`。
+  `pump::RowAction` 加 `confirm` 位；`find_row_action()` 从**这一页缓存的回执**里按
+  (method, argKey, argValue) 三段全等找回那颗钮 —— 递归扫"对象里带 actions 数组"的节点，
+  泵**不按模块认形状**（各家回执字段名不同：`rows` / `usage` / 分段数组），免得又写一份 if 名单。
+- `native_row_action` 分成两段：要确认 ⇒ **不发**，只开框（`confirm_kind = 3` + 正文）；
+  不要确认 ⇒ 直接 `dispatch_row_action`。确认框点「好」走的**还是同一个投递函数**，
+  命令形状与非确认路逐字相同（不分叉第二条投递路）。
+- 待确认位**另开一位** `Requests::pending_row_action`，与卸载的 `confirmation` 分开：
+  合成一位就会互相顶掉（开过卸载框再点行内钮，确认时发的是哪一个说不清）。
+  「取消」把两位一起清 —— 取消就是什么都没发，不许留一个待确认请求等下次误点。
+- **缺正文就拒到底**：方言层写了 `confirm: true` 却没给 `confirmBody` ⇒ 不开空框、不投递，
+  告警条 tone=2 说清缺件。防的是"框开出来一句人话都没有"。
+- wsl 侧：「停止」带 confirm + 指名道姓的正文（`facts::STOP_CONFIRM_BODY`，`\u{0}` 占位符换成
+  **行原文的发行版名**；内容逐条对 `wsl --terminate` 的实际后果：未存盘工作会丢、终端/服务断开、
+  数据本身无损可再启动，但这一次中断无法撤回）。「启动」**不带** confirm（可逆动作被确认框淹掉，
+  机主会开始无脑点确认，那才是真风险）。正文是百工新增文案（hanxi 那页没这颗钮，确认框在 Vue 模板里），
+  没冒充旧仓措辞。
+
+判据三处：`wsl_spec::rows_carry_two_action_buttons_with_the_dialect_own_keys` 加"哪颗该拦、哪颗不该拦"
+一段（并验正文指名道姓 + 含"未保存""无法撤回"）——**反例突变实测**：给「启动」也加 `confirm: true`
+⇒ 该判据当场 FAILED（`wsl_spec.rs:966`），还原后 19 绿；`ui_navigation::native_row_action_confirm_scenarios`
+四条（不发只开框 / 取消后零命令且不留待确认 / 确认后命令逐字相同 / 缺正文拒到底不开假框），
+走真投递路（回执经 `module:wsl` 通道进泵、缓存进页仓、再投影），不伸手进私有字段。
+**这条判据自身也被反例修过一次**：第一版没先 `open` 页面就发回执 ⇒ `native.is_native` 没置位、
+回执走通用分支不缓存，确认闸读不到动作，测试表现为"竟然直接投递了"；补上开页清命令后才绿。
+
+实测（最后一次编辑后）：`cargo test -q -p bg-app --lib` 126 绿、`--test ui_navigation` exit=0、
+`--test native_wiring` 6 绿、`--test dispatch_offline` 5 绿、`--test settings_caps` 5 绿；
+`-p bg-modules --lib` 30 绿、`--test wsl_spec` **19 绿**、`--test terminate_action` 11 绿；
+`clippy -p bg-app --lib --tests` 0 条；fmt 两包干净；`gate` → `gate: ALL OK`。
+
+**没跟着做的**（别误读成整批都齐了）：托管家族的卸载/强杀确认**一字未动**（它们本来就是确认路，
+kind=1/2 各走各位）；`lan`/`portscan` 的扫描动作今天没有 confirm 声明（扫描是可重复的只读探测，
+不属于"不可逆"）；`markeron` 的信使钮不拦（拉起二次实例可逆，且上游自己会翻态）。

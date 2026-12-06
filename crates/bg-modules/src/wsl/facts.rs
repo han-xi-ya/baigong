@@ -155,6 +155,16 @@ pub const ENGINE_READY: &[&str] = &[
 /// 它不再被任何动词 check,设置页也不为它出钮)。本家**不私造第二套键表**:启动与关闭各自
 /// 独立调用 `check`(不共享结果、不缓存、每动词现读盘)。判据:
 /// `gate_is_per_action_and_uncached` + `legacy_umbrella_grant_authorizes_nothing_but_keeps_the_file_legal`。
+/// 「停止」确认框正文（D67 续：不可逆动作一律确认）。`\u{0}` 是发行版名的占位符，
+/// 由 `view::row_actions` 用**行原文的名字**替换 —— 确认框必须指名道姓，
+/// 一句"确定要停止吗"不告诉人机主正在关掉哪一个发行版。
+/// 内容逐条对 `wsl --terminate` 的实际后果：发行版本身无损（再启动即回），
+/// 但其中未存盘的工作会丢、连着它的终端/服务会断；这条是**百工新增文案**
+/// （hanxi 那页没有这颗钮，确认框在 Vue 模板里也不是后端事实 ⇒ 不冒充旧仓措辞）。
+pub const STOP_CONFIRM_BODY: &str =
+    "将终止 \u{0}：这个发行版里未保存的工作会丢，连着它的终端与服务会立刻断开。\
+     数据本身不会损坏 —— 再次启动即可回到原来的状态；但这一次中断无法撤回。";
+
 pub const CAP_GATE_SPLIT_NOTE: &str = "启停两动词各自现调 capswitch::check(不共享、不缓存);Wsl 键拆分两枚属 bg-kernel(R 条目),方言层不私造键表";
 
 /// KindTag 位(与 wifi/portkill 同判:自建轨道 Native)。

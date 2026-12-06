@@ -1159,6 +1159,9 @@ fn main() {
     // ── D69 行内动作钮 + 刷新参数键名(2026-12-07 主会话)──
     native_row_action_scenarios();
 
+    // ── D67 续:不可逆动作的确认闸(2026-12-07 主会话)──
+    native_row_action_confirm_scenarios();
+
     println!(
         "ui_navigation: routing, theme persistence, search, clipboard feedback, \
          correlated actions, duplicate suppression, failures, confirmation, \
@@ -2088,4 +2091,126 @@ fn native_row_action_scenarios() {
         }
         other => panic!("期望 Command::Module,得 {other:?}"),
     }
+}
+
+/// D67 续(2026-12-07 主会话):**方言层说"这颗要确认",泵就必须先拦一道**。
+/// 四条钉死:
+/// ① `confirm: true` 的动作**不投递**,只开确认框(kind=3 + 正文来自 `confirmBody`);
+/// ② 点「取消」⇒ 待确认位清空,之后**没有任何命令**发出去(取消就是什么都没做);
+/// ③ 点「确认」⇒ 走的还是同一个投递函数,命令形状与非确认路**逐字相同**;
+/// ④ 方言层只写 `confirm: true` 却没给 `confirmBody` ⇒ **拒到底**:不开假框、不投递,
+///    告警条把缺件说清(tone=2)。这一条防的是"框开出来一句人话都没有"。
+/// 走的是真投递路(回执经 `module:wsl` 通道进泵、缓存进页仓、再投影),不伸手进私有字段。
+fn native_row_action_confirm_scenarios() {
+    let mut ui = Ui::new(8);
+    // 先真开一次页:回执要落进"这一页的缓存",前提是页仓知道 wsl 是自建轨
+    // (`native.is_native` 由 `open_native` 按注册表 kind 置位 —— 不开庭就直接发回执,
+    //  泵走的是通用分支,不会缓存成结果表)
+    ui.command("open", "wsl", "");
+    ui.win.set_current_module("wsl".into());
+    while ui.commands.try_recv().is_ok() {}
+    ui.platform_reply(
+        "module:wsl",
+        serde_json::json!({
+            "verdict": "installed",
+            "runningFromList": true,
+            "says": "枚举成功",
+            "rows": [{
+                "name": "Debian",
+                "stateText": "Running",
+                "version": "2",
+                "running": true,
+                "default": true,
+                "actions": [
+                    {"label": "启动", "method": "wsl.start", "argKey": "name", "argValue": "Debian"},
+                    {"label": "停止", "method": "wsl.stop", "argKey": "name", "argValue": "Debian",
+                     "confirm": true, "confirmBody": "将终止 Debian:未保存的工作会丢。"}
+                ]
+            }]
+        }),
+    );
+
+    // ① 确认闸:不发,只开框
+    ui.win
+        .invoke_native_row_action("wsl.stop".into(), "name".into(), "Debian".into());
+    assert!(
+        ui.commands.try_recv().is_err(),
+        "confirm=true 的动作竟然直接投递了 —— 不可逆动作必须先过确认框"
+    );
+    assert_eq!(ui.win.get_confirm_kind(), 3, "确认框没开(kind 应为 3)");
+    assert!(
+        ui.win
+            .get_confirm_body()
+            .as_str()
+            .contains("未保存的工作会丢"),
+        "框正文没带方言层给的那句:{}",
+        ui.win.get_confirm_body()
+    );
+
+    // ② 取消 = 什么都没发,而且待确认位必须清空
+    ui.command("confirm-cancel", "", "");
+    assert_eq!(ui.win.get_confirm_kind(), 0, "取消后框没收");
+    assert!(
+        ui.commands.try_recv().is_err(),
+        "取消后不该有任何命令;更不许留着一个待确认请求等下次误点"
+    );
+
+    // ③ 重新点钮 → 确认 → 命令形状与非确认路逐字相同
+    ui.win
+        .invoke_native_row_action("wsl.stop".into(), "name".into(), "Debian".into());
+    assert_eq!(ui.win.get_confirm_kind(), 3, "重开框失败");
+    ui.command("confirm-ok", "", "");
+    assert_eq!(ui.win.get_confirm_kind(), 0, "确认后框必须收");
+    match ui.commands.try_recv().expect("确认后应投递一条命令") {
+        Command::Module {
+            module,
+            method,
+            args,
+        } => {
+            assert_eq!((module.as_str(), method.as_str()), ("wsl", "wsl.stop"));
+            assert_eq!(args["name"], "Debian");
+        }
+        other => panic!("期望 Command::Module,得 {other:?}"),
+    }
+
+    // 可逆那颗不拦:直接投递,不开框
+    ui.win
+        .invoke_native_row_action("wsl.start".into(), "name".into(), "Debian".into());
+    assert_eq!(ui.win.get_confirm_kind(), 0, "启动这颗不该开确认框");
+    match ui.commands.try_recv().expect("启动必须直接投递") {
+        Command::Module { method, .. } => assert_eq!(method, "wsl.start"),
+        other => panic!("期望 Command::Module,得 {other:?}"),
+    }
+
+    // ④ confirm=true 却没有正文 ⇒ 拒到底(不开空框、不投递),并在告警条说清
+    ui.platform_reply(
+        "module:wsl",
+        serde_json::json!({
+            "verdict": "installed",
+            "runningFromList": true,
+            "says": "枚举成功",
+            "rows": [{
+                "name": "Ubuntu",
+                "stateText": "Stopped",
+                "version": "1",
+                "running": false,
+                "default": false,
+                "actions": [
+                    {"label": "停止", "method": "wsl.stop", "argKey": "name", "argValue": "Ubuntu",
+                     "confirm": true}
+                ]
+            }]
+        }),
+    );
+    ui.win
+        .invoke_native_row_action("wsl.stop".into(), "name".into(), "Ubuntu".into());
+    assert!(
+        ui.commands.try_recv().is_err(),
+        "缺 confirmBody 竟然还是投递了(等于没确认就干不可逆的事)"
+    );
+    assert_eq!(
+        ui.win.get_confirm_kind(),
+        0,
+        "缺正文不许开一个一句人话都没有的假框"
+    );
 }

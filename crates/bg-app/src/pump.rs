@@ -386,6 +386,9 @@ pub struct RowAction {
     pub method: String,
     pub arg_key: String,
     pub arg_value: String,
+    /// 这颗钮要不要**先弹确认框**(D67 续)。默认 false —— 只有方言层显式写
+    /// `"confirm": true` 的动作才拦一道;拦的时候**不发**任何东西。
+    pub confirm: bool,
 }
 
 /// 结果表的一行(纯数据档,便于离线判据;上屏时才折成 `ui_lib::NativeRow`)。
@@ -445,6 +448,7 @@ fn row_actions(row: &serde_json::Value) -> Vec<RowAction> {
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string(),
+                confirm: o.get("confirm").and_then(|v| v.as_bool()).unwrap_or(false),
             })
         })
         .collect()
@@ -1139,6 +1143,38 @@ fn native_query(win: &AppWindow, models: &UiModels, module: &str, text: &str) {
     }
 }
 
+/// 从这一页**缓存的回执**里找回那颗动作的原始 JSON(为的是读 `confirm` / `confirmBody`)。
+/// 递归扫所有"对象里带 actions 数组"的节点 —— 回执形状各家不同(`rows` / `usage` / 分段数组),
+/// 泵不按模块认形状,只按契约找契约,免得又写一份"每家一段 if"。
+fn find_row_action(
+    v: &serde_json::Value,
+    method: &str,
+    arg_key: &str,
+    arg_value: &str,
+) -> Option<serde_json::Value> {
+    use serde_json::Value as V;
+    match v {
+        V::Array(items) => items
+            .iter()
+            .find_map(|it| find_row_action(it, method, arg_key, arg_value)),
+        V::Object(o) => {
+            if let Some(list) = o.get("actions").and_then(|a| a.as_array()) {
+                let hit = list.iter().find(|a| {
+                    a.get("method").and_then(V::as_str) == Some(method)
+                        && a.get("argKey").and_then(V::as_str) == Some(arg_key)
+                        && a.get("argValue").and_then(V::as_str) == Some(arg_value)
+                });
+                if hit.is_some() {
+                    return hit.cloned();
+                }
+            }
+            o.values()
+                .find_map(|x| find_row_action(x, method, arg_key, arg_value))
+        }
+        _ => None,
+    }
+}
+
 /// 行内动作的泵侧落点(D69,2026-12-07):三段原文折成 `Command::Module{method, args:{key:value}}`
 /// 投出去。三条纪律:
 /// ① **只搬运不判定** —— 方法在不在本家动词表内、参数形状合不合法,都是方言层 `reply` 的
@@ -1146,6 +1182,65 @@ fn native_query(win: &AppWindow, models: &UiModels, module: &str, text: &str) {
 /// ② 参数值**原样带上**(不 trim、不改写):trim 与形状闸归方言层,那里有拒语词表兜着。
 /// ③ 投递失败必须现形(同 `native_query`:busy 落下 + 告警条 + tone=2),不许静默丢。
 fn native_row_action(
+    win: &AppWindow,
+    models: &UiModels,
+    module: &str,
+    method: &str,
+    arg_key: &str,
+    arg_value: &str,
+) {
+    // ── 确认闸(D67 续)──
+    // 方言层给某颗动作写了 `"confirm": true` ⇒ 泵**不发**,先开确认框;
+    // 框正文也只吃方言层给的 `confirmBody`(泵不发明"你确定吗"这种空话)。
+    // 写了 confirm=true 却没给正文 ⇒ 拒到底:不开假框、不投递,告警条说清缺件。
+    let page = models.page(module);
+    let meta = page
+        .borrow()
+        .native
+        .report
+        .as_ref()
+        .and_then(|r| find_row_action(r, method, arg_key, arg_value));
+    let wants_confirm = meta
+        .as_ref()
+        .and_then(|m| m.get("confirm").and_then(|v| v.as_bool()))
+        .unwrap_or(false);
+    if wants_confirm {
+        let body = meta
+            .as_ref()
+            .and_then(|m| m.get("confirmBody").and_then(|v| v.as_str()))
+            .unwrap_or("")
+            .to_string();
+        if body.is_empty() {
+            let mut p = page.borrow_mut();
+            p.native.banner = format!(
+                "这颗动作钮声明了要确认却没给确认正文（confirmBody 缺失），已拒发：{method}"
+            )
+            .into();
+            p.native.banner_tone = 2;
+            drop(p);
+            bind_native(win, &page.borrow());
+            return;
+        }
+        let mut p = page.borrow_mut();
+        p.native.busy = false;
+        drop(p);
+        models.requests.borrow_mut().pending_row_action = Some((
+            module.to_string(),
+            method.to_string(),
+            arg_key.to_string(),
+            arg_value.to_string(),
+        ));
+        win.set_confirm_title(format!("确认执行：{arg_value}").into());
+        win.set_confirm_body(body.into());
+        win.set_confirm_kind(3);
+        bind_native(win, &page.borrow());
+        return;
+    }
+    dispatch_row_action(win, models, module, method, arg_key, arg_value)
+}
+
+/// 真投递(确认框点「好」之后也走这一枚,不分叉第二条路)。
+fn dispatch_row_action(
     win: &AppWindow,
     models: &UiModels,
     module: &str,
@@ -1242,6 +1337,10 @@ struct Requests {
     next_id: u64,
     pending: HashMap<String, PendingRequest>,
     confirmation: Option<(String, String)>,
+    /// 待确认的**自建轨行内动作**(D67 续):`(模块, 方法, 参数键, 参数值)`。
+    /// 与 `confirmation`(托管卸载)分两位:两者的确认框文案来源、后续动作完全不同,
+    /// 合成一位就会互相顶掉(开过卸载框再点行内钮,确认时发的是哪一个说不清)。
+    pending_row_action: Option<(String, String, String, String)>,
 }
 
 struct PendingRequest {
@@ -1374,11 +1473,33 @@ pub fn wire_commands(win: &AppWindow, core: &Core, models: &UiModels) {
         match name.as_str() {
             // ── 弹层:确认目标只由 Rust 保存,取消零副作用 ──
             "confirm-cancel" => {
-                models.requests.borrow_mut().confirmation = None;
+                let mut r = models.requests.borrow_mut();
+                r.confirmation = None;
+                // 行内动作的待确认位一起清:**取消就是什么都没发**(D67 的硬口径),
+                // 留着它等于"下一次点确认会补发一个机主已经撤掉的请求"
+                r.pending_row_action = None;
+                drop(r);
                 win.set_confirm_kind(0);
                 return;
             }
             "confirm-ok" => {
+                // kind=3 是自建轨行内动作的确认(D67 续):走另一条 pending 位,
+                // 与卸载确认互不顶替
+                if win.get_confirm_kind() == 3 {
+                    let pending = models.requests.borrow_mut().pending_row_action.take();
+                    win.set_confirm_kind(0);
+                    if let Some((module, method, arg_key, arg_value)) = pending {
+                        dispatch_row_action(
+                            &win,
+                            &models,
+                            &module,
+                            &method,
+                            &arg_key,
+                            &arg_value,
+                        );
+                    }
+                    return;
+                }
                 let target = models.requests.borrow_mut().confirmation.take();
                 win.set_confirm_kind(0);
                 if let Some((module, version)) = target {
