@@ -195,6 +195,16 @@ export global HostedState {
 }
 
 // ── 设置页私有状态 ──
+// 能力授权的一行。字段就是屏上那一行,没有任何"组件自己判断"的余地:
+// `action` 为空串 ⇒ 那颗钮整件不实例化(只读档天生无键,摆一颗灰钮就是假入口,档案 #32)。
+export struct CapRow {
+    key: string,
+    label: string,
+    state: string,
+    action: string,
+    on: bool,
+}
+
 export global SettingsState {
     in-out property <ThemeChoice> theme: ThemeChoice.system;
     in property <bool> busy: false;
@@ -233,7 +243,17 @@ export global SettingsState {
     // 当前自启指向哪个 exe(空 = 没配)。这一行必须来自注册表回读:
     // 只报"已开启"而不说开机会跑哪一份,机主没法判断是不是他想要的那份(档案 #32 同族)。
     in property <string> autostart-target: "";
+
+    // ── 能力授权区(D57a ⓪-b)──
+    // 十一行来自 `Capability::ALL` 的声明序(只读 → 出网 → 改本机 → 杀伤),
+    // 词表与档位话术单源在 `bg-kernel::capswitch`,泵与组件都只搬运(档案 #2)。
+    in property <[CapRow]> caps;
+    // 总闸那一行:`destructive.json` 的真相,**只读显示**(机主裁定面板不接管总闸)
+    in property <string> master-gate: "";
+    in property <int> master-tone: 0;
+    callback cap-toggle(key: string);
 }
+
 
 // ── 自建轨道页(D57a):sysinfo/portkill 这类没有版本表的模块的结果屏状态 ──
 //

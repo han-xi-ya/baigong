@@ -73,6 +73,8 @@ export component SettingsView inherits Rectangle {
     callback check-self-update();
     callback set-notify(on: string);
     callback set-autostart(on: string);
+    // 能力授权:送的是**键名**,切换方向由装配根按回读决定(组件不知道也不需要知道当前是开是关)
+    callback cap-toggle(key: string);
 
     // Rectangle 根的直接子布局不自动铺满(坑 #2):显式绑 parent
     sv := VerticalLayout {
@@ -277,6 +279,55 @@ export component SettingsView inherits Rectangle {
                         tone: BtnTone.secondary;
                         enabled-state: !SettingsState.busy;
                         clicked => { root.set-notify(SettingsState.notify-terminal ? "off" : "on"); }
+                    }
+                }
+            }
+        }
+
+        // ── 能力授权(D57a ⓪-b):十一档一览 + 杀伤总闸只读显示 ──
+        // 这一组**不解释判据、不判断该不该给**:每行的文案与档位都是
+        // `settings::capability_rows` 从 `capswitch` 现读现算下发的(词表单源)。
+        SettingGroup {
+            heading: "能力授权";
+            note: "自建能力逐条开关,默认全关;只读档没有键、不经闸,所以那几行没有钮。"
+                + "杀伤类动作还要「破坏性总闸」同开才放行 —— 总闸在这里只显示、不切换。";
+            caps := VerticalLayout {
+                vertical-stretch: 0;
+                spacing: Theme.gap_xs;
+                for c in SettingsState.caps: HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.gap_sm;
+                    Text {
+                        // 一行两截:做什么(档名)+ 现在什么档(Decision 原文,不折叠)
+                        text: c.label + " —— " + c.state;
+                        color: c.on ? Theme.text_2 : Theme.text_3;
+                        font-size: Theme.font_sm;
+                        vertical-alignment: center;
+                        min-width: 0px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                    // 空 action ⇒ 整件不实例化(摆一颗灰钮就是假入口,档案 #32)
+                    if c.action != "": BaigongButton {
+                        text: c.action;
+                        tone: BtnTone.secondary;
+                        enabled-state: !SettingsState.busy;
+                        clicked => { root.cap-toggle(c.key); }
+                    }
+                }
+                // 总闸一行:红档必须现形,不许静默(机主要知道杀伤为什么不动)
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.gap_sm;
+                    Text {
+                        text: SettingsState.master-gate;
+                        color: SettingsState.master-tone == 2
+                            ? Theme.danger
+                            : (SettingsState.master-tone == 1 ? Theme.warn : Theme.text_3);
+                        font-size: Theme.font_xs;
+                        min-width: 0px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
                     }
                 }
             }

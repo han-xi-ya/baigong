@@ -145,8 +145,36 @@ impl Capability {
 
     /// 盘上键名 → 能力(含只读名一律判 None:只读名不是合法键,见 `key` 注)。
     pub fn from_key(key: &str) -> Option<Capability> {
+        // `key()` 为 `None` 的那些(只读档)天生不可寻:它们没有键、不落盘、永不闸。
+        // 空串必须先挡掉,否则 `Some("")` 与任何键都不等,但调用方会以为"找到了一个键"。
+        if key.is_empty() {
+            return None;
+        }
         Self::ALL.iter().copied().find(|c| c.key() == Some(key))
     }
+
+    /// 屏上一行说什么(设置页「能力授权」区的**唯一词表**,`bg-app::settings` 只搬运不改写)。
+    /// 词表口径逐条对 `docs/refactor/DECISIONS.md` 的 D53/D54/D57a —— 这里写的是"这一档放行的是
+    /// 什么动作",不是模块介绍(介绍在目录 description,两处各写就漂)。
+    pub fn label_cn(self) -> &'static str {
+        match self {
+            Self::Sysinfo => "系统档案只读采集",
+            Self::PortkillQuery => "端口占用查询(只读)",
+            Self::Wifi => "已保存 WiFi 信息查询(只读)",
+            Self::EnvcheckDetect => "开发环境检测(只读)",
+            Self::PublicIp => "公网出口诊断(主动出网)",
+            Self::PortScan => "端口扫描(主动出网)",
+            Self::Lan => "局域网扫描(主动出网)",
+            Self::FileShare => "局域网快传(监听端口并出网)",
+            Self::Envcheck => "开发环境安装与升级(改本机)",
+            Self::Wsl => "WSL 发行版启停(改本机)",
+            Self::Portkill => "结束进程(杀伤动作)",
+        }
+    }
+
+    /// 只读档的**屏上说明**(为什么这一行没有钮):话术单源在此,设置页不另写一句。
+    pub const READ_ONLY_NOTE: &'static str =
+        "只读能力:无键、不落盘、永不闸 —— 不需要授权,也没有可关的东西";
 }
 
 /// 一次放行判定的完整形状。**判定入口只有 [`check`]**;各变体互斥且必居其一,

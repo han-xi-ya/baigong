@@ -157,6 +157,95 @@ pub fn terminate_no_ask(state_root: &Path, module: &str) -> bool {
         .any(|m| m == module)
 }
 
+// ── 能力授权区(D57a ⓪-b):屏上形状的唯一装配口 ──────────────────────────
+
+/// 设置页「能力授权」的一行。**字段就是屏上那一行**,泵与组件都不再加解释。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapRow {
+    /// 授权键;`None` = 只读档(没有键 ⇒ 整行不给钮)。
+    pub key: Option<&'static str>,
+    /// 这一档放行的是什么动作(词表单源 `capswitch::Capability::label_cn`)。
+    pub label: &'static str,
+    /// 档位档名(取自 `Decision` 的 Display 原文,**不折叠**:
+    /// "没授权"、"授权文件不可采信"、"总闸关着"是三件不同的事,折叠就把故障说成默认)。
+    pub state: String,
+    /// 屏上那颗钮的文案;`None` = 这一行没有钮。
+    pub action: Option<&'static str>,
+    /// 当前是否放行(只读档恒 `true`,它的"放行"不是授权来的,`state` 那一列会说清)。
+    pub on: bool,
+}
+
+/// 总闸那一行的屏上事实(`destructive.json` 的真相,只读显示 —— 机主裁定:面板只**显示**总闸)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MasterGateView {
+    pub state: String,
+    /// 0=正常可见 1=提醒 2=不可采信/关着(红档 ⇒ 屏上必须现形,不许静默)
+    pub tone: i32,
+}
+
+/// 装配口的全部输出:十一行 + 总闸一位。
+///
+/// 顺序 = `Capability::ALL` 的声明序(只读 → 出网 → 改本机 → 杀伤),
+/// **不按字母、不按 id 名单** ⇒ 新增一档必然出现在这一族里,漏不掉。
+pub fn capability_rows(state_root: &Path) -> (Vec<CapRow>, MasterGateView) {
+    let rows = bg_kernel::capswitch::Capability::ALL
+        .iter()
+        .map(|cap| {
+            let decision = bg_kernel::capswitch::check(state_root, *cap);
+            let key = cap.key();
+            // 钮只给"有键且能改"的那些;`GrantUntrusted` 那一档**仍然给钮** ——
+            // 机主要能从坏档里走出来(重写一份合法的),但状态列必须先把坏档说清。
+            let action = match key {
+                Some(_) => Some(if decision.is_allowed() {
+                    "撤权"
+                } else {
+                    "授权"
+                }),
+                None => None,
+            };
+            CapRow {
+                key,
+                label: cap.label_cn(),
+                state: decision.to_string(),
+                action,
+                on: decision.is_allowed(),
+            }
+        })
+        .collect();
+    let master = match bg_kernel::capswitch::master_gate(state_root) {
+        bg_kernel::capswitch::MasterGate::On => MasterGateView {
+            state: "总闸:开(杀伤类动作还要各能力键齐开才放行)".to_string(),
+            tone: 0,
+        },
+        bg_kernel::capswitch::MasterGate::Disabled => MasterGateView {
+            state: "总闸:关(机主手动置 false —— 杀伤类动作一律不放行)".to_string(),
+            tone: 2,
+        },
+        bg_kernel::capswitch::MasterGate::Absent => MasterGateView {
+            state: "总闸:文件不存在 ⇒ 默认关(缺文件是合法态,不是坏档)".to_string(),
+            tone: 1,
+        },
+        bg_kernel::capswitch::MasterGate::Untrusted(reason) => MasterGateView {
+            state: format!("总闸:不可采信 —— {reason}"),
+            tone: 2,
+        },
+    };
+    (rows, master)
+}
+
+/// 切换一个能力键。**只接受有键的那些**(只读档没有键 ⇒ 拒,而不是"改了一个不存在的东西")。
+pub fn toggle_capability(state_root: &Path, key: &str) -> Result<String, String> {
+    let Some(cap) = bg_kernel::capswitch::Capability::from_key(key) else {
+        return Err(format!(
+            "“{key}” 不是能力键:十一档里没有这个键(只读档天生无键,不可切换)"
+        ));
+    };
+    let on = !bg_kernel::capswitch::check(state_root, cap).is_allowed();
+    bg_kernel::capswitch::set(state_root, cap, on).map_err(|e| e.to_string())?;
+    // 回的是**回读后的档位**,不是"我刚点了什么":屏上必须跟着文件的真相
+    Ok(bg_kernel::capswitch::check(state_root, cap).to_string())
+}
+
 pub fn path(state_root: &Path) -> PathBuf {
     state_root.join("app.json")
 }

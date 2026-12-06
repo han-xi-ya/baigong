@@ -1493,6 +1493,7 @@ pub fn wire_commands(win: &AppWindow, core: &Core, models: &UiModels) {
                 win.set_page(Page::Settings);
                 fill_terminate_no_ask(&win, &models);
                 fill_self_page(&win, &models);
+                fill_caps(&win, &models);
                 return;
             }
             "close-settings" => {
@@ -1698,6 +1699,22 @@ pub fn wire_commands(win: &AppWindow, core: &Core, models: &UiModels) {
                 );
             }
             // B12:开关落盘(arg 只接受 on/off,别的值一律拒,不猜)
+            // 能力授权(D57a ⓪-b):送的是**键名**,切换方向由装配根按回读算
+            // (组件不知道也不需要知道当前是开是关 ⇒ 不会出现"屏上是开、文件里是关"两张账)。
+            "cap-toggle" => {
+                match crate::settings::toggle_capability(&models.state_root, arg.as_str()) {
+                    Ok(state) => {
+                        fill_caps(&win, &models);
+                        // 回执说"现在的档位",不说"我把它打开了":写进去还要回读才算事实
+                        settings_message(
+                            &win,
+                            &format!("“{}” 现在的档位：{state}", arg.as_str()),
+                            false,
+                        );
+                    }
+                    Err(e) => settings_message(&win, &e, true),
+                }
+            }
             "notify-toggle" => {
                 let on = match parse_switch_arg(arg.as_str()) {
                     Some(v) => v,
@@ -2045,6 +2062,28 @@ fn goto_module_or_home(win: &AppWindow, models: &UiModels) {
         win.set_selected_module("".into());
         win.set_page(Page::Home);
     }
+}
+
+/// 能力授权区重画(D57a ⓪-b)。词表与档位全部现读现算自 `capswitch`,泵只搬运。
+///
+/// 为什么每次切换都整组重画:十一行里"总闸"与"某能力"是**互相解释**的
+/// (杀伤档的档位串会说"总闸未开"),留一行旧值就是两张账同屏(档案 #2)。
+fn fill_caps(win: &AppWindow, models: &UiModels) {
+    let (rows, master) = crate::settings::capability_rows(&models.state_root);
+    let g = win.global::<ui_lib::SettingsState>();
+    let items: Vec<ui_lib::CapRow> = rows
+        .into_iter()
+        .map(|r| ui_lib::CapRow {
+            key: r.key.unwrap_or("").into(),
+            label: r.label.into(),
+            state: r.state.into(),
+            action: r.action.unwrap_or("").into(),
+            on: r.on,
+        })
+        .collect();
+    g.set_caps(ModelRc::from(Rc::new(VecModel::from(items))));
+    g.set_master_gate(master.state.into());
+    g.set_master_tone(master.tone);
 }
 
 fn action_name(call: &HostedCommand) -> &'static str {

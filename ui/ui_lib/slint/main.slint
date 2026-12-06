@@ -301,6 +301,8 @@ export component AppWindow inherits Window {
             check-self-update() => { root.command("check-self-update", "", "", ""); }
             set-notify(on) => { root.command("notify-toggle", "", on, ""); }
             set-autostart(on) => { root.command("autostart-toggle", "", on, ""); }
+            // 能力授权:送键名,切换方向由装配根按回读决定(D57a ⓪-b)
+            cap-toggle(k) => { root.command("cap-toggle", "", k, ""); }
         }
     }
 
