@@ -446,7 +446,7 @@
 |---|---|---|---|---|
 | 1 | **D71-③** | 官方只给 MD5 的发布源（guoheview）要不要让引擎认 md5 | 三选一：(a) 认 md5 且徽章挂"弱摘要"、(b) 接受不校验并挂"无摘要"、(c) 本家远程链先不接只走导入 | guoheview 的"从网上列版本并下载"一直是缺的；现在屏上能看声明面与本地导入，**不会更坏**，但这条账挂着 |
 | 2 | **D71-①②** | 自建 JSON 发布接口（`Source::Channels` + feed 解析器）接不接 | 与 1 同批裁（三件是一套） | 同上；单接其中一件是死代码，不能做 |
-| 3 | **D65** | heukms 需要引擎 RAR5 解包器（新增 `rar` 依赖） | **代价已实测（见 §48）**：净增 0.26 MiB、开箱链不上要补 4 行 link 指令、UnRAR 授权要求随包带原文；真解未验证 | 不裁 ⇒ heukms 远程安装永远走不通，只剩本机导入 |
+| 3 | **D65** | heukms 需要引擎 RAR5 解包器 | **三条路都已实测（§48 + §51）**：A `unrar` +0.26 MiB 但要带 UnRAR 许可原文、构建机要 C++；B `rar-rs` BSD-2 纯 Rust 但 +1.95 MiB **顶破 15 MiB 预算**；C 不做远程链 | 不裁 ⇒ heukms 远程安装永远走不通，只剩本机导入 |
 | 4 | **D66** | fileshare 要新增 HTTP 服务端 + 内嵌资源 | **代价已实测（见 §49）**：A `tiny_http` +0.36 MiB/6 枚依赖（无 multipart）；B `axum`+multipart +0.65 MiB/61 枚锁定 | 不裁 ⇒ ⑧ fileshare 整家不做（今天连方言层都没开工，不批不会留半截桩） |
 | 5 | **D64** | 果核看图要不要接管文件关联（设为默认图片查看器） | **证据已补齐（见 §50）**：hanxi 自己屏面逐字写"不静默接管"（NanaZipView.vue:208）+ 百工三层判据已钉住 ⇒ 默认不接管；推翻要付三件代价 | 不裁 ⇒ 维持"不接管"（已是现状，不是空挂） |
 | 6 | **D70-①** | Recordly 的 AGPL-3.0 + 品牌附加条款：分发物能不能携带其资产/像素 | 维持纯托管（不携带） | 不裁=维持现状；一旦想打离线包必须先批这条 |
@@ -478,7 +478,7 @@ D65 原文问的是"要不要给引擎新增 rar 依赖"。之前这条挂着是
 | 体积涨多少？ | 最小可执行 **0.13 → 0.39 MiB，净增 0.26 MiB**（release，引用了 `open_for_processing`+`read_header`+`extract` 整条路）。vendor 出的 `unrar.lib` 本身 3.78 MiB，链接器 `/OPT:REF` 把没引用的段剪掉了 ⇒ **落到百工的增量按这条净增估**（当前 13.43 MiB，加完约 13.7 MiB，预算 15 MiB 内） | `python` 现算两个 exe 的字节数 |
 | 能不能真解 RAR5？ | **未验证**。手上没有可测的 RAR5 档，而唯一现成的靶子就是 HEU 的 rar——**没批准前不下载它**。⇒ 这条只证明"链得起来、涨多少"，不证明"解得开" | — |
 | **许可**（这条最要紧） | UnRAR 授权第 2 条原文：源码是 **freeware**，"**may be used in any software to handle RAR archives without limitations free of charge, but cannot be used to develop RAR (WinRAR) compatible archiver and to re-create RAR compression algorithm, which is proprietary. Distribution of modified UnRAR source code … provided that full text of this paragraph … is included in license … and in source code comments of resulting package**"。⇒ **只解压 = 允许**；百工不做压缩器 = 不触禁令；**但必须把这段原文随发行包带在许可/文档与源码注释里**（这是义务，不是可选项） | `vendor/unrar/license.txt` 原文逐字 |
-| 与 hanxi 的对照 | hanxi 走的是 **`github.com/nwaples/rardecode v1.1.3`（BSD-2-Clause、纯 Go、零传递依赖）**，无上述义务；**Rust 生态没有对应的纯 Rust RAR5 解码器**（`rar` crate 同样绑 UnRAR，license 字段还是 MIT 单值）⇒ 这不是"照抄 hanxi 就行"，是**换语言后换了性质** | hanxi `go.mod:10`；hanxi `heukms/version/models.go:16-17`（"纯 Go、实测解 64.0.0 的 rar 得主程序 SHA256"） |
+| 与 hanxi 的对照 | hanxi 走的是 **`github.com/nwaples/rardecode v1.1.3`（BSD-2-Clause、纯 Go、零传递依赖）**，无上述义务；~~**Rust 生态没有对应的纯 Rust RAR5 解码器**~~ ⇒ **这句是错的，见 §51**：`rar-rs` 就是纯 Rust 的 RAR5/RAR7 实现（BSD-2-Clause）。本节当时只查了 `unrar`/`rar` 两枚绑 C++ 的 crate 就下了全称结论 ⇒ 档案 #41 同族（局部取证当全量事实）。仍然成立的是"**A 这条路绑的是 UnRAR 源码、带许可义务**"这半句，不成立的是"没有别的路" | hanxi `go.mod:10`；hanxi `heukms/version/models.go:16-17`（"纯 Go、实测解 64.0.0 的 rar 得主程序 SHA256"） |
 
 **给机主的一句话**：批了 ⇒ 体积 +0.26 MiB（预算内）、多一枚要我们自己在 build.rs 里补链接指令的 C++ 依赖、发行包必须带 UnRAR 那段许可原文；不批 ⇒ heukms 的远程安装永远走不通，只剩"本机导入"一条路（而导入也要认固定名，见 §7.6 与 heukms 的缺口账）。**两条都不丢人，但别当"没代价"。**
 
@@ -528,3 +528,19 @@ D64 原文问的是"果核看图的文件关联要不要接管"，一直挂着�
 **没做的半边（如实）**：屏上今天**没有**一行正面写"文件关联由 Windows 控制，百工不接管"。
 判据只保证"不许谎称接管"，不保证"主动说明不接管"。要补这行，得先有**渲染落点**
 （托管页现有字段里没有"说明段"，`config_dir`/`advisory` 都不合适）⇒ 归 §7.6 的呈现层那一族，别当已做。
+
+## 51. D65 的第二条路（2026-12-07 05:3x 主会话实测；**§48 的结论要按这节改读**）
+
+起因：heukms 子任务的规划里提到 `rar-rs`，我去核——**§48 那句"Rust 生态没有纯 Rust 的 RAR5 解码器"是我写错了**（只查了 `unrar`/`rar` 两枚绑 C++ 的就下全称结论）。这一节把三条路一起摆平。全部本机实测，探针建在 `$HOME/rars/`，**测完即删，仓库零改动**。
+
+| 路 | 许可 | 体积净增 | 构建要求 | 实测证据 |
+|---|---|---|---|---|
+| **A：`unrar 0.5.8`**（绑 UnRAR C++ 源码） | 包装层 MIT/Apache，**但受 UnRAR 授权第 2 条约束**：freeware、只许"处理 RAR"、禁做兼容压缩器，**且必须把该段原文随发行包带在许可/文档与源码注释里** | **+0.26 MiB**（0.13→0.39） | 构建机**必须有 MSVC/C++**（本机 PATH 里 cl/gcc/cc 全空，`cc` 靠注册表找到 VS BuildTools 才编过）；开箱**链不上**，要我们这侧补 4 行 `cargo:rustc-link-lib` | §48 原文；vendor 83 个 .cpp、`unrar.lib` 3.78 MiB |
+| **B：`rar-rs 0.19.2`**（纯 Rust） | **BSD-2-Clause**（自带 `LICENSES/` 与 `THIRD_PARTY_LICENSES.md`），**无 UnRAR 那段义务** | **+1.95 MiB**（0.12→2.07）⇒ **13.43 + 1.95 = 15.38，顶破 15 MiB 预算** | 纯 Rust 零 C++；`rust-version = "1.95"`（本机 rustc 1.100.1 ✓）；依赖树 **51 枚**；`[features]` 只有 `default = []` 与 `parallel = ["dep:rayon"]`，**没有能砍掉写入/legacy codec 的开关** ⇒ 1.95 是下限 | 真跑 `create_and_extract`：建 RAR5 → 解出 2 名 → `verified: 2 ok, 0 failed`，exit=0 |
+| **C：不做** | — | 0 | — | heukms 只剩"本机导入"，且导入也只认固定名锚点（缺口账第 2 条） |
+
+**B 的两条保留，必须跟好消息一起说**：
+1. **往返用的是 rar-rs 自己写的档**：证明的是"这台机器编得起来、解得开它自己的 RAR5"，**不证明能解 WinRAR 产出的 HEU 那个 rar**。它 README 自称 "Behavior is validated against WinRAR/UnRAR"，那是**它的宣称**，不是我的证据；要拿证据只能找一枚非商店、可安全处置的 WinRAR 产物做往返，本机没有，也不该为此去下 HEU 的包。
+2. **体积这格 B 直接顶预算**。走 B 就得同时改预算或从别处砍体积——那是另一笔账，不能默认"涨一点没事"。
+
+**⇒ D65 的问法变了**：不再是"加不加 rar 依赖"，而是 **"A 的许可义务 + 构建机 C++ 依赖" 换 "B 的 +1.95 MiB 破预算"，还是 C 的这家不做远程链**。三条都能选，唯独"随便挑一条、不写代价"不能选。
