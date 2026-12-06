@@ -21,6 +21,14 @@ use bg_modules::Registry;
 /// 已新增第一行 = crossdesk(2026-12-07)。要再新增就往这里加一行,并在对应 `spec.rs` 里写清出处(crossdesk 建批时第一个用 `tag_glob`）。
 const TIGHTENED: &[(&str, &str)] = &[
     (
+        "bili23",
+        "tag_glob + require_official_digest:hanxi `version/remote.go:49`/`:182-195` 的三段正则 +\
+         「无摘要不入列表」两闸;百工侧 glob 近似 `v*.*.*`(19 条两段旧 tag 实测出局、2 条 `-rc`\
+         靠 flag 出局,与 hanxi 集合今天一致),实测 22/22 过闸行带 digest ⇒ 摘要闸零代价。\
+         **差额账**:13 条 v1.63~v1.70.4 的旧资产形制行引擎**列表层拦不住**(spec 头注拦路石 1),\
+         判据 5 按现状钉死,补闸那天该判据变红逼销账",
+    ),
+    (
         "markeron",
         "require_official_digest:hanxi `version/manager.go:173-180` 本就「缺失一律拒装,不做无校验安装」,\
          且 2026-12-07 实测 83/83 条便携资产带 sha256(本机对 v2.41.0 下载件 sha256sum 逐字全等)\

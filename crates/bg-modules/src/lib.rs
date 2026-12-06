@@ -16,6 +16,9 @@ pub mod trait_;
 pub mod airsnip;
 // bcu = 双层锚点(外层启动器/内层 win-x64 真身)+ 提权未接线首家:判据与实测缺口单源在 `bcu/spec.rs` 头注。
 pub mod bcu;
+// bili23 = B 站下载器纯托管首家(D52 批 G / MODULES 批 G-3a,2026-12-07):不内嵌、不代做下载,
+// "不承诺永远能下"与"凭据不回显/不代存"是声明面硬口径,逐字段见 `bili23/spec.rs` 头注。
+pub mod bili23;
 // ccswitch = 便携 zip + 单实例信使唤窗首家(D52 批 B,2026-12-06):切换供应商不内嵌,
 // 逐字段取证与引擎缺口清单见 `ccswitch/spec.rs` 头注;唤窗/数据目录两颗钮今天 Unwired。
 pub mod ccswitch;

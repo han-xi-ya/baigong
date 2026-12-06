@@ -3302,6 +3302,29 @@ mod nav_presentation_tests {
         // 按「：」裁到前段(长句只有一个分隔符,其后子功能列举整段丢弃;理由见 registry.rs 同处)
         description: "果核看图 GuoheView 极速 RAW 图片查看器",
     };
+    const BILI23: CatalogEntry = CatalogEntry {
+        id: "bili23",
+        // 与真 ENTRY 逐字同值(bg-modules/src/bili23/spec.rs 的 ENTRY;名字 catalog.go:44)
+        name_cn: "Bili23 Downloader",
+        kind: KindTag::Hosted,
+        wave: 1,
+        // 首词恒为 id;用途词与口语词是百工自造(hanxi 无别名表),不含厂商机制词
+        aliases: &[
+            "bili23",
+            "Bili23 Downloader",
+            "B站",
+            "bilibili",
+            "视频下载",
+            "下视频",
+            "弹幕",
+        ],
+        hidden: false,
+        // 分组三证:hanxi catalog.go:46 "media" + module.go:59 Nav GroupMedia + navigation.ts:230
+        category: "media",
+        // 按「：」裁到首段(其后是机制列举);裁的另一层作用:百工不内嵌下载、不代做下载,
+        // 照抄整句会被读成"这里能下视频"(理由见 registry.rs 同处)
+        description: "收纳开源 B 站视频下载器 Bili23 Downloader",
+    };
     const MARKERON: CatalogEntry = CatalogEntry {
         id: "markeron",
         // 与真 ENTRY 逐字同值(bg-modules/src/markeron/spec.rs 的 ENTRY;名字两证
@@ -3375,6 +3398,7 @@ mod nav_presentation_tests {
             &RECORDLY,
             &GUOHEVIEW,
             &MARKERON,
+            &BILI23,
             &HEUKMS,
             &TOYS,
         ]
@@ -3542,7 +3566,7 @@ mod nav_presentation_tests {
         );
         assert_eq!(
             by("media"),
-            ["piclite", "recordly"],
+            ["bili23", "piclite", "recordly"],
             "同组按 id 字典序;piclite 是首家(此前空组),recordly 第二家(catalog.go:467 + module.go:60 两证)"
         );
         let mut other = by("other");

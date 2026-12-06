@@ -391,7 +391,7 @@ mod tests {
         let reg = Registry::from_inventory();
         let json = serde_json::to_value(reg.catalog()).unwrap();
         let arr = json.as_array().unwrap();
-        assert_eq!(arr.len(), 28);
+        assert_eq!(arr.len(), 29);
         for e in arr {
             let id = e["id"].as_str().unwrap();
             assert_eq!(
@@ -504,6 +504,10 @@ mod tests {
             desc("wsl"),
             "Windows Subsystem for Linux —— 本家仅列表与启停(首片)"
         );
+        // bili23 按「：」裁到首段(catalog.go:45):其后「版本管理、JobObject 托管启停与窗口唤起」
+        // 是机制列举 ⇒ 整段丢弃(rufus/piik/recordly 同口径)。**这条裁剪还挡一件事**:
+        // 百工不内嵌下载、不代做下载,照抄整句会被读成"这里能下视频"
+        assert_eq!(desc("bili23"), "收纳开源 B 站视频下载器 Bili23 Downloader");
         // markeron 按「：」裁到首段(catalog.go:285 原句「收纳屏幕标注工具 MarkerOn：…」):
         // 其后是子功能列举 ⇒ 整段丢弃。**这条裁剪在这里还有一层作用**:原句后半带
         // "标注开关/快捷键"一类动作面,而本家那颗钮今天 Unwired ⇒ 照抄就等于宣称屏上能切
@@ -590,9 +594,10 @@ mod tests {
             "recordly",
             "guoheview",
             "markeron",
+            "bili23",
         ] {
             assert!(reg.get(id).is_some(), "module {id} 未注册");
         }
-        assert_eq!(reg.len(), 28);
+        assert_eq!(reg.len(), 29);
     }
 }

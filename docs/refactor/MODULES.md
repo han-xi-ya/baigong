@@ -720,3 +720,38 @@ clippy bg-app/bg-modules（scoped）**0 条**；`cargo run -q -p xtask -- gate` 
 ⇒ 屏上按下后要等终态，最长 10 分钟）；③ claude/codex 不在检测表 ⇒ 装完屏上看不到版本变化；
 ④ omp 官方脚本装/更/修通道未派工（hanxi `service.go:426-544`）；⑤ 装/升与"卸"共用 `envcheck` 一枚键
 （机主只批了装/升；按 wsl 先例拆 `EnvcheckInstall`/`EnvcheckUpgrade` 需 bg-kernel 键表派工）。
+
+**批 G-3a bili23 入库（06:3x 主会话；在册 29 家）——B 站下载器"纯托管"这条边界第一次成文**
+子任务交付 `bg-modules/src/bili23/{facts,spec,mod}.rs`（421/418/131 行）+ `tests/bili23_spec.rs`
+（806 行 / **14 个测试函数**，两条反例突变命中：把资产档改裸名档 → 判据 2 红；running 档剥掉
+"也不承诺永远能下" → 判据 7 红）。主会话代做注册：`lib.rs` 注册行、`registry.rs` 两处 28→29 +
+id 名单 + description 抽样（「收纳开源 B 站视频下载器 Bili23 Downloader」按「：」裁首段，
+其后机制列举整段丢弃 —— **裁的第二层作用**：百工不内嵌下载、不代做下载，照抄整句会被读成
+"这里能下视频"）、`spec_gates_default` 的 `TIGHTENED` 加行（`tag_glob` + `require_official_digest`，
+**差额账写在行里**：13 条 v1.63~v1.70.4 的旧资产形制行引擎列表层拦不住）、
+`dispatch_offline` 28→29、`ui_navigation` 20→21（bili23 落 declaring 支）、`host_view` 假目录
+`BILI23` + media 组名单 `["bili23","piclite","recordly"]`。图标轨**不加臂**（`app:bili23` 入库要
+ui 资产，按 ccswitch/piclite 先例今天落 `i:box`）。
+
+三条硬口径值得单独点名（都是"负声明"，比功能声明更容易被后人吹掉）：
+1. **不承诺永远能下**：判据 8 逐串扫，**每一处「永远能下」必须以「不承诺」领起**（剥掉前缀即红），
+   running/external/stopped 三档话术都得带"窗口 + 不承诺"；
+2. **凭据零代存、零回显**：载荷（args/env 恒空 + 动作 id 无凭据动词）、日志/事件
+   （`has_stdout_log=false` + STATUS/QUIT_OUTCOME 字段表逐条无凭据位）、回执（序列化 spec 全部
+   字符串无 `SESSDATA`/`bili_jct`/… 字段名，更无 `X=` 值形）**三处分开扫**；
+   上游实际是 **DPAPI 加密落盘**（`src/util/common/config.py:311-321`/`:455-484` 实读），
+   比机主"允许明文存"的底线更严 ⇒ 百工维持"永不提供 Cookie 输入/导出面"这条**负裁决**；
+3. **不内嵌下载动词**：`download_video` 一类方法在方言 rpc 表里**机械拒**（判据 14），
+   六颗在册动词全是 facts 复读投影。
+
+实测（最后一次编辑后）：`cargo test -q -p bg-modules --lib` 30 绿、`--test bili23_spec` **14 绿**、
+`spec_gates_default` 2 绿、`terminate_action` 11 绿；`-p bg-app --lib` 123 绿、`dispatch_offline` 5 绿、
+`native_wiring` 6 绿、`settings_caps` 5 绿、`ui_navigation` exit=0；clippy bg-modules（lib+bili23_spec）
+与 bg-app（lib+tests）**0 条**；fmt 干净；`gate` → **`gate: ALL OK`**（零违规零黄线）。
+
+**bili23 的拦路石与遗留（登记在 spec 头注，无桩）**：① 引擎列表层无「资产形制」闸 ⇒ 13 条旧形制行
+入表、下载恒回「无匹配资产」（判据 5 按**今天引擎行为**钉死，补闸那天该判据变红逼销账）；
+② `QuitSignal` 没有"优雅不兜底"档 ⇒ 通用「退出」宽限耗尽会整树终止，与 hanxi「Quit 三态绝不强杀」
+相反，`grace` 一位也装不下第二相 25s —— 已如实写进 `quit_advisory` 与 rpc 投影，停机编排归后续波；
+③ `open_window` 今天 `Unwired`（托盘态寻窗落空 + `SecondInstance` 零消费点两条叠加）；
+④ 图标 `app:` 轨待 ui 资产波；⑤ 上游可选 MCP 服务器（默认关、需 mcp_token）本期不接，只在凭据面记账。
