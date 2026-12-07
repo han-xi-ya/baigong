@@ -457,6 +457,7 @@
 | 11 | **D69 续** | portscan 的扫描要两枚参数（target+ports），结果表页只有一格输入区 | **量开了（§53）**：加第二格 = 4 个面约 12 处 + 三处判据同步 ≈ 0.5 人日；裁 RPC-only = 1 行 + 判据一句，但屏上永远点不出来。**建议先裁 RPC-only**，第二格与 markeron 奇偶账、envcheck 家底列同批做（同一片组件） | 不裁 ⇒ portscan 那格输入框今天只能填 target，扫描仍走 RPC |
 | 12 | **D71-c/d/e** | `portable.ini` 补写、`with_detached`（不随百工关闭）、external 唤窗 | **三条价差已量开（§54）**：e 唤窗只差装配根接线（约 10 行，原语全在）；d `with_detached` 引擎件已就位、缺 bg-app **三处**各一行（漏一处就是半接）；c 要**新写**一件且是产品立场（百工替上游决定运行形态）。⇒ 建议拆两批：先 e+d，c 单独裁 | 不裁 ⇒ 三家 facts 里的"detached 授权位"永远是零消费点，external 实例唤不回窗口 |
 | 13 | **D72-e / R10 / 图标波** | bili23、markeron 的厂商图标入库（`app:` 轨） | 单独一批：PNG 资产 + `ICON_STORED` + `icon_track` 三处同步 | 不裁=这两家屏上落通用盒 `i:box`（如实回落，不是坏） |
+| 14 | **D88** | 技术栈换 Go + Viva 行不行 | **不换**；先跑一小时对照实验（§62.6 三条命令），达阈值才评估"呈现层换栈"，范围只含 UI 半边 | 不裁=这条会反复被提起；但它不卡任何在飞的活（引擎层与 UI 解耦，§62.5 第 4 条） |
 
 ## 47. 本轮补充决策 D73（2026-12-07 05:0x 主会话记；**已实施**，是 D69 的续条之二）
 
@@ -746,3 +747,78 @@ D64 原文问的是"果核看图的文件关联要不要接管"，一直挂着�
 
 **开工前置（谁做谁先跑）**：机主退出百工 → 跑 `cargo xtask perf` 拿 max 工作集基线 → 再分别试"小窗 / 大窗 / 多开几家模块"三种姿势各测一次，
 **把 30MB 拆成"帧缓冲 / 字形 / 数据缓存 / 代码段"四份账**，才知道该动哪一份。这一步没做之前，D87 只能停在记账。
+
+## 62. 本轮补充决策 D88（2026-12-07 15:5x 机主问「现在是 rust+slint 重构，如果是 go+viva 重构呢？」；**只记账，未开工，未引入任何依赖**）
+
+| 编号 | 议题 | 结论 | 依据与代价 |
+|---|---|---|---|
+| **D88** | 技术栈换成 **Go + Viva**（github.com/vivaui/viva） | **不换**；先做一小时只读对照实验再彻底关掉这条 | 见下 |
+| **D88-b** | Viva 自带的 **`app/proxy.SystemProxy`**（WinHTTP 自动代理/PAC/WPAD）本仓**没有对应物** | **该记成独立待办，别埋在栈讨论里** | 与换栈无关，Rust 侧可补（详见末条） |
+
+### 62.1 Viva 是什么（一手取证：README 抓取，2026-12-07，非记忆）
+
+- **Go-first、GPU 原生桌面框架**：直用平台自己的窗口与 GPU API（Cocoa+Metal / **Win32+Direct3D 11** / XCB+Vulkan）；**无显卡时用框架自带的 CPU 光栅器**。**无 WebView、无浏览器引擎、不捆绑任何运行时**（需要网页内容才按需挂系统 webview，opt-in）。
+- 许可 **Apache-2.0**（有 LICENSE / NOTICE / THIRD_PARTY_NOTICES 三件）；当前 release **v0.6.12**；**541 star / 74 fork / 13 open issues**；要求 **Go 1.26+**。
+- Windows 后端可交叉编译 amd64 与 arm64；**Linux 与 Windows 构建默认关闭 cgo**；`viva build` 走 `-trimpath` + strip + 固定 build ID（同源同字节）。
+- 依赖政策是**实测口径**而非宣称："go-toml/v2 只被 `viva` 命令用、purego 只被 Linux 后端用，所以都不进 mac/Windows 程序；开发期热重载、单实例 socket、PNG 解码、Go 测试运行时都留在发布物之外"。
+- 现成的平台能力（与本仓相关的几件）：**单实例**（opt-in 包）、**Ed25519 签名更新链**（signed feed → 校验长度与 SHA-256 → 交给平台安装器）、**`StoreSecret`**（Windows 侧即 Credential Manager）、**`SystemProxy`**（WinHTTP 自动代理，**评不出策略时报错、绝不静默直连**，PAC 工作限 10 秒）、`PreventSleep`、UIA 无障碍 provider、WASAPI 音频、Mica/Acrylic 窗材。
+- 工程文化与本仓同源（值得记一句）：README 明写 **"Measurements are evidence; 术语 native speed / zero idle work / lightweight 不得作为未验证的营销词"** —— 与本仓"引现值必须带提交号"、"判据绿≠能用"是同一条纪律。
+
+**本机门槛核查（15:5x 现跑，非记忆）**：`go version` = **go1.27.4 windows/amd64**（≥1.26 ✓，路径 `C:\Users\Administrator\sdk\go1.27.4\bin\go.exe`）；`rustc` = 1.100.1。**编译门槛不存在。**
+
+### 62.2 为什么这条不是闲问：它正中重构前提
+
+`REFACTOR.md:22` 原文：**「沿用现有方向：从 Go + Wails/WebView 的宿主，迁到 Rust + Slint，减少宿主常驻开销和外部运行时依赖」**。对照 Viva：
+
+- 迁出理由①**外部运行时依赖（WebView）** ⇒ **Viva 已消除**（无 WebView、不捆绑运行时、无显卡时自带 CPU 光栅器）。
+- 迁出理由②**宿主常驻开销** ⇒ **仍是 Go**（GC + goroutine 运行时）。
+
+⇒ `go+viva` **不是回到原点**（Wails 那套 WebView 依赖它没有），但**也没有覆盖当初迁出的第二条理由**。这条要记准，否则容易被简化成"绕了一圈"或"跟原来一样"。
+
+### 62.3 换栈的代价分布（本仓行数现算，15:5x 实测；不是估）
+
+全仓 **Rust 154,624 行**（`crates/**/src` 99,203 + `crates/**/tests` 55,160）、**Slint 6,939 行**（`ui/`）、**判据 1,585 条 `#[test]`**。逐 crate（src / tests）：
+
+| crate | src | tests | 换 Go 后 |
+|---|---|---|---|
+| `bg-modules` | 36,683 | 29,228 | **变便宜但不归零**（下条） |
+| `bg-app` | 21,636 | 11,985 | UI 半边重写，装配根逻辑可平移 |
+| `bg-win32` | 20,522 | 9,217 | **白拿**（Go 侧 `x/sys/windows` 现成） |
+| `bg-artifact` | 12,543 | 1,578 | **hanxi 无对应物**，换栈=用 Go 重写 |
+| `bg-kernel` | 4,356 | 1,872 | 同上（能力闸 fail-closed 是重构新增） |
+| `bg-process` | 2,435 | 817 | Go 侧 `os/exec` + `x/sys` 大半白拿 |
+| `bg-rpc` | 1,028 | 463 | **整块消失**（Slint↔core 胶水，Go 里直接调函数） |
+
+- **纯"Rust 栈税"= 31,230 行**（`bg-win32` 29,739 + `bg-rpc` 1,491）≈ **全仓 20%**。这一格必须承认：当初选 Rust，这 20% 是自选成本，Go 侧不需要付。
+- **方言层确实会便宜**：hanxi 的 `internal/` 实测 **64,972 行 Go / 55 个模块目录 / go.mod 仅 32 行依赖**。今晚在 `bg-modules` 里做的大量取证（如 `heukms/version/remote.go:194-196` 逐字摘进 `spec_gates_default`、`compare.go:8` 的形状对照）在 Go 栈上是**同语言 diff**，不是翻译。
+- **但**百工的方言层不是纯搬运：资产分级、逐跳复验（`http_get_text_pinned`）、可取消下载、能力闸 fail-closed 这四项**hanxi 里没有对应物** ⇒ `bg-artifact` + `bg-kernel` + `bg-process` = **21,334 src 行 + 4,267 tests 行**是本次重构新增的引擎资产，与 UI 栈无关，换栈也带不走、绕不开。
+- **判据形制要在 Go 侧重建**：1,585 条 `#[test]`、全量 `cargo xtask check` 108 组、`gate` 体积预算、`perf` 工作集闸。`go test` 完全能做，但今晚所有纪律条目（反例突变、三处判据同步、按档判不许 unwrap）都得重挂一遍。
+
+### 62.4 与 D87（内存 30MB）的关系——**这里只许给推断，不许给结论**
+
+- 事实：`Cargo.toml:42` 是 `slint = { version = "1.19", default-features = false, features = ["std", "compat-1-18", "backend-winit", **renderer-software**, "raw-window-handle-06"] }` —— **只启用软件渲染器**（无 femtovg / 无 GPU 后端）。⇒ D87 那句"帧缓冲按窗口尺寸挂在进程里"有依赖面依据，不是猜。
+- **[INFERENCE]** Viva 走 D3D11 提交、表面在显存 ⇒ 进程工作集**可能**低于百工现在的 30MB。但 D3D11/DirectWrite 自身的驱动侧开销、以及本机若落到 CPU 光栅器时的表现，**一次都没测过**。
+- ⇒ **只能靠对照实验定，不能靠 README 宣称定**（Viva 自己也说"测量才是证据"）。这一格是本条唯一真正悬着的技术问题。
+
+### 62.5 硬风险（记全，别让"换栈"听起来免费）
+
+1. **成熟度面窄**：v0.6.12、541 star、单人主创社群运营（README 顶上是微信群码 + linux.do 徽章）vs Slint 1.19（成熟、有商业支持）。本仓对上游软件做的正是**签名与来源分级**，而框架自身这条路径今天没有 ⇒ **立场不一致**（我们要求 30 家软件给 sha256/签名，却把一个 0.x 框架链进自己的可信根）。
+2. **框架 bug 卡屏的风险不消失，只是换框架重演**：D47 已交过一次学费——Slint 1.19 的 `PopupWindow` 不响应 `visible` 绑定，整批绕开才落到 N10。换 Viva 后同类坑会以新形状出现，且我们在那套 API 上没有既有的绕行知识。
+3. **组件零复用**：Viva 的组件是 shadcn 目录的静态类型移植。机主刚报的 **D78–D81 四条屏面诉求（悬停滚动条、最近/常用折叠、行距紧凑、去绿边）在两边都得重写一遍**，换栈在这里**不省事**。
+4. **引擎与 UI 解耦**：`bg-artifact`/`bg-kernel` 不依赖 Slint。所以"换 UI 栈"能改的最远处只是呈现层 ⇒ 任何换栈提案的真实范围都应按"呈现层"而不是"重构"来估。
+
+### 62.6 建议（一条实验 + 一条独立待办，都不是换栈）
+
+**① 一小时只读对照实验**（做完就把这条彻底关掉，别再挂账）：
+
+```
+go install github.com/vivaui/viva/cmd/viva@v0.6.12
+viva init hello && cd hello && viva build --target windows --arch amd64
+```
+
+量三件：产物字节数、打开一个窗后的**空闲工作集**、窗口拉到 2560×1440 后的工作集。**对照数**：百工 13.56 MiB（HEAD `f2252d7` 新鲜产物，§7.9 在册）/ D85 观察值 30MB。
+实验目录放用户缓存外（不进本仓、不进 `Cargo.toml`、不改任何判据），全程只读。**判据**：若 Viva 那发在**体积与工作集两项都显著低于**百工，则记一次"呈现层换栈可行性"评估，范围只含 `bg-app` 的 UI 半边 + Slint 6,939 行；否则 D88 关闭，不再重开。
+
+**② D88-b（独立待办，与栈无关，建议优先于一切换栈讨论）**：百工的出网面**不读系统代理**——`fetch.rs:78-88` 走的是硬编码镜像前缀白名单（`gh-proxy.com` / `ghproxy.net`），`ProxyConnect` 只在错误枚举里出现。今晚 **git push 重试 40+ 次**、以及若干次 API 取证的成败，根因都在这台机器要靠代理/镜像出网。Viva 那一格（WinHTTP 自动代理，评不出策略就报错、绝不静默直连，PAC 限 10 秒）是**该抄的行为**：Rust 侧调系统 DLL `WinHttpGetProxyForUrl` / `WinHttpGetIEProxyConfigForCurrentUser` 即可，**零新依赖**，与换不换栈无关。这条**只记账，未开工**。
+
+**本条状态**：只记账。未动 `Cargo.toml`、未 `go get`/`viva init`、未引入 Viva 任何依赖、未改任何判据。
