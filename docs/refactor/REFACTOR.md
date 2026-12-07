@@ -21,7 +21,7 @@
 
 沿用现有方向：从 Go + Wails/WebView 的宿主，迁到 Rust + Slint，减少宿主常驻开销和外部运行时依赖；把重复的下载、安装事务、进程控制与更新机制收口。已有代码不是空仓，不再按“先禁止任何.rs、从零建workspace”的早期设想执行。
 
-早期 README 记录过约34.7MB exe、约480MB WebView宿主常驻等比较值；这是历史记录，本规划轮未复测，不能作为同条件对照实验。正式候选预算为宿主 release exe≤15MiB、空闲WS≤120MiB，8/60为骨架挑战值；最终阈值按D18批准并依ACCEPTANCE实测。
+早期 README 记录过约34.7MB exe、约480MB WebView宿主常驻等比较值；2026-12-07 15:5x **已同条件复测**（两栈同刻在跑，见 DECISIONS.md §63.1）：exe 实测 34,753,536 B = **33.14 MiB**（历史值 34.7 是**十进制 MB**，与百工的 MiB 不同口径）；宿主 WebView2 子进程组实测 **508.4 MiB**（历史值约480MB 成立），加宿主进程合计 **≈633 MiB vs 百工 68.1 MiB ≈ 9.3 倍**。正式候选预算为宿主 release exe≤15MiB、空闲WS≤120MiB，8/60为骨架挑战值；最终阈值按D18批准并依ACCEPTANCE实测。
 
 “宿主不依赖WebView2”不代表被托管软件没有Electron/Tauri/.NET/JRE/WebView2，也不代表全工作流内存都算在百工头上。发布文案按D19明确范围。
 
