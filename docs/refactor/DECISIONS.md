@@ -819,6 +819,23 @@ viva init hello && cd hello && viva build --target windows --arch amd64
 量三件：产物字节数、打开一个窗后的**空闲工作集**、窗口拉到 2560×1440 后的工作集。**对照数**：百工 13.56 MiB（HEAD `f2252d7` 新鲜产物，§7.9 在册）/ D85 观察值 30MB。
 实验目录放用户缓存外（不进本仓、不进 `Cargo.toml`、不改任何判据），全程只读。**判据**：若 Viva 那发在**体积与工作集两项都显著低于**百工，则记一次"呈现层换栈可行性"评估，范围只含 `bg-app` 的 UI 半边 + Slint 6,939 行；否则 D88 关闭，不再重开。
 
-**② D88-b（独立待办，与栈无关，建议优先于一切换栈讨论）**：百工的出网面**不读系统代理**——`fetch.rs:78-88` 走的是硬编码镜像前缀白名单（`gh-proxy.com` / `ghproxy.net`），`ProxyConnect` 只在错误枚举里出现。今晚 **git push 重试 40+ 次**、以及若干次 API 取证的成败，根因都在这台机器要靠代理/镜像出网。Viva 那一格（WinHTTP 自动代理，评不出策略就报错、绝不静默直连，PAC 限 10 秒）是**该抄的行为**：Rust 侧调系统 DLL `WinHttpGetProxyForUrl` / `WinHttpGetIEProxyConfigForCurrentUser` 即可，**零新依赖**，与换不换栈无关。这条**只记账，未开工**。
+**② D88-b（独立待办，与栈无关）**：百工的出网面**不读系统代理**——`fetch.rs:78-88` 走的是硬编码镜像前缀白名单（`gh-proxy.com` / `ghproxy.net`），`ProxyConnect` 只在错误枚举里出现，没有读系统/WinHTTP 代理这一步。Viva 那一格（WinHTTP 自动代理，**评不出策略就报错、绝不静默直连**，PAC 工作限 10 秒）是**该抄的行为**：Rust 侧调系统 DLL `WinHttpGetProxyForUrl` / `WinHttpGetIEProxyConfigForCurrentUser` 即可，**零新依赖**，与换不换栈无关。这条**只记账，未开工**。
+
+### 62.7 上一条刚写就被本机实测推翻了一半（**登记错因，不是悄悄改**）
+
+`8966d7f` 的提交信息里我写了「今晚 git push 重试 40+ 次…根因都在这台机器要靠代理/镜像出网」。**当场复核结果**（15:5x 现跑）：
+
+```
+$ netsh winhttp show proxy
+    Direct access (no proxy server).
+$ reg query HKCU\...\Internet Settings /v ProxyServer   → 值不存在
+$ reg query HKCU\...\Internet Settings /v AutoConfigURL  → 值不存在
+```
+
+⇒ **这台机器根本没有配代理**，今晚的推送失败与系统代理**无关**，D88-b 不是它的根因。真实根因**未定**：观察到的现象是 TCP 443 到 github.com 间歇性连不上/被 reset（同一时刻 `curl -sS -o /dev/null` 时通时不通），属链路侧，与本机代理配置和构建负载都无因果。
+
+**D88-b 还剩多少价值**：仍然成立，但降级——它是「**换到必须走代理的网络环境（企业网/校园网）时百工会连不上**」这一格的健壮性缺口，**今晚这台机器上没有被触发**，也**从未实测过那种环境**。镜像白名单只是缓解（企业网里镜像同样可能被拦）。
+
+**错因（写进踩坑档案 #44）**：又一个"听着合理的解释"被当成根因。这是今晚第三次（前两次：#43 第一版拿"负载"圆场、"Rust 没有纯 Rust 的 RAR5 解码器"只查了两枚 crate 就下全称结论）。三次的共同形状是**先有结论再找证据**，而且都是**在赶收工时间时**发生的。纪律加一条：**归因句里出现"根因/同因"这类词，必须附一条当场跑出来的命令与输出，否则改写成"未定根因"。**
 
 **本条状态**：只记账。未动 `Cargo.toml`、未 `go get`/`viva init`、未引入 Viva 任何依赖、未改任何判据。
