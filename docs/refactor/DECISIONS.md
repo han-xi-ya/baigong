@@ -446,7 +446,7 @@
 |---|---|---|---|---|
 | 1 | **D71-③** | 官方只给 MD5 的发布源（guoheview）要不要让引擎认 md5 | **前提已实测坐实（§56）**：端点今天 200、`data.files[].md5` 在场（3.5.0.132 一条实测）⇒ 三选一现在可裁：(a) 认 md5 且徽章挂"弱摘要"（**代价 §52 已量：12 行 + 0.01 MiB**）／(b) 维持拒装但把错误文案改成政策口径／(c) 不核就装（不建议） | 不裁 ⇒ guoheview 远程链三件套接不了，屏上"官网有新版"却装不动 |
 | 2 | **D71-①②** | 自建 JSON 发布接口（`Source::Channels` + feed 解析器）接不接 | 与 1 同批裁（三件是一套） | 同上；单接其中一件是死代码，不能做 |
-| 3 | **D65** | heukms 需要引擎 RAR5 解包器 | **三条路都已实测（§48 + §51）**：A `unrar` +0.26 MiB 但要带 UnRAR 许可原文、构建机要 C++；B `rar-rs` BSD-2 纯 Rust 但 +1.95 MiB **顶破 15 MiB 预算**；C 不做远程链 | 不裁 ⇒ heukms 远程安装永远走不通，只剩本机导入 |
+| 3 | **D65** | heukms 需要引擎 RAR5 解包器 | **三条路都已实测（§48 + §51）**：A `unrar` +0.26 MiB 但要带 UnRAR 许可原文、构建机要 C++；B `rar-rs` BSD-2 纯 Rust 但 +1.95 MiB **顶破 15 MiB 预算**；C 不做远程链 | 不裁 ⇒ heukms 远程安装永远走不通，只剩本机导入 |。**§64.6 补**：hanxi 侧已有 273 行现成 RAR5 解包件（纯 Go `rardecode`，端到端验过哈希逐字节一致），三道防线可白拿、解包器本身不可（Rust 无对应物）；另有一格 9 vs 10 摘要数差异待核（D65-b） |
 | 4 | **D66** | fileshare 要新增 HTTP 服务端 + 内嵌资源 | **代价已实测（见 §49）**：A `tiny_http` +0.36 MiB/6 枚依赖（无 multipart）；B `axum`+multipart +0.65 MiB/61 枚锁定 | 不裁 ⇒ ⑧ fileshare 整家不做（今天连方言层都没开工，不批不会留半截桩） |
 | 5 | **D64** | 果核看图要不要接管文件关联（设为默认图片查看器） | **证据已补齐（见 §50）**：hanxi 自己屏面逐字写"不静默接管"（NanaZipView.vue:208）+ 百工三层判据已钉住 ⇒ 默认不接管；推翻要付三件代价 | 不裁 ⇒ 维持"不接管"（已是现状，不是空挂） |
 | 6 | **D70-①** | Recordly 的许可：分发物能不能携带其资产/像素 | **前提已改口径（§56）**：上游 LICENSE.md 实测是**逐字 AGPL-3.0、无品牌附加条款**（"附加条款"出自 hanxi 注释）⇒ 维持纯托管（不携带）这条**继续有效，但理由是自我约束不是上游义务** | 不裁 ⇒ 维持现状（现状已核过：`host_view.rs:3642` 红线闸在册） |
@@ -907,3 +907,73 @@ Rust 栈税（§62.3 实测 31,230 行 ≈ 全仓 20%，主要是 `bg-win32` 手
 - `hanxi.exe` 是 12-03 构建，非今天最新源码；若要"同版对照"得重编 hanxi（属写侧动作，未做）。
 
 **本条状态**：只读对照 + 记账。未动 `Cargo.toml`、未拉 Viva、未重编 hanxi、未改任何判据。
+
+## 64. 本轮补充决策 D90（2026-12-07 16:0x 机主要求「**go+wails 对 go+viva**」直接对比；**只读取证，未写代码、未引依赖、未跑实验**）
+
+### 64.1 两家一手底（本轮抓取，非记忆）
+
+| | **go + wails** | **go + viva** |
+|---|---|---|
+| 仓库 | `wailsapp/wails` | `vivaui/viva` |
+| 许可 | **MIT** | **Apache-2.0**（带 NOTICE + THIRD_PARTY_NOTICES） |
+| 社区 | **37,296 star / 1,957 fork / 443 open issues** | **541 star / 74 fork / 13 open issues**（star 差 **69 倍**） |
+| 版本状态 | **v2 Stable + v3.0.0 Stable**（README 明列 `cmd/wails3@v3.0.0`） | **v0.6.12**（要求 Go 1.26+） |
+| 渲染 | 系统 WebView2（`go.mod` 里 `jchv/go-winloader` 运行期动态加载 Loader） | **Win32 + Direct3D 11 + DirectWrite 直绘**；无显卡时自带 CPU 光栅器 |
+| 界面怎么写 | **HTML/CSS/JS**（任意前端框架）+ Go 方法绑定 + 自动生成 TS 定义 | **纯 Go 声明式组件**（shadcn 目录的静态类型移植），README 明写"无浏览器运行时、无反射、无运行期样式解析" |
+| 官方话术陷阱 | README 写 **"Uses native rendering engines – no embedded browser!"** —— 准确含义是**不捆绑 Chromium**，**不是**"不用浏览器引擎"；渲染仍由 Edge/WebView2 完成 | 无此歧义：真没有浏览器引擎 |
+
+**hanxi 侧事实**（原始栈的真实形态，一手）：`go.mod:11` = `github.com/wailsapp/wails/v3 **v3.0.0-beta.10**` ⇒ 钉在 **beta 版**，而 v3.0.0 正式版已出（**落后一格**）。实际只用两个包：`pkg/application`（**115 处**引用）、`pkg/events`（7 处）。
+
+### 64.2 真正的分野不是内存，是**工程形态**（这一格对本仓最要紧）
+
+本机实测 `E:/System/桌面/工具/hanxi/`：
+
+| 项 | 实测 | 含义 |
+|---|---|---|
+| `frontend/src` | **13,874,898 B = 13.23 MiB / 516 个文件** | 一整套 Web 前端源码 |
+| `frontend/dist` | **11,039,024 B = 10.53 MiB / 207 个文件** | 构建产物 |
+| `embedassets.go:9` | `//go:embed all:frontend/dist` | ⇒ 那 10.53 MiB **嵌进 exe**，占 `hanxi.exe`（33.14 MiB）的 **31.8%** |
+| `frontend/node_modules` | **46,433 个文件**（体积三读数不一致：`du` 磁盘占用 209M / `du --apparent-size` 390M / 逐文件求和 866.9 MiB，**根因未定，此数不作结论用**，见 #44 补条） | 开发期要养 Node 工具链 |
+| hanxi `.github/workflows` | `ci.yml`、`release.yml` **含 npm/node** | **CI 必须有 Node** |
+| 百工侧对照 | **无 `frontend/`、无 `package.json`、无 Node**；`ui/` 全部是 `.slint` | 单语言、编译期生成 |
+
+⇒ **结论性一句**：**`go+viva` 与百工现栈是同一形态**（一种语言写界面、零 Web 工具链、判据能直接驱动窗口）；**`go+wails` 是另一种形态**（两套语言 + npm 构建 + embed 前端 + 浏览器引擎渲染）。**"Go 还是 Rust"这个问题里，viva 属于"无 Node 阵营"，wails 属于"有 Node 阵营"——这条比 star 数更能决定它合不合本仓。**
+
+**viva 独有的、正面命中本仓两处痛点的能力**（一手，非推断）：
+- `viva init` 生成的项目自带**"a test that drives it without opening one"**（不开窗就能驱动窗口的测试）；
+- **leak counters、startup/CPU/内存/GPU 提交量测量**都是框架内置且称"reproducible"；
+- README 明写 **"Measurements are evidence；native speed / zero idle work / lightweight 不得作为未验证的营销词"**，且有 `docs/conformance.md` 专门记录**哪些场景必须真硬件**才能验。
+
+⇒ 对照本仓现状：**D62 禁令**（判据不许"算一个坐标去点"）与**"今晚所有屏面改动从未在真屏看过"**这两格，viva 的测试/测量模型是直接对症的；Slint 侧我们是自己造 `NativeReport` 那套假窗判据顶上来的。**这是 viva 相对现栈唯一真正的"能力增量"，不是内存。**
+
+### 64.3 运行期：一边有实测，一边只有自述
+
+- **wails 案（本机同刻实测，§63.1）**：宿主进程 3 个合计 124.4 MiB，**加自己的 WebView2 子进程组 508.4 MiB ⇒ ≈633 MiB**；且**必须有系统 WebView2 Runtime**（`ACCEPTANCE.md:255` 那条"无宿主 WebView2 前提"就是冲它立的）。
+- **viva 案：未测**（机主指令"不写代码"，§62.6 那实验**未获批准未执行**）。结构上它**不会有那个 508 MiB 量级的浏览器进程组**（无浏览器引擎），但 Go 运行时 + D3D11/DirectWrite 驱动侧的绝对值**没人量过**。
+
+### 64.4 两条反对 viva 的硬理由（记全，别只记优点）
+
+1. **成熟度面比 wails 窄 69 倍**：541 star / 13 issue / v0.6.12 / 社群入口是微信群码与 linux.do 徽章；wails 是 37,296 star、v2+v3 双 Stable、Discord、有 CI 矩阵与 WEP 提案流程。**"当年离开 Go 是因为用了 beta 的 wails"这条不成立**——wails v3.0.0 现在已是正式版，**hanxi 钉的是 beta.10**（§64.1），这是版本管理问题不是栈问题。
+2. **中文输入是自研渲染器的传统翻车点，且这是日用级风险**：本仓 `ARCHITECTURE.md:111` 早就把 **S1 = "Slint 中文 IME（Win10/11）微软拼音候选窗跟随、上屏、光标"** 列为选型风险第一位。viva 的 IME 是自研（README 明说 macOS 有真 NSTextInputClient 候选组合、Linux 走 IBus/Fcitx，**Windows 侧是 DirectWrite + 焦点驱动原生编辑器**），其 Windows 中文输入成熟度**未在本机验过**，而比 Slint 年轻得多。百工屏上有真输入框（扫描目标、下载目录、命令面板），**这一格炸了比内存翻倍更难受**。
+
+### 64.5 若限定在"留在 Go"这个前提下，选谁
+
+**选 viva，不选 wails。** 理由就一条最硬的：**wails 会把当初迁出的头号原因原样请回来**——508 MiB 量级的浏览器子进程组 + 系统 WebView2 Runtime 依赖 + 一套 npm 前端工具链（实测占 exe 31.8%）。viva 三项都没有。
+
+**但两案都不如维持 `rust+slint`**：viva 省的正是百工**已经付完**的钱（§63.4 的单调下降结论），换来的是一次全新未验收期 + §64.4 两条风险。
+
+### 64.6 附带发现：D65 这格**只有 Go 栈暴露了现成答案**（重要，与栈立场无关）
+
+取证 `hanxi/internal/modules/heukms/`，**hanxi 已经完整解决了 HEU KMS 的 RAR5 解包**，而且是带实测的现成件：
+
+- `unpack_rar.go` = **273 行**，模块自有（刻意不进共享 artifact 层，按"通用化要等第二个消费者"）；
+- 库是 `github.com/nwaples/rardecode`：**BSD-2-Clause、纯 Go、零传递依赖、支持 RAR 5.0**（一手文件名 `archive50.go`/`decode50.go` 佐证），上游 150 star；
+- **端到端验证过**：解 64.0.0 的 rar 得主程序 SHA256 `6ad72af4…813e8a5c`，与上游包内更新日志逐版公布的 exe 哈希**逐字节一致**；
+- 上游 rar **未加密**（空密码即解；"解压密码 HEU168"是作者信息栏文字，不构成加密事实）；
+- **一道必须照搬的坑**：`rardecode` 把文件 CRC 结算在**读满之后**才报 `bad file checksum` ⇒ 必须先写 `.partial`、读到 `err==nil` 才 rename 就位，否则半截错数据会被 Commit 搬进版本目录。**这一格正对百工 `bg-artifact` 的事务/Commit 机制**——我们若不照搬就会踩。
+
+⇒ **对 D65 的影响要说准，不许夸大**：`rardecode` 是 **Go 库，Rust 侧没有对应物**，所以 §48/§51 量的三条路**代价不变**（A `unrar` +0.26 MiB 带 UnRAR 许可原文与 C++ 构建机要求；B `rar-rs` +1.95 MiB 顶破 15 MiB 预算；C 不做）。**能白拿的是那三道防线的写法，不是解包器本身。** 这条记成 **D65-b**。
+
+**另记一格差异待查**：hanxi `models.go` 注释说上游"**只有 63.1.0 起的 9 个 release** 挂了 GitHub digest"，而我 §51 本机实测是 **10 个 tag 带摘要**（名单含 `63.0.0`）。**两数不一致，未定谁对**（可能 hanxi 注释滞后，也可能我那次按"release 数"与"tag 数"混了口径）。核它只要一条只读 GET，**待批准**。
+
+**本条状态**：只读取证 + 记账。未 `go get`、未 `viva init`、未 `git clone` Viva、未动 `Cargo.toml`、未改任何判据、未重编 hanxi。
