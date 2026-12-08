@@ -1252,14 +1252,14 @@ bg-rpc        （无 slint）    bg-win32   （无 slint）
 
 | 来源 | 实测 |
 |---|---|
-| **hanxi 模块目录** | **55 个**：airsnip bcu bili23 ccswitch clipboard dbx ddnsgo douzy eartrumpet envcheck everything fileshare flclash frpc gonavi guoheview heukms jsonfmt keyviz lan litemonitor mangodisk markeron modpath msgboard nanazip omp openidea papertodo paseo piclite piik portkill portscan publicip quicklook quickmenu rammap recordly rufus rustdesk snipaste softver sshkeys subnetdesk sysinfo terminal termora translucenttb webapp wechat wifi windterm wsl |
+| **hanxi 模块目录** | **55 个**（脚本现读）：airsnip bcu bili23 ccswitch clipboard dbx ddnsgo douzy eartrumpet envcheck everything fileshare flclash frpc gonavi guoheview heukms jsonfmt keyviz lan litemonitor mangodisk markeron modpath msgboard nanazip omp openidea papertodo paseo piclite piik portkill portscan publicip quicklook quickmenu rammap recordly rufus rustdesk snipaste softver sshkeys subnetdesk sysinfo terminal termora translucenttb webapp wechat wifi windterm wsl |
 | **hanxi 非模块基建件** | **21 个**：app domain extapi history hotkey jsonstore launcher logging mcp mcpwizard modules notify ops platform product ringbuf settings snapshot updatewatch |
 | **百工在册托管** | `lib.rs` 33 个 `pub mod`，扣掉 `registry`/`trait_` = **30 家** |
 | **重叠** | 百工 30 家几乎全在 hanxi 的 55 个里 |
-| **hanxi 有、百工从没做过** | **24 个**：clipboard dbx ddnsgo douzy eartrumpet everything fileshare jsonfmt keyviz litemonitor modpath msgboard omp quickmenu rammap rustdesk snipaste softver sshkeys subnetdesk terminal webapp wechat |
+| **hanxi 有、百工从没做过** | **26 个**（脚本现读两仓库目录算出；**先前手写 24 是漏数**，漏了 `gonavi`、`paseo`，见 §72）：clipboard dbx ddnsgo douzy eartrumpet everything fileshare **gonavi** jsonfmt keyviz litemonitor memo modpath msgboard omp **paseo** quickmenu rammap rustdesk snipaste softver sshkeys subnetdesk terminal webapp wechat |
 | **百工独有、hanxi 没有** | **1 个：crossdesk** |
 
-⇒ **新软件的完整范围 = 56 家（55 ∪ crossdesk）+ 21 个基建件。**
+⇒ **新软件的完整范围 = 56 家（55 ∪ crossdesk）+ 21 个基建件；重叠 29 家**（百工 30 家里只有 crossdesk 是 hanxi 没有的）。
 
 ### 70.4 **最危险的一格（本条最要紧的提醒）**
 
@@ -1327,3 +1327,44 @@ bg-rpc        （无 slint）    bg-win32   （无 slint）
 3. **MVP 排序**：按 §71.2 的 mtime 分档，只留"每分钟在写"与"今天动过"两档进第一版。
 
 **本条状态**：只读盘点 + 记账。未建新目录、未 `git init`、未 clone viva、未动百工与 hanxi 的任何代码或数据（含**未清理 §71.3 那枚 heukms 残留**，那属修动作，等裁）。取证时刻 **12-08 15:28**（本条消息内两次 `date` 输出）。
+## 72. 本轮补充决策 D98（2026-12-08 15:5x 机主令：「**开工**——今天确定名字、创建文件夹、准备开工文档，**不写代码**」）
+
+### 72.1 名字定了：**归墟（guixu）**
+
+出处《列子·汤问》——百川归去之处。意象正对"接管两个旧产品的全部能力"。
+**撞名核查（15:43 实测）**：`%APPDATA%`、`%LOCALAPPDATA%`、`桌面\工具\` 三处逐个查 `guixu`/`guixudata`/`guixu.exe` 变体，**零命中**。
+**顺带发现**：`%APPDATA%\hanxi-new.exe` 目录早在 **11-11** 就存在 ⇒ "给 hanxi 起个新版"这个念头以前动过一次手；故新名**不得带 hanxi**，否则数据根/锁/自启键三样容易和旧的混。
+
+### 72.2 三件套命名（写进新仓库第一页，实测依据在册）
+
+| 用途 | 归墟 | 旧两家对照 |
+|---|---|---|
+| 数据根 | `%APPDATA%\guixu\`（**不带 `data` 后缀**） | `baigongdata`（`dataroot.rs:1,13` 便携优先）、`hanxidata` |
+| 单实例锁 | `Global\guixu-single` | hanxi 形制 `Global\BCU-singleinstance`（`messenger.go:10`） |
+| 自启值名 | `HKCU\...\CurrentVersion\Run` 里 `guixu` | 两家都写这个键，**值名相同会互相顶掉** |
+
+### 72.3 已交付的地基（新仓库 `E:/System/桌面/工具/guixu/`，首个提交 `19602dd`，**零代码**）
+
+| 文件 | 内容 |
+|---|---|
+| `README.md` | 三条硬约束：①输入是"hanxi 的代码 + 百工的账本"，**不是百工的代码**（翻 Rust = 第三次重写）；②**归墟不得自带一套"下载-校验-解包-安装"**，否则一年后会对新软件说出今天对 hanxi 说的这句话；③只 hanxi 有的 26 个不等于都该做 |
+| `docs/地基决策.md` | 为什么是 go+viva 而不是 go+wails（同刻实测 2.4 倍体积 / 9.3 倍内存）、两条不粉饰的风险（541 star + **Windows 中文 IME 自研未验**，而百工把 S1 中文 IME 列为选型风险第一位）、**预算线不许照抄 15 MiB，第一仗量归墟自己的体积与工作集**（顺手销 §62.6 那格悬账） |
+| `docs/红线表.md` | **本项目最值钱的一页**：A 说真话 9 条、B 失败与残留 5 条、C 依赖与代价 5 条、D 测试与取证 10 条、E 台账读数 6 条，**每条带出处与真证据**（§52 改写拒绝原因=说谎、#43 fail-closed 是故意的、§64.6 CRC 读满才报错、#44 三型、D47 框架行为要实测…） |
+| `docs/功能全景表.md` | 脚本现读两仓库生成：**56 家功能（重叠 29 / 只 hanxi 26 / 只百工 1=crossdesk）+ 21 个基建件**；每项标来源与百工裁决，**裁决空白 = 未评审** |
+| `docs/交接清单.md` | 两边账本形状**实测互不相同**（hanxi 扁平 `<id>_<ver>` + 每模块 json + schema1 总账 ⇄ 百工嵌套 `<id>/<ver>` + `active.txt` + journal + state 三枚）；已装 19+9=28 家次、hanxi 侧 2.05 GiB；**两枚真残留**（hanxi `flclash_0.8.98.removing-<ts>`、百工 `versions/heukms` **空目录**） |
+
+### 72.4 本轮新抓到的两格（都是记账时现读现算才冒出来的）
+
+1. **我上一节把数算错了**：§70.3 手写"hanxi 有、百工没有 = **24 个**"，脚本现读两仓库目录得 **26 个**，漏了 `gonavi` 与 `paseo`。
+   **错因与 #41/§66.8 同族**：**手工点数不重算**。已就地改正并留痕（本条）。
+   **教训升级**：**集合类计数一律用脚本现读，不许手数**——尤其"两个仓库目录取差集"这种手数必错的场景。
+2. **`paseo` 是套娃**：hanxi 有 `internal/modules/paseo/`（百工没有），且 `hanxidata/versions/` 里实测有 **`paseo_0.19.0`**，其 `service.go:479` 自陈"均为 hanxidata 托管 exe，即 hanxi 亲手所放"。
+   ⇒ **退役 hanxi 会把它自己托管的 Paseo（也就是我这两轮干活所用的宿主环境）的升级通道一起停掉**。这是"管工具的工具"最容易漏的一格，已写进 `docs/交接清单.md` 第 3 节。
+
+### 72.5 等机主的下一步（不自行推进）
+
+- **归墟做什么功能**：`docs/功能全景表.md` 裁决列全空，等逐条点名（机主原话"做哪些我会慢慢告诉你"）。
+- **"装软件"这项能力归谁**：README 约束 2 的裁定前置。
+- **第一仗要不要现在打**：量 go+viva 的体积与工作集（`viva init hello` + `viva build --target windows`）——**它属"跑命令"不属"写代码"，等机主一句"打"**。
+
+**本条状态**：只建了 `guixu/docs/` 四份文档 + `README.md` + `.gitattributes`（锁 LF）+ `.gitignore`，**零代码**。百工侧只动本文档。取证时刻 **12-08 15:43–15:5x**（本条消息内 `date` 两次输出）。
